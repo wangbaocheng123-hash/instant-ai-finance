@@ -1,6 +1,6 @@
 # 重点事件中文阅读与利率政策提醒修复
 
-日期：2026-11-24。开发基线669cc54，已上线功能基线536a674/0.35.2。本次候选0.36.0/schema17；未正式发布。
+日期：2026-11-24。开发基线669cc54，已上线功能基线536a674/0.35.2。当时为0.36.0/schema17候选；现已于2026-12-01正式发布，最新结果见文末。
 
 ## 原问题与源码证据
 
@@ -42,3 +42,12 @@
 - 公开源实抓与生产只读健康是独立检查；生产仍0.35.2/536a674、30天主人登录保留、服务启动时间07:07:03不变。没有主动模型调用、真实测试推送、生产资料写入或发布。
 
 复用源码依据为当前公共仓库669cc54d86023ece8f4a092710ed6a260e9e13db中的headline_translation.translate_headline、translation.TRANSLATION_LOCK/translate_items、VisibleTitleTranslation、service._queue_notifications/dispatch_web_push_notifications，以及ADR-0015已有Chrome URI交接。标准库SQLite/urllib和Google官方URI/网页翻译说明直接复用接口语义，没有复制第三方实现或增加包；六仓UPSTREAM_LOCK不变。
+
+
+## 2026-12-01正式发布
+
+按所有者“发布”执行预检、一次固定instant-ai-publish及复检，生产main从536a674安全快进ec3905dd6e5aba18aa959ed4ad8da3b6bd886c64。0.36功能源码与7d2f951一致，后续main中的北京1.3.2/1.3.3变更未由本次发布器部署到北京。服务器379项55.425秒通过（2项可选跨仓跳过）；07:19:02即时AI重启。
+
+公网及回环均200/0.36.0/auth_required=true；10静态资源和9后端文件逐字节相等、SW0.36.0/no-cache、5私有GET和新闻/重点两个匿名翻译POST401、主人30天会话保持。系统只读进程元数据证实除即时AI外Caddy、罗盘三服务及北京网关InvocationID均不变；原环境文件路径保持，未读值。自然日历23:19:33UTC为connected，三来源ok、4已确认/1日期待定、待交付/失败0。未读取正式SQLite验证schema，schema17由发布版本代码和成功启动确认，不能冒充数据库实查。
+
+证据仅在Git外/tmp/instant-ai-watch-reading-release-20261201：baseline.json、publish.log、verify.py、verification.log和release-proof.json。发布成功不替代手机实测；本轮主动付费调用/测试推送0，实际译文、iPhone唤起Chrome、Google网页翻译和政策手机送达继续待验。
