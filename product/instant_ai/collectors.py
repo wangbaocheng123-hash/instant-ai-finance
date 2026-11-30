@@ -651,11 +651,22 @@ def parse_bing_news_feed(source: Source, body: bytes) -> list[Entry]:
 
 
 def collect_source(source: Source) -> tuple[FetchResult, list[Entry], str, str]:
-    result = fetch(source)
+    if source.kind == 'zijin_disclosure':
+        from .zijin_buybacks import SOURCE_LISTINGS, listing_url
+        from .official_monitor import _fetch_official_channel
+        if source.key not in SOURCE_LISTINGS or source.url != listing_url(SOURCE_LISTINGS[source.key]):
+            raise ValueError('紫金公告来源须使用固定官方栏目')
+        raw = _fetch_official_channel(source.url, etag=source.etag or '', last_modified=source.last_modified or '')
+        result = FetchResult(raw['status'], raw['content_type'], raw['body'], raw['headers'].get('ETag'), raw['headers'].get('Last-Modified'))
+    else:
+        result = fetch(source)
     if result.status == 304:
         return result, [], "", ""
     digest, raw_path = store_raw(source, result)
-    if source.kind == "rss":
+    if source.kind == 'zijin_disclosure':
+        from .zijin_buybacks import parse_disclosures
+        entries = parse_disclosures(result.body)
+    elif source.kind == "rss":
         entries = parse_feed(
             result.body,
             int(source.config.get("max_entries", 50)),

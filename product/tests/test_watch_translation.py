@@ -117,7 +117,7 @@ class WatchTranslationTests(unittest.TestCase):
             db.execute("UPDATE schema_meta SET value='16' WHERE key='schema_version'")
         initialize(self.path);initialize(self.path)
         with connect(self.path) as db:
-            self.assertEqual(db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0],'17')
+            self.assertEqual(db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0],'18')
             self.assertEqual(db.execute('SELECT title FROM watch_events').fetchone()[0],self.title)
 
     def test_http_owner_marker_and_known_reference_are_required(self):

@@ -13,7 +13,7 @@ from .paths import BACKUPS_ROOT, CACHE_ROOT, DATABASE_PATH, EVIDENCE_ROOT, ensur
 from .publishers import resolve_publisher_identity
 
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 
 class ClosingConnection(sqlite3.Connection):
@@ -444,6 +444,12 @@ DEFAULT_SOURCES = (
         "topic_hints": ["华尔街", "财经知识"],
         "config": {"max_entries": 50, "discovery_only": True},
     },
+    *({
+        'key': f'zijin-{market.lower()}-disclosures', 'name': f'紫金矿业{market}股官方公告',
+        'kind': 'zijin_disclosure', 'url': f'https://www.zjky.cn/investor/{market}gu.jsp?nowPage=1',
+        'trust_level': 5, 'topic_hints': ['紫金矿业', '黄金', '铜/有色'],
+        'config': {'poll_interval_seconds': 300, 'notification_min_score': 90},
+    } for market in ('A', 'H')),
 )
 
 
@@ -514,6 +520,16 @@ def initialize(path: Path | str | None = None) -> None:
                 feedback TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_monetary_policy_pending ON monetary_policy_signals(status,next_attempt_at);
+
+            CREATE TABLE IF NOT EXISTS zijin_buyback_disclosures (
+                disclosure_key TEXT PRIMARY KEY,source_id INTEGER NOT NULL REFERENCES sources(id),
+                fingerprint TEXT NOT NULL,payload_json TEXT NOT NULL,first_seen_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(status IN ('pending','delivered','failed')),
+                receipt_json TEXT NOT NULL DEFAULT '{}',attempts INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_zijin_buyback_pending ON zijin_buyback_disclosures(status,next_attempt_at);
 
             CREATE TABLE IF NOT EXISTS sources (
                 id INTEGER PRIMARY KEY,

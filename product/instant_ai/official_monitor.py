@@ -51,6 +51,7 @@ OFFICIAL_HOST_SUFFIXES = frozenset({
     "lbma.org.uk",
     "lme.com",
     "zijinmining.com",
+    "zjky.cn",
     "alcoa.com",
     "nasa.gov",
 })

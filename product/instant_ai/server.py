@@ -46,6 +46,7 @@ from .watch_events import list_watch_events, refresh_watch_events, sync_watch_ev
 from .monetary_policy import dispatch_policy_signals, policy_snapshot
 from .future_events import supply_future_events
 from .calendar_notices import calendar_snapshot
+from .zijin_buybacks import collect_disclosures, dispatch_disclosures, buyback_snapshot
 from .model_mr import MODEL_MR, ModelMrUnavailable, ModelMrWorkNotFound
 from .model_mr_audio import ModelMrAudioUnavailable, prepare_model_mr_audio
 from .model_mr_audio_queue import MODEL_MR_AUDIO_QUEUES
@@ -199,6 +200,20 @@ def _calendar_scheduler_loop(*, stop_event: threading.Event | None = None,
             COLLECTION_STATE["future_calendar"] = {
                 "state": "failed", "errors": [type(error).__name__ + ": " + str(error)[:180]]
             }
+        stop.wait(interval_seconds)
+
+
+def _buyback_scheduler_loop(*, stop_event: threading.Event | None = None,
+                            interval_seconds: float = SCHEDULER_INTERVAL_SECONDS) -> None:
+    stop = stop_event or threading.Event()
+    while not stop.is_set():
+        try:
+            result = collect_disclosures()
+            result['delivery'] = dispatch_disclosures()
+            result['mobile_notifications'] = dispatch_web_push_notifications()
+            COLLECTION_STATE['zijin_buybacks'] = result
+        except Exception as error:
+            COLLECTION_STATE['zijin_buybacks'] = {'state': 'failed', 'error': type(error).__name__}
         stop.wait(interval_seconds)
 
 
@@ -1073,7 +1088,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         elif path == "/api/hot":
             self._json(query_hot_items(limit=int(query.get("limit", ["40"])[0])))
         elif path == "/api/watch-events":
-            self._json(annotate_watch_titles({**list_watch_events(), "discovery": calendar_snapshot(), "monetaryPolicy": policy_snapshot()}))
+            self._json(annotate_watch_titles({**list_watch_events(), "discovery": calendar_snapshot(), "monetaryPolicy": policy_snapshot(), 'zijinBuybacks': buyback_snapshot()}))
         elif path.startswith("/api/items/") and path.endswith("/thumbnail"):
             parts = path.strip("/").split("/")
             if len(parts) != 4:
@@ -1502,6 +1517,7 @@ def run_server(collect_on_start: bool = True) -> None:
             daemon=True,
         ).start()
     threading.Thread(target=_calendar_scheduler_loop, name="instant-ai-future-calendar", daemon=True).start()
+    threading.Thread(target=_buyback_scheduler_loop, name="instant-ai-zijin-buybacks", daemon=True).start()
     threading.Thread(target=_scheduler_loop, name="instant-ai-scheduler", daemon=True).start()
     if collect_on_start:
         threading.Thread(target=_collect_in_background, name="instant-ai-initial-collector", daemon=True).start()

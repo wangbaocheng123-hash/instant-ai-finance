@@ -97,7 +97,7 @@ def _select_due_source_rows(
     for row in rows:
         # Official calendars run on the independent event loop, even if a news
         # source is slow. Their source row remains visible and owner-switchable.
-        if row["kind"] == "official_calendar":
+        if row["kind"] in {"official_calendar", "zijin_disclosure"}:
             deferred += 1
             continue
         next_fetch = _parse_timestamp(row["next_fetch_at"])
@@ -995,6 +995,9 @@ def _dispatch_web_push_notifications(
         if reason.get('policy_signal_key'):
             heading = f"{reason.get('policy_bank', '央行')} · {reason.get('policy_kind', '政策线索')}"
         body = ("政策线索待核验：" if reason.get('policy_signal_key') else "") + row['title']
+        if reason.get('buyback_notice_key'):
+            heading = row['title']
+            body = reason.get('buyback_body') or row['title']
         result = sender.send(
             {
                 "endpoint": row["endpoint"],
@@ -1005,7 +1008,7 @@ def _dispatch_web_push_notifications(
                 "title": f"即时 AI · {heading}",
                 "body": body,
                 "url": f"/?item={row['item_id']}",
-                "tag": f"instant-ai-calendar-{reason['calendar_event_key']}" if reason.get("calendar_event_key") else f"instant-ai-item-{row['item_id']}",
+                "tag": f"instant-ai-buyback-{reason['buyback_notice_key']}" if reason.get('buyback_notice_key') else f"instant-ai-calendar-{reason['calendar_event_key']}" if reason.get("calendar_event_key") else f"instant-ai-item-{row['item_id']}",
                 "item_id": row["item_id"],
             },
         )

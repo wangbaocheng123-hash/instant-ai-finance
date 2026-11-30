@@ -61,13 +61,14 @@ export class WatchEventsPanel {
     this.useChinese = useChinese;
     this.titles.clear();
     const policyCount = response.monetaryPolicy?.signals.length || 0;
-    this.count.textContent = String(response.counts.total + policyCount);
+    const buybackCount = response.zijinBuybacks?.signals.length || 0;
+    this.count.textContent = String(response.counts.total + policyCount + buybackCount);
     const summary = document.createElement('div');
     summary.className = 'watch-summary';
     summary.append(
-      this.metric('全部', response.counts.total + policyCount),
+      this.metric('全部', response.counts.total + policyCount + buybackCount),
       this.metric('首页', response.counts.home + policyCount),
-      this.metric('紫金', response.counts.zijin),
+      this.metric('紫金', response.counts.zijin + buybackCount),
       this.metric('官方正常', response.counts.official_reachable),
     );
     const sync = document.createElement('p');
@@ -84,9 +85,42 @@ export class WatchEventsPanel {
     if (response.events.length === 0) list.append(this.message('罗盘尚未同步重点事件，连接后会自动出现。'));
     const discovery = this.discoveryPanel(response.discovery);
     const policy = this.policyPanel(response.monetaryPolicy);
+    const buybacks = this.buybackPanel(response.zijinBuybacks);
     const reading = this.message('中文阅读通过 Google 翻译打开；iPhone 使用 Chrome。原站不支持时，可选 Chrome 原文并在菜单中点“翻译”。');
     reading.className = 'watch-sync';
-    this.body.replaceChildren(...[policy, reading, discovery, summary, sync, list].filter((node): node is HTMLElement => node !== null));
+    this.body.replaceChildren(...[policy, buybacks, reading, discovery, summary, sync, list].filter((node): node is HTMLElement => node !== null));
+  }
+
+  private buybackPanel(buybacks: WatchEventsResponse['zijinBuybacks']): HTMLElement | null {
+    if (!buybacks) return null;
+    const line = (text: string, error = false): HTMLElement => {
+      const p = document.createElement('p'); p.className = error ? 'watch-sync has-error' : 'watch-sync';
+      p.textContent = text; return p;
+    };
+    const section = document.createElement('section');
+    section.className = 'official-calendar-discovery zijin-buyback-signals';
+    const heading = document.createElement('h3');
+    heading.textContent = `紫金矿业回购 · ${buybacks.signals.length} 条公告`;
+    section.append(heading, line('A、H股官方公告分别监测；H股栏目也可能披露A股回购。核验后更新罗盘「紫金数据 → 回购计划」，计划额度不计入实际支出。'));
+    for (const source of buybacks.sources) {
+      const labels: Record<string, string> = {ok: '近期读取正常', error: '最近读取失败', stale: '更新已延迟', disabled: '主人已暂停', pending: '等待首次读取'};
+      section.append(line(`${source.name}：${labels[source.state] || '待核实'}${source.lastSuccessAt ? ` · 最近成功 ${this.formatClock(source.lastSuccessAt)}` : ''}`, source.state !== 'ok'));
+    }
+    for (const signal of buybacks.signals) {
+      const card = document.createElement('article');
+      card.className = 'watch-event-content watch-official';
+      const title = document.createElement('h4'); title.textContent = signal.title;
+      const date = document.createElement('p');
+      date.textContent = `官网披露日：${signal.publishedOn}（具体时刻未提供）；${signal.listing}股公告栏目`;
+      const status = line(signal.pipelineStatus, signal.status === 'failed' || signal.verification === 'review');
+      const summary = document.createElement('p'); summary.textContent = signal.summary;
+      card.append(title, date, status, summary);
+      const links = sourceReadingLinks(signal.url, '官方公告');
+      if (links) card.append(links);
+      section.append(card);
+    }
+    if (!buybacks.signals.length) section.append(line('近期尚无待展示的回购公告；请同时留意上方来源状态。'));
+    return section;
   }
 
   private policyPanel(policy: WatchEventsResponse['monetaryPolicy']): HTMLElement | null {

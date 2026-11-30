@@ -595,6 +595,12 @@ export interface WatchEvent {
 }
 
 export interface WatchEventsResponse {
+  zijinBuybacks?: {
+    intervalSeconds: number;
+    sources: Array<{key: string; name: string; state: string; lastSuccessAt: string}>;
+    signals: Array<{key: string; title: string; url: string; listing: string; publishedOn: string;
+      detectedAt: string; status: string; verification: string; summary: string; pipelineStatus: string}>;
+  };
   monetaryPolicy?: {
     coverage: string;
     monitoring?: { defaultIntervalSeconds: number; sources: Array<{ key: string; name: string; state: string; lastSuccessAt: string; nextCheckAt: string }> };
