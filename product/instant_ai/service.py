@@ -30,6 +30,8 @@ WEB_PUSH_DISPATCH_LOCK = threading.Lock()
 DEFAULT_SOURCE_POLL_SECONDS = 5 * 60
 GOOGLE_NEWS_POLL_SECONDS = 60 * 60
 GOOGLE_NEWS_BATCH_PER_RUN = 1
+BING_NEWS_POLL_SECONDS = 15 * 60
+BING_NEWS_BATCH_PER_RUN = 2
 MAX_SOURCE_BACKOFF_SECONDS = 6 * 60 * 60
 
 
@@ -73,6 +75,8 @@ def _source_schedule(source: Source) -> tuple[str, int, int]:
     interval = min(max(configured, DEFAULT_SOURCE_POLL_SECONDS), 24 * 60 * 60)
     if hostname == "news.google.com":
         return "google-news", max(interval, GOOGLE_NEWS_POLL_SECONDS), GOOGLE_NEWS_BATCH_PER_RUN
+    if source.kind == "bing_news_rss" and hostname in {"bing.com", "www.bing.com"}:
+        return "bing-news", max(interval, BING_NEWS_POLL_SECONDS), BING_NEWS_BATCH_PER_RUN
     return f"source:{source.id}", interval, 1
 
 
@@ -354,6 +358,9 @@ def _upsert_entry(
                     "publisher": entry.publisher or None,
                     "publisher_url": entry.publisher_url or None,
                     "feed_content_hash": content_hash,
+                    **{field: source.config[field] for field in (
+                        "rights_scope", "evidence_role", "index_provider", "publication_time_basis"
+                    ) if field in source.config},
                 },
                 ensure_ascii=False,
             ),

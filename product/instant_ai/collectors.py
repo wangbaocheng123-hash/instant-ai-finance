@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import parse_qs, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 from .database import utc_now
 from .date_hints import infer_embedded_published_at
@@ -209,6 +209,8 @@ def parse_feed(
     naive_timezone_offset_minutes: int = 0,
 ) -> list[Entry]:
     root = ET.fromstring(body)
+    if _local_name(root.tag) not in {"rss", "feed", "rdf"}:
+        raise ValueError("Expected an RSS or Atom feed, not an HTML/error page")
     candidates = [element for element in root.iter() if _local_name(element.tag) in {"item", "entry"}]
     entries: list[Entry] = []
     for element in candidates[:max_entries]:
@@ -599,6 +601,51 @@ def parse_stockplus_breaking(source: Source, body: bytes) -> list[Entry]:
     return entries
 
 
+def _allowed_publisher_url(source: Source, value: str) -> bool:
+    """Check indexed links locally; never follow a redirect or read an article."""
+
+    domains = [
+        str(domain).strip().lower().strip(".")
+        for domain in source.config.get("allowed_domains", [])
+        if str(domain).strip().strip(".")
+    ]
+    if not domains:
+        return True
+    try:
+        parsed = urlsplit(value)
+        hostname = (parsed.hostname or "").lower()
+        return (
+            parsed.scheme == "https"
+            and not parsed.username and not parsed.password
+            and parsed.port in {None, 443}
+            and not any(ord(char) < 32 for char in value)
+            and any(hostname == domain or hostname.endswith(f".{domain}") for domain in domains)
+        )
+    except ValueError:
+        return False
+
+
+def _eligible_publisher_entry(source: Source, entry: Entry) -> bool:
+    if source.config.get("require_published_at") and not entry.published_at:
+        return False
+    parsed = urlsplit(entry.url)
+    hosts = source.config.get("allowed_article_hosts", [])
+    if hosts and (parsed.hostname or "").lower() not in hosts:
+        return False
+    path = unquote(parsed.path).lower()
+    pattern = source.config.get("allowed_article_path")
+    if pattern and re.fullmatch(str(pattern), path) is None:
+        return False
+    if any(str(part).lower() in path for part in source.config.get("exclude_url_contains", [])):
+        return False
+    keywords = [
+        str(keyword).casefold()
+        for keyword in source.config.get("required_title_keywords", [])
+        if str(keyword).strip()
+    ]
+    return not keywords or any(keyword in entry.title.casefold() for keyword in keywords)
+
+
 def parse_bing_news_feed(source: Source, body: bytes) -> list[Entry]:
     """Unwrap Bing News discovery links and enforce the configured publisher domains."""
 
@@ -609,28 +656,23 @@ def parse_bing_news_feed(source: Source, body: bytes) -> list[Entry]:
     }
     if not allowed_domains:
         raise ValueError("Bing News source has no allowed publisher domain")
-    required_keywords = [
-        str(keyword).casefold()
-        for keyword in source.config.get("required_title_keywords", [])
-        if str(keyword).strip()
-    ]
-
+    candidates = parse_feed(body, int(source.config.get("max_entries", 70)))
+    valid_domain_count = 0
     entries: list[Entry] = []
-    for entry in parse_feed(body, int(source.config.get("max_entries", 70))):
-        title_folded = entry.title.casefold()
-        if required_keywords and not any(keyword in title_folded for keyword in required_keywords):
+    for entry in candidates:
+        try:
+            parsed = urlsplit(entry.url)
+            candidate = entry.url
+            if parsed.hostname and (parsed.hostname == "bing.com" or parsed.hostname.endswith(".bing.com")):
+                candidate = (parse_qs(parsed.query).get("url") or [""])[0]
+        except ValueError:
             continue
-        parsed = urlsplit(entry.url)
-        candidate = entry.url
-        if parsed.hostname and (parsed.hostname == "bing.com" or parsed.hostname.endswith(".bing.com")):
-            candidate = (parse_qs(parsed.query).get("url") or [""])[0]
-        direct = urlsplit(candidate)
-        hostname = (direct.hostname or "").lower()
-        if direct.scheme != "https" or not any(
-            hostname == domain or hostname.endswith(f".{domain}") for domain in allowed_domains
-        ):
+        if not _allowed_publisher_url(source, candidate):
             continue
+        valid_domain_count += 1
         link = normalized_url(candidate)
+        if not _eligible_publisher_entry(source, replace(entry, url=link)):
+            continue
         identifier = hashlib.sha256(
             f"{entry.published_at or ''}|{link}|{entry.title}".encode("utf-8")
         ).hexdigest()
@@ -646,6 +688,10 @@ def parse_bing_news_feed(source: Source, body: bytes) -> list[Entry]:
             )
         )
     if not entries:
+        # An empty index or intentionally excluded press releases are not an
+        # outage. A populated response with only unrelated hosts still is.
+        if source.config.get("allow_empty_results") and (not candidates or valid_domain_count):
+            return []
         raise ValueError("Bing News response returned no links from the configured publisher domains")
     return entries
 
@@ -684,6 +730,13 @@ def collect_source(source: Source) -> tuple[FetchResult, list[Entry], str, str]:
         entries = parse_stockplus_breaking(source, result.body)
     else:
         raise ValueError(f"Unsupported source kind: {source.kind}")
+    if source.kind == "rss" and source.config.get("allowed_domains"):
+        scoped_entries = [entry for entry in entries if _allowed_publisher_url(source, entry.url)]
+        if entries and not scoped_entries:
+            raise ValueError("Feed response returned no links from the configured publisher domains")
+        entries = [
+            entry for entry in scoped_entries if _eligible_publisher_entry(source, entry)
+        ]
     if source.config.get("title_link_only"):
         entries = [
             replace(entry, summary="")
@@ -691,9 +744,15 @@ def collect_source(source: Source) -> tuple[FetchResult, list[Entry], str, str]:
         ]
     enriched: list[Entry] = []
     for entry in entries:
+        # A single-publisher route has already checked the actual article host.
+        # Search indexes may name Caixin's photo/mobile/finance sections as
+        # separate publishers; use the verified site identity in that case.
+        scoped_publisher = source.config.get("publisher") if (
+            source.config.get("allowed_domains") and _allowed_publisher_url(source, entry.url)
+        ) else ""
         publisher = resolve_publisher_identity(
-            explicit_name=entry.publisher,
-            explicit_url=entry.publisher_url,
+            explicit_name=scoped_publisher or entry.publisher,
+            explicit_url=source.config.get("publisher_url", "") if scoped_publisher else entry.publisher_url,
             article_url=entry.url,
             title=entry.title,
             source_name=source.name,
