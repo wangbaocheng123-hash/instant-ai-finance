@@ -1072,6 +1072,11 @@ class BloggerLibrary:
         return self.store_transcription(work_key, result)
 
     def video_path(self, work_key: str) -> tuple[Path, str] | None:
+        asset = self.video_asset(work_key)
+        return (asset[0], asset[1]) if asset else None
+
+    def video_asset(self, work_key: str) -> tuple[Path, str, str] | None:
+        """Resolve the path and digest from the same verified artifact."""
         if not self._valid_work_key(work_key):
             return None
         try:
@@ -1085,7 +1090,7 @@ class BloggerLibrary:
         if descriptor is None:
             return None
         target = self._safe_artifact_path(descriptor)
-        return (target, _text(descriptor.get("mime_type")) or "video/mp4") if target else None
+        return (target, _text(descriptor.get("mime_type")) or "video/mp4", _text(descriptor.get("expected_sha256"))) if target else None
 
     def image_path(self, work_key: str, image_index: int) -> tuple[Path, str] | None:
         if not self._valid_work_key(work_key):

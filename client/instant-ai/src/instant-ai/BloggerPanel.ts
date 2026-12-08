@@ -315,8 +315,8 @@ export class BloggerPanel {
     monitor.textContent = `${status.worker_running ? '接收后处理器运行中' : '接收后处理器未运行'} · 北京推送触发 · 语音识别${status.speech_configured ? '已配置' : '未配置'} · 关键词模型${status.keywords_configured ? '已配置' : '未配置'}`;
     section.append(monitor);
     if (!compact) {
-      section.append(this.message(`只在北京采集器完成签名推送后处理新视频；页面每 4 秒仅刷新本地任务进度，不会反向查询北京或抖音。每日最多 ${status.daily_call_limit} 次模型调用，每条最多 ${status.max_video_minutes} 分钟，已有原文、有效标题或关键词不会覆盖。历史个别漏项可打开作品后点“一键补做”。`));
-      section.append(this.message('自动原文会标记为“尚未人工核对”。手动关闭会暂停尚未发起的自动任务；已经提交给模型的单次调用不会强行中断。'));
+      section.append(this.message(`每条最多 ${status.max_video_minutes} 分钟。超过 5 分钟会自动分段，单段计入每日 ${status.daily_call_limit} 次模型调用额度。历史漏项可打开作品后点“一键补做”。`));
+      section.append(this.message('自动原文会标记为“尚未人工核对”。关闭自动处理后，已提交的识别仍会返回结果。'));
     }
     const visibleItems = compact && this.selectedWorkKey
       ? status.items.filter((item) => item.work_key === this.selectedWorkKey).slice(0, 2)
@@ -348,8 +348,8 @@ export class BloggerPanel {
   private async updateProcessing(action: string, jobId = 0): Promise<void> {
     if (this.processingBusy) return;
     const enable = action === 'resume-processing' || !this.processing?.enabled;
-    if ((action === 'resume-processing' || (action === 'toggle-processing' && enable)) && !window.confirm('开启后，新送达的普通博主视频将自动调用豆包识别并提炼关键词，可能产生费用。不处理开启前的历史作品。确认开启？')) return;
-    if (action === 'retry-processing' && !window.confirm('请先核对豆包调用记录；上次中断可能已计费。确认重试所选任务？')) return;
+    if ((action === 'resume-processing' || (action === 'toggle-processing' && enable)) && !window.confirm('开启后，新送达的普通博主视频将自动调用豆包识别并提炼关键词，可能产生费用。长视频按段识别。确认开启？')) return;
+    if (action === 'retry-processing' && !window.confirm('请先核对豆包调用记录。已完成的段会复用，结果未确认的段继续查询，明确终止的段重新提交时可能产生费用。确认重试？')) return;
     this.processingBusy = true;
     try {
       if (action === 'toggle-processing' || action === 'resume-processing') await instantApi.setBloggerProcessing(enable);
@@ -381,7 +381,7 @@ export class BloggerPanel {
       worker: status.worker_running,
       speech: status.speech_configured,
       keywords: status.keywords_configured,
-      items: status.items.map((item) => [item.id, item.state, item.phase, item.updated]),
+      items: status.items.map((item) => [item.id, item.state, item.phase, item.updated, item.steps.asr.message]),
     });
   }
 
@@ -392,8 +392,11 @@ export class BloggerPanel {
       const previous = this.processing;
       const next = await instantApi.bloggerProcessing();
       const signature = this.processingSignature(next);
-      const completed = next.items.some((item) => item.state === 'done'
-        && !previous?.items.some((old) => old.id === item.id && old.state === 'done'));
+      const completed = next.items.some((item) => {
+        const old = previous?.items.find((candidate) => candidate.id === item.id);
+        return (item.state === 'done' && old?.state !== 'done')
+          || (item.phase === 'keywords' && old?.phase === 'asr');
+      });
       this.processing = next;
       if (signature !== this.processingFingerprint) {
         this.processingFingerprint = signature;
@@ -726,7 +729,7 @@ export class BloggerPanel {
 
   private async transcribe(engine: 'video' | 'doubao'): Promise<void> {
     if (!this.detail || this.busy) return;
-    if (engine === 'doubao' && !window.confirm('豆包识别会提取本地视频音频并按音频时长调用付费接口。确认继续吗？')) return;
+    if (engine === 'doubao' && !window.confirm('豆包按音频时长识别，超过 5 分钟会自动分段，可能产生费用。确认继续吗？')) return;
     this.busy = true; this.setWorkMessage(engine === 'doubao' ? '正在提交后台识别任务…' : '正在读取识别文字…', '');
     try {
       if (engine === 'doubao') {
@@ -752,7 +755,7 @@ export class BloggerPanel {
 
   private async repairPipeline(): Promise<void> {
     if (!this.detail || this.busy || !this.needsPipeline(this.detail)) return;
-    if (!window.confirm('只补做这条视频缺少的步骤：豆包识别原文，再联合视频开头画面生成缺失标题并提炼 AI 关键词，可能产生费用；已有有效内容不会覆盖。确认排队？')) return;
+    if (!window.confirm('将补做这条视频缺少的步骤。长视频分段识别原文，随后补齐缺失的标题或关键词，可能产生费用。确认排队？')) return;
     this.busy = true; this.setWorkMessage('正在把这条作品加入补做队列…', '');
     try {
       const result = await instantApi.processBloggerWork(this.detail.work_key);

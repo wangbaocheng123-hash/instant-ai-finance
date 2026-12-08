@@ -21,6 +21,9 @@ ASR_API_BASE_URL = "https://openspeech.bytedance.com/api/v3/auc/bigmodel"
 ASR_SUBMIT_URL = f"{ASR_API_BASE_URL}/submit"
 ASR_QUERY_URL = f"{ASR_API_BASE_URL}/query"
 DEFAULT_RESOURCE_ID = "volc.seedasr.auc"
+PENDING_RECOGNITION_CODES = {"20000001": "recognizing", "20000002": "provider_queue"}
+TERMINAL_TIMEOUT_CODES = {"55001010", "55001011"}
+TRANSIENT_QUERY_ERRORS = {"request_timeout", "http_429", "http_500", "http_502", "http_503", "http_504"}
 
 
 class DoubaoAsrUnavailable(RuntimeError):
@@ -42,58 +45,94 @@ def transcribe_video(source: Path, work_id: int, *, scope: str = "model-mr", max
                      checkpoint: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     if not is_configured():
         raise DoubaoAsrUnavailable("云端尚未安全配置豆包语音凭据。")
+    safe_scope = "blogger" if scope == "blogger" else "model-mr"
+    with tempfile.TemporaryDirectory(prefix=f"instant-ai-{safe_scope}-doubao-{work_id}-") as temp:
+        audio_path = Path(temp) / "audio.wav"
+        frames, rate = extract_recording(source, audio_path, max_duration_seconds=max_duration_seconds)
+        duration = frames / rate
+        task_id = str(uuid.uuid4())
+        wait_seconds = result_wait_seconds(duration)
+        def save_task() -> None:
+            if checkpoint:
+                checkpoint({"task_id": task_id, "duration_seconds": round(duration, 3), "wait_seconds": wait_seconds})
+        headers = submit_recording(audio_path, work_id, task_id, scope=safe_scope,
+                                   ttl=wait_seconds + 300, checkpoint=save_task)
+        result = _wait_for_result(task_id, headers, timeout_seconds=wait_seconds)
+        revoke_recording(task_id, safe_scope)
+    return _transcription_result(result)
+
+
+def extract_recording(source: Path, audio_path: Path, *, max_duration_seconds: int | None) -> tuple[int, int]:
     source = source.resolve()
     if not source.is_file():
         raise DoubaoAsrUnavailable("这条作品没有可识别的本地视频。")
-    ffmpeg = _find_ffmpeg()
-    safe_scope = "blogger" if scope == "blogger" else "model-mr"
-    audio_store = ASR_AUDIO_STORES[safe_scope]
-    with tempfile.TemporaryDirectory(prefix=f"instant-ai-{safe_scope}-doubao-{work_id}-") as temp:
-        audio_path = Path(temp) / "audio.wav"
-        _extract_audio(ffmpeg, source, audio_path)
-        with wave.open(str(audio_path), "rb") as audio:
-            duration = audio.getnframes() / audio.getframerate()
-        if max_duration_seconds is not None and duration > max_duration_seconds:
-            raise DoubaoAsrUnavailable(f"视频超过{math.ceil(max_duration_seconds / 60)}分钟识别时长上限，未提交付费识别。", code="duration_limit", stage="extract")
-        if audio_path.stat().st_size > 100 * 1024 * 1024:
-            raise DoubaoAsrUnavailable("提取后的音频超过 100MB，暂时不能提交豆包识别。")
-        task_id = str(uuid.uuid4())
-        wait_seconds = result_wait_seconds(duration)
-        audio_url = audio_store.create(uuid.UUID(task_id).hex, audio_path, ttl=wait_seconds + 300)
-        payload = {
-            "user": {"uid": f"instant-ai-{safe_scope}-{work_id}"},
-            "audio": {
-                "url": audio_url,
-                "format": "wav",
-                "codec": "raw",
-                "rate": 16000,
-                "bits": 16,
-                "channel": 1,
-            },
-            "request": {
-                "model_name": "bigmodel",
-                "enable_itn": True,
-                "enable_punc": True,
-                "enable_ddc": False,
-                "enable_speaker_info": False,
-                "enable_channel_split": False,
-                "show_utterances": True,
-                "vad_segment": False,
-                "sensitive_words_filter": "",
-            },
-        }
-        headers = _headers(task_id)
-        if checkpoint:
-            # Persist before sending. A lost HTTP reply must never cause a
-            # second paid submission; explicit retry queries this same UUID.
-            checkpoint({"task_id": task_id, "duration_seconds": round(duration, 3), "wait_seconds": wait_seconds})
-        submit_headers, submit = _post_json(ASR_SUBMIT_URL, headers, payload, timeout=180.0)
-        if _status_code(submit_headers, submit) != "20000000":
-            audio_store.remove(uuid.UUID(task_id).hex)
-            raise DoubaoAsrUnavailable(_error_message("豆包识别任务提交失败", submit_headers, submit), code="submit_rejected", stage="submit", provider_code=_status_code(submit_headers, submit))
-        result = _wait_for_result(task_id, headers, timeout_seconds=wait_seconds)
-        audio_store.remove(uuid.UUID(task_id).hex)
-    return _transcription_result(result)
+    _extract_audio(_find_ffmpeg(), source, audio_path)
+    with wave.open(str(audio_path), "rb") as audio:
+        frames, rate = audio.getnframes(), audio.getframerate()
+    if max_duration_seconds is not None and frames > max_duration_seconds * rate:
+        raise DoubaoAsrUnavailable(f"视频超过{math.ceil(max_duration_seconds / 60)}分钟识别时长上限，未提交付费识别。", code="duration_limit", stage="extract")
+    if frames <= 0 or audio_path.stat().st_size > 100 * 1024 * 1024:
+        raise DoubaoAsrUnavailable("提取后的音频为空或超过100MB。", code="extract_failed", stage="extract")
+    return frames, rate
+
+
+def submit_recording(audio_path: Path, work_id: int, task_id: str, *, scope: str, ttl: int,
+                     checkpoint: Callable[[], None], timeout: float = 180.0) -> Mapping[str, str]:
+    headers = _headers(task_id)
+    audio_store = ASR_AUDIO_STORES[scope]
+    task_key = uuid.UUID(task_id).hex
+    payload = {
+        "user": {"uid": f"instant-ai-{scope}-{work_id}"},
+        "audio": {"url": audio_store.create(task_key, audio_path, ttl=ttl),
+                  "format": "wav", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1},
+        "request": {
+            "model_name": "bigmodel",
+            "enable_itn": True,
+            "enable_punc": True,
+            "enable_ddc": False,
+            "enable_speaker_info": False,
+            "enable_channel_split": False,
+            "show_utterances": True,
+            "vad_segment": False,
+            "sensitive_words_filter": "",
+        },
+    }
+    try:
+        # Write the UUID before sending, so an ambiguous response is only queried.
+        checkpoint()
+    except Exception:
+        audio_store.remove(task_key)
+        raise
+    try:
+        response_headers, response = _post_json(ASR_SUBMIT_URL, headers, payload, timeout=timeout)
+        code = _status_code(response_headers, response)
+        if code != "20000000" and code not in PENDING_RECOGNITION_CODES:
+            reason = "submit_rejected" if code.startswith("45") and code.isdigit() else "submit_unconfirmed"
+            raise DoubaoAsrUnavailable(_error_message("豆包识别任务提交失败", response_headers, response),
+                                       code=reason, stage="submit", provider_code=code)
+    except DoubaoAsrUnavailable as error:
+        if rejected_submission(error):
+            audio_store.remove(task_key)
+        raise
+    return headers
+
+
+def rejected_submission(error: DoubaoAsrUnavailable) -> bool:
+    return error.stage == "submit" and error.code in {"submit_rejected", "http_400", "http_401", "http_403", "http_413", "http_429"}
+
+
+def revoke_recording(task_id: str, scope: str) -> None:
+    ASR_AUDIO_STORES[scope].remove(uuid.UUID(task_id).hex)
+
+
+def query_recording(task_id: str, *, timeout: float) -> tuple[str, str]:
+    """Return one standard task's state and its text once complete."""
+    code, response = _query_once(_headers(str(uuid.UUID(task_id))), timeout)
+    if code == "20000000":
+        return "done", _transcription_result(response)["text"]
+    if code == "20000003":
+        return "done", ""  # A silent segment contributes no words.
+    return PENDING_RECOGNITION_CODES[code], ""
 
 
 def result_wait_seconds(duration: float) -> int:
@@ -107,7 +146,7 @@ def resume_transcription(task_id: str, duration: float = 0, *, scope: str = "mod
     except (ValueError, AttributeError):
         raise DoubaoAsrUnavailable("任务编号无效，未重新提交识别。", code="invalid_task") from None
     result = _wait_for_result(str(parsed_id), _headers(str(parsed_id)), timeout_seconds=result_wait_seconds(duration))
-    ASR_AUDIO_STORES["blogger" if scope == "blogger" else "model-mr"].remove(parsed_id.hex)
+    revoke_recording(str(parsed_id), "blogger" if scope == "blogger" else "model-mr")
     return _transcription_result(result)
 
 
@@ -204,20 +243,26 @@ def _wait_for_result(task_id: str, headers: Mapping[str, str], timeout_seconds: 
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         try:
-            query_headers, response = _post_json(ASR_QUERY_URL, headers, {}, timeout=min(90.0, max(1.0, deadline - time.monotonic())))
+            code, response = _query_once(headers, min(90.0, max(1.0, deadline - time.monotonic())), terminate_on_silence=True)
         except DoubaoAsrUnavailable as error:
-            if error.code not in {"request_timeout", "http_429", "http_500", "http_502", "http_503", "http_504"}:
+            if error.code not in TRANSIENT_QUERY_ERRORS:
                 raise
             # Queries are read-only; retry them, never repeat the paid submit.
             time.sleep(min(5.0, max(0.0, deadline - time.monotonic())))
             continue
-        code = _status_code(query_headers, response)
         if code == "20000000":
             return response
-        if code not in {"20000001", "20000002"}:
-            raise DoubaoAsrUnavailable(_error_message("豆包识别失败", query_headers, response), code="recognition_rejected", stage="query", provider_code=code)
         time.sleep(2.0)
     raise DoubaoAsrUnavailable(f"识别等待超过{math.ceil(timeout_seconds / 60)}分钟；任务已保留，核对后可继续查询，不会重新提交。", code="result_timeout", stage="query")
+
+
+def _query_once(headers: Mapping[str, str], timeout: float, *, terminate_on_silence: bool = False) -> tuple[str, dict[str, Any]]:
+    response_headers, response = _post_json(ASR_QUERY_URL, headers, {}, timeout=timeout)
+    code = _status_code(response_headers, response)
+    if code == "20000000" or code in PENDING_RECOGNITION_CODES or (code == "20000003" and not terminate_on_silence):
+        return code, response
+    raise DoubaoAsrUnavailable(_error_message("豆包识别失败", response_headers, response),
+                               code="recognition_rejected", stage="query", provider_code=code)
 
 
 def _status_code(headers: Mapping[str, str], payload: Mapping[str, Any]) -> str:

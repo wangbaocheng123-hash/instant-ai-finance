@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import http.client
+import hashlib
 import json
 import tempfile
 import threading
@@ -13,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import test_blogger_library as fixtures
-from instant_ai import doubao_asr
+from instant_ai import blogger_recording_asr, doubao_asr
 from instant_ai.asr_audio import AsrAudioStore
 from instant_ai.blogger_processing import BloggerProcessor
 from instant_ai.server import InstantAIHandler
@@ -128,11 +129,23 @@ class BloggerAsrQueueTests(unittest.TestCase):
         self.processor = BloggerProcessor(self.library)
         self.processor.set_enabled(False)
 
+    @staticmethod
+    def _synthetic_recording(seconds):
+        def extract(_source, output, *, max_duration_seconds):
+            if seconds > max_duration_seconds:
+                raise AssertionError("unexpected fixture duration")
+            with wave.open(str(output), "wb") as audio:
+                audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                for second in range(seconds):
+                    audio.writeframesraw(second.to_bytes(2, "little") * 16000)
+            return seconds * 16000, 16000
+        return extract
+
     def test_asr_only_is_short_deduped_submission_and_does_not_generate_keywords(self):
         job = self.processor.request_transcription(self.key)
         self.assertEqual(job["state"], "queued")
         self.assertEqual(self.processor.request_transcription(self.key)["job_id"], job["job_id"])
-        with patch("instant_ai.blogger_processing.doubao_asr.is_configured", return_value=True), patch("instant_ai.blogger_processing.doubao_asr.transcribe_video", return_value={"text": "合成原文", "engine": "test"}) as asr, patch("instant_ai.blogger_processing.model_mr_keywords.extract_keywords") as keywords:
+        with patch("instant_ai.blogger_processing.doubao_asr.is_configured", return_value=True), patch.object(blogger_recording_asr, "recognize", return_value={"text": "合成原文", "engine": "test"}) as asr, patch("instant_ai.blogger_processing.model_mr_keywords.extract_keywords") as keywords:
             self.assertTrue(self.processor.process_one())
         asr.assert_called_once(); keywords.assert_not_called()
         detail = self.library.work_detail(self.key)
@@ -151,7 +164,7 @@ class BloggerAsrQueueTests(unittest.TestCase):
             response = c.getresponse(); status = response.status; data = json.loads(response.read()); c.close()
             return status, data
         try:
-            with patch("instant_ai.server.AUTH", fixtures.FakeOwnerAuth()), patch("instant_ai.server.BLOGGER_PROCESSOR", self.processor), patch("instant_ai.doubao_asr.transcribe_video") as provider:
+            with patch("instant_ai.server.AUTH", fixtures.FakeOwnerAuth()), patch("instant_ai.server.BLOGGER_PROCESSOR", self.processor), patch.object(blogger_recording_asr, "recognize") as provider:
                 self.assertEqual(call({"X-Instant-AI": "1"}, {"confirm_billing": True})[0], 401)
                 self.assertEqual(call({"Cookie": "owner=yes"}, {"confirm_billing": True})[0], 403)
                 headers = {"X-Instant-AI": "1", "Cookie": "owner=yes"}
@@ -168,10 +181,11 @@ class BloggerAsrQueueTests(unittest.TestCase):
     def test_explicit_retry_queries_durable_uuid_without_a_second_charge_or_secret_leak(self):
         job = self.processor.request_transcription(self.key)
         task = str(uuid.uuid4())
-        def pending(*args, checkpoint, **kwargs):
-            checkpoint({"task_id": task, "duration_seconds": 893, "wait_seconds": 1640})
-            raise doubao_asr.DoubaoAsrUnavailable("https://private.invalid/?token=must-not-leak", code="result_timeout", stage="query")
-        with patch("instant_ai.blogger_processing.doubao_asr.is_configured", return_value=True), patch("instant_ai.blogger_processing.doubao_asr.transcribe_video", side_effect=pending):
+        with self.processor.db() as db:
+            db.execute("INSERT INTO calls(job_id,phase,day) VALUES(?,'asr',?)", (job["job_id"], self.processor._day()))
+        self.processor._update(job["job_id"], "queued", result={"asr_task": {"task_id": task, "duration_seconds": 893, "wait_seconds": 1640}})
+        error = doubao_asr.DoubaoAsrUnavailable("https://private.invalid/?token=must-not-leak", code="result_timeout", stage="query")
+        with patch.object(doubao_asr, "is_configured", return_value=True), patch.object(doubao_asr, "resume_transcription", side_effect=error):
             self.assertTrue(self.processor.process_one())
         diag = self.library.get_for_mcp("cloud-video:" + self.key)["processing"]
         self.assertEqual(diag["state"], "review")
@@ -181,11 +195,131 @@ class BloggerAsrQueueTests(unittest.TestCase):
         self.assertNotIn(task, json.dumps(diag))
         self.assertNotIn("must-not-leak", json.dumps(self.processor.status()))
         self.processor.retry(job["job_id"])
-        with patch("instant_ai.blogger_processing.doubao_asr.is_configured", return_value=True), patch("instant_ai.blogger_processing.doubao_asr.transcribe_video") as submit, patch("instant_ai.blogger_processing.doubao_asr.resume_transcription", return_value={"text": "已完成原文", "engine": "test"}) as resume:
+        with patch.object(doubao_asr, "is_configured", return_value=True), patch.object(blogger_recording_asr, "recognize") as submit, patch.object(doubao_asr, "resume_transcription", return_value={"text": "已完成原文", "engine": "test"}) as resume:
             self.assertTrue(self.processor.process_one())
         submit.assert_not_called(); resume.assert_called_once_with(task, 893.0, scope="blogger")
         with self.processor.db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls WHERE phase='asr'").fetchone()[0], 1)
+
+    def test_known_whole_recording_timeout_retries_in_full_ordered_segments(self):
+        job_id = self.processor.request_transcription(self.key)["job_id"]
+        old_id = str(uuid.uuid4())
+        self.processor._update(job_id, "review", result={
+            "asr_task": {"task_id": old_id, "duration_seconds": 893},
+            "last_error": {"code": "recognition_rejected", "stage": "query", "provider_code": "55001010"},
+        })
+        self.assertFalse(self.processor.process_one())
+        self.assertIn("豆包识别耗时过长", self.processor.work_status(self.key)["error_message"])
+        self.processor.retry(job_id)
+        store = AsrAudioStore(self.fixture.root / "segment-leases")
+        segment_ids, frame_counts, queries = [], [], []
+        actual_audio = hashlib.sha256()
+
+        def provider(url, headers, payload, timeout):
+            task_id = headers["X-Api-Request-Id"]
+            if url == doubao_asr.ASR_SUBMIT_URL:
+                self.assertTrue(self.processor.work_status(self.key)["has_remote_task"])
+                self.assertNotEqual(task_id, old_id)
+                segment_ids.append(task_id)
+                link = urlsplit(payload["audio"]["url"])
+                local = store.resolve(link.path.rsplit("/", 1)[-1], parse_qs(link.query)["token"][0])
+                with wave.open(str(local), "rb") as audio:
+                    frame_counts.append(audio.getnframes())
+                    self.assertLessEqual(audio.getnframes(), 5 * 60 * 16000)
+                    actual_audio.update(audio.readframes(audio.getnframes()))
+                return {"X-Api-Status-Code": "20000000"}, {}
+            self.assertEqual(len(segment_ids), 3)
+            index = segment_ids.index(task_id)
+            first = task_id not in queries
+            queries.append(task_id)
+            if first and index < 2:
+                return {"X-Api-Status-Code": str(20000002 - index)}, {}
+            return {"X-Api-Status-Code": "20000000"}, {"result": {"text": f"第{index + 1}段"}}
+
+        with patch.object(doubao_asr, "is_configured", return_value=True), \
+                patch.object(doubao_asr, "extract_recording", side_effect=self._synthetic_recording(893)) as extract, \
+                patch.object(doubao_asr, "ASR_AUDIO_STORES", {"blogger": store}), \
+                patch.object(doubao_asr, "_headers", side_effect=lambda task: {"X-Api-Request-Id": task}), \
+                patch.object(doubao_asr, "_post_json", side_effect=provider), \
+                patch.object(blogger_recording_asr.time, "sleep"), \
+                patch.object(doubao_asr, "resume_transcription") as old_query:
+            self.assertTrue(self.processor.process_one())
+        extract.assert_called_once()
+        old_query.assert_not_called()
+        expected_audio = hashlib.sha256()
+        for second in range(893):
+            expected_audio.update(second.to_bytes(2, "little") * 16000)
+        self.assertEqual(sum(frame_counts), 893 * 16000)
+        self.assertEqual(actual_audio.digest(), expected_audio.digest())
+        self.assertEqual(self.library.saved_transcription(self.key)["text"], "第1段\n第2段\n第3段")
+        diagnosis = self.processor.work_status(self.key)
+        self.assertEqual(diagnosis["asr_progress"]["complete"], 3)
+        self.assertEqual(diagnosis["state"], "done")
+        self.assertNotIn(segment_ids[0], json.dumps(diagnosis))
+        self.assertFalse(list(store.root.glob("*.wav")))
+
+    def test_segment_retry_preserves_completed_and_ambiguous_requests(self):
+        job = self.processor.request_transcription(self.key)
+        ids, queried = [], []
+
+        def submit(_path, _work_id, task_id, *, checkpoint, **_):
+            checkpoint()
+            ids.append(task_id)
+
+        def query(task_id, *, timeout):
+            queried.append(task_id)
+            if len(ids) == 3:
+                if task_id == ids[1]:
+                    raise doubao_asr.DoubaoAsrUnavailable("terminal", code="recognition_rejected", stage="query", provider_code="55001010")
+                if task_id == ids[2]:
+                    raise doubao_asr.DoubaoAsrUnavailable("private response", code="http_403", stage="query")
+            return "done", {ids[0]: "一", ids[2]: "三", ids[-1]: "二"}[task_id]
+
+        with patch.object(doubao_asr, "is_configured", return_value=True), \
+                patch.object(doubao_asr, "extract_recording", side_effect=self._synthetic_recording(893)), \
+                patch.object(doubao_asr, "submit_recording", side_effect=submit), \
+                patch.object(doubao_asr, "revoke_recording"), \
+                patch.object(doubao_asr, "query_recording", side_effect=query):
+            self.assertTrue(self.processor.process_one())
+            self.assertEqual(self.processor.work_status(self.key)["asr_progress"]["complete"], 1)
+            self.assertIsNone(self.library.saved_transcription(self.key))
+            self.assertFalse(self.processor.process_one())
+            self.processor.retry(job["job_id"])
+            queried.clear()
+            self.assertTrue(self.processor.process_one())
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(queried, [ids[3], ids[2]])
+        self.assertEqual(self.library.saved_transcription(self.key)["text"], "一\n二\n三")
+        with self.processor.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls WHERE job_id=?", (job["job_id"],)).fetchone()[0], 4)
+
+    def test_segment_plan_finishes_paid_parts_before_pausing_for_daily_cap(self):
+        job = self.processor.request_transcription(self.key)
+        current_day = ["2026-12-08"]
+        with self.processor.db() as db:
+            db.executemany("INSERT INTO calls(job_id,phase,day) VALUES(?,'asr',?)", [(1, current_day[0])] * 19)
+        ids = []
+
+        def submit(_path, _work_id, task_id, *, checkpoint, **_):
+            checkpoint()
+            ids.append(task_id)
+
+        with patch.object(self.processor, "_day", side_effect=lambda: current_day[0]), \
+                patch.object(doubao_asr, "is_configured", return_value=True), \
+                patch.object(doubao_asr, "extract_recording", side_effect=self._synthetic_recording(1200)), \
+                patch.object(doubao_asr, "submit_recording", side_effect=submit), \
+                patch.object(doubao_asr, "revoke_recording"), \
+                patch.object(doubao_asr, "query_recording", side_effect=lambda task, **_: ("done", str(ids.index(task) + 1))):
+            self.assertTrue(self.processor.process_one())
+            paused = self.processor.work_status(self.key)
+            self.assertEqual((paused["state"], paused["asr_progress"]["complete"]), ("quota", 1))
+            self.assertEqual(self.processor.request_transcription(self.key)["job_id"], job["job_id"])
+            self.assertIsNone(self.library.saved_transcription(self.key))
+            self.assertFalse(self.processor.process_one())
+            current_day[0] = "2026-12-09"
+            self.assertTrue(self.processor.process_one())
+        self.assertEqual(len(ids), 4)
+        self.assertEqual(self.library.saved_transcription(self.key)["text"], "1\n2\n3\n4")
 
     def test_old_review_has_no_invented_cause_and_mcp_diagnostics_do_not_create_queue(self):
         from instant_ai.blogger_library import BloggerLibrary

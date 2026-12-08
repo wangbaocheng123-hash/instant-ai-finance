@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import doubao_asr, model_mr_keywords, model_mr_titles
+from . import blogger_recording_asr, doubao_asr, model_mr_keywords, model_mr_titles
 from .blogger_library import BLOGGER_LIBRARY, BloggerLibrary
 from .model_mr_metadata import clean_keyword_info, keyword_revision
 from .model_mr_processing import PROVIDER_LOCK
@@ -145,6 +145,7 @@ class BloggerProcessor:
                 for item in items:
                     result = json.loads(item.pop("result") or "{}")
                     item.update(self._safe_error(result.get("last_error")))
+                    item["asr_progress"] = self._asr_progress(result, item)
                 persisted_counts = {
                     str(row["state"]): int(row["count"])
                     for row in connection.execute(
@@ -198,7 +199,7 @@ class BloggerProcessor:
         if kind == "asr":
             return {
                 "asr": {"state": "done" if state == "done" else current,
-                        "message": "识别结果待核对保存" if state == "done" else str(job.get("error_message") or MESSAGES.get(state, "等待处理"))},
+                        "message": "识别结果待核对保存" if state == "done" else BloggerProcessor._asr_step_message(job)},
                 "keywords": {"state": "skipped", "message": "本次只识别原文"},
             }
         if kind == "keywords":
@@ -220,9 +221,40 @@ class BloggerProcessor:
                 "keywords": {"state": current, "message": MESSAGES.get(state, "等待处理")},
             }
         return {
-            "asr": {"state": current, "message": MESSAGES.get(state, "等待处理")},
+            "asr": {"state": current, "message": BloggerProcessor._asr_step_message(job)},
             "keywords": {"state": "waiting", "message": "等待视频原文"},
         }
+
+    @staticmethod
+    def _asr_progress(result: dict[str, Any], job: dict[str, Any]) -> dict[str, int]:
+        parts = result.get("asr_batch", {}).get("parts", [])
+        running = job["state"] == "running" and job["phase"] == "asr"
+        started = int(result.get("asr_started_at") or 0) if running else 0
+        return {
+            "total": len(parts),
+            "complete": sum(part.get("state") == "done" for part in parts),
+            "provider_queue": sum(part.get("state") == "provider_queue" for part in parts),
+            "recognizing": sum(part.get("state") == "recognizing" for part in parts),
+            "query_retry": sum(part.get("state") == "query_retry" for part in parts),
+            "elapsed_seconds": max(0, int(time.time()) - started) if started else 0,
+        }
+
+    @staticmethod
+    def _asr_step_message(job: dict[str, Any]) -> str:
+        state = job.get("state")
+        if state != "running":
+            return str(job.get("error_message") or MESSAGES.get(state, "等待处理"))
+        progress = job.get("asr_progress") or {}
+        total, complete = progress.get("total", 0), progress.get("complete", 0)
+        if not total:
+            return "正在准备音频或查询已有识别请求。"
+        message = f"已完成 {complete}/{total} 段"
+        for key, label in (("provider_queue", "豆包排队"), ("recognizing", "豆包识别中"), ("query_retry", "查询暂未连通")):
+            if count := progress.get(key, 0):
+                message += f" · {label} {count} 段"
+        if minutes := progress.get("elapsed_seconds", 0) // 60:
+            message += f" · 已等 {minutes} 分钟"
+        return message
 
     def set_enabled(self, enabled: bool) -> dict[str, Any]:
         if not isinstance(enabled, bool):
@@ -269,7 +301,10 @@ class BloggerProcessor:
             "request_timeout": "语音接口连接超时；任务保留，未自动重新提交。",
             "result_timeout": "识别等待超时；任务保留，核对后继续查询。",
             "submit_rejected": "识别提交被拒绝，请核对提供器权限或音频读取。",
+            "submit_unconfirmed": "豆包未确认是否接受任务，核对后可继续查询原请求。",
             "recognition_rejected": "提供器识别失败，请核对任务记录。",
+            "asr_media_changed": "视频文件已变化，已保留旧分段结果。",
+            "no_speech": "音频中未识别到人声。",
             "asr_failed": "语音识别未完成，请核对任务；没有自动重试。",
             "keywords_failed": "关键词处理未完成；已有原文保留，没有自动重试。",
         }
@@ -281,6 +316,11 @@ class BloggerProcessor:
         stage = str(value.get("stage") or "")
         provider_code = str(value.get("provider_code") or "")
         provider_code = provider_code if provider_code.isdigit() and len(provider_code) <= 12 else ""
+        if code == "recognition_rejected" and stage == "query":
+            message = {
+                "55001010": "豆包识别耗时过长，已结束本次任务。核对后可分段重试。",
+                "55001011": "豆包排队时间过长，已结束本次任务。核对后可重试。",
+            }.get(provider_code, message)
         if message and provider_code:
             message += f"（服务码 {provider_code}）"
         return {"error_code": code, "error_message": message,
@@ -300,7 +340,10 @@ class BloggerProcessor:
         cached = json.loads(value.pop("result") or "{}")
         value.update(self._safe_error(cached.get("last_error")))
         value["has_cached_asr"] = bool(cached.get("asr_text"))
-        value["has_remote_task"] = bool(isinstance(cached.get("asr_task"), dict) and cached["asr_task"].get("task_id"))
+        parts = cached.get("asr_batch", {}).get("parts", [])
+        previous = cached.get("asr_task") or {}
+        value["has_remote_task"] = bool(previous.get("task_id") or any(part.get("task_id") for part in parts))
+        value["asr_progress"] = self._asr_progress(cached, value)
         if value["state"] == "review" and not value["error_code"]:
             value["note"] = "旧任务未保留具体失败原因，不能据此断定时长或上游错误。"
         return value
@@ -418,12 +461,26 @@ class BloggerProcessor:
 
     def retry(self, job_id: int) -> dict[str, Any]:
         with self.db() as connection:
-            row = connection.execute("SELECT state FROM jobs WHERE id=?", (job_id,)).fetchone()
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT state,phase,result FROM jobs WHERE id=?", (job_id,)).fetchone()
             if row is None or row["state"] not in {"review", "configuration"}:
                 raise ValueError("此任务不可重试；已完成结果不会重复调用。")
+            result = json.loads(row["result"])
+            if row["phase"] == "asr":
+                error = self._safe_error(result.get("last_error"))
+                if (error["error_stage"] == "query" and error["error_code"] == "recognition_rejected"
+                        and error["provider_code"] in doubao_asr.TERMINAL_TIMEOUT_CODES):
+                    # 0.39.0 recordings used one UUID. An explicit retry of a
+                    # provider-confirmed terminal timeout can start the new plan.
+                    result.pop("asr_task", None)
+                for part in result.get("asr_batch", {}).get("parts", []):
+                    if part.get("terminal_code") in doubao_asr.TERMINAL_TIMEOUT_CODES:
+                        part.pop("terminal_code")
+                        part.pop("task_id", None)
+                        part.pop("state", None)
             connection.execute(
-                "UPDATE jobs SET state='queued',automatic=0,updated=? WHERE id=?",
-                (int(time.time()), job_id),
+                "UPDATE jobs SET state='queued',automatic=0,result=?,updated=? WHERE id=?",
+                (json.dumps(result, ensure_ascii=False), int(time.time()), job_id),
             )
         return {"ok": True, "message": "已按主人确认重新排队；已缓存的结果不会重复调用。"}
 
@@ -463,23 +520,27 @@ class BloggerProcessor:
     def _day() -> str:
         return datetime.now(timezone(timedelta(hours=8))).date().isoformat()
 
-    def _reserve_call(self, job_id: int, phase: str) -> bool:
+    def _reserve_or_wait(self, job_id: int, phase: str) -> str | None:
         with self.db() as connection:
             connection.execute("BEGIN IMMEDIATE")
             automatic = connection.execute("SELECT automatic FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
             enabled = connection.execute("SELECT enabled FROM settings WHERE id=1").fetchone()[0]
             if automatic and not enabled:
-                connection.execute("UPDATE jobs SET state='queued' WHERE id=?", (job_id,))
-                return False
+                return "queued"
             used = connection.execute("SELECT count(*) FROM calls WHERE day=?", (self._day(),)).fetchone()[0]
             if used >= DAILY_CALL_LIMIT:
-                connection.execute("UPDATE jobs SET state='quota' WHERE id=?", (job_id,))
-                return False
+                return "quota"
             connection.execute(
                 "INSERT INTO calls(job_id,phase,day) VALUES(?,?,?)",
                 (job_id, phase, self._day()),
             )
-            return True
+            return None
+
+    def _reserve_call(self, job_id: int, phase: str) -> bool:
+        blocked = self._reserve_or_wait(job_id, phase)
+        if blocked:
+            self._update(job_id, blocked)
+        return blocked is None
 
     def process_one(self) -> bool:
         # Model Mr and ordinary bloggers share one provider lock and cannot bill concurrently.
@@ -525,8 +586,7 @@ class BloggerProcessor:
                     result = {"text": cached["asr_text"], "engine": "doubao-recording-asr-2.0"} if cached.get("asr_text") else self._transcribe(job_id, work_key, cached)
                     if result is None:
                         return
-                    cached["asr_text"] = result["text"]
-                    self._update(job_id, "running", result=cached)
+                    self._cache_transcription(job_id, cached, result["text"])
                     self.library.store_transcription(work_key, result)
                 self._finish(job_id)
                 return
@@ -552,8 +612,7 @@ class BloggerProcessor:
                     text = str(result.get("text") or "").strip()
                     if not text:
                         raise ValueError("empty text")
-                    cached["asr_text"] = text
-                    self._update(job_id, "running", result=cached)
+                    self._cache_transcription(job_id, cached, text)
                 text = self.library.save_auto_video_text(work_key, text)
 
             detail = self.library.processing_detail(work_key)
@@ -647,7 +706,7 @@ class BloggerProcessor:
             stage = error.stage if isinstance(error, doubao_asr.DoubaoAsrUnavailable) else ""
             cached["last_error"] = {"code": code, "stage": stage,
                                     "provider_code": error.provider_code if isinstance(error, doubao_asr.DoubaoAsrUnavailable) else ""}
-            if stage == "submit" and (code == "submit_rejected" or code in {"http_400", "http_401", "http_403", "http_413", "http_429"}):
+            if isinstance(error, doubao_asr.DoubaoAsrUnavailable) and doubao_asr.rejected_submission(error):
                 cached.pop("asr_task", None)
             self._update(job_id, "review", result=cached)
             with self.db() as connection:
@@ -657,16 +716,31 @@ class BloggerProcessor:
         previous = cached.get("asr_task", {})
         if previous.get("task_id"):
             return doubao_asr.resume_transcription(previous["task_id"], float(previous.get("duration_seconds") or 0), scope="blogger")
-        local = self.library.video_path(work_key)
-        if local is None:
+        local = self.library.video_asset(work_key)
+        if local is None or not local[2]:
             raise ValueError("missing media")
-        if not self._reserve_call(job_id, "asr"):
-            return None
-        def checkpoint(value: dict[str, Any]) -> None:
-            cached["asr_task"] = value
+        cached["asr_started_at"] = int(time.time())
+
+        def persist() -> None:
             self._update(job_id, "running", "asr", result=cached)
-        return doubao_asr.transcribe_video(local[0], int(work_key[:12], 16), scope="blogger",
-                                         max_duration_seconds=MAX_VIDEO_SECONDS, checkpoint=checkpoint)
+
+        persist()
+        result = blogger_recording_asr.recognize(
+            local[0], int(work_key[:12], 16), local[2], cached,
+            max_duration_seconds=MAX_VIDEO_SECONDS,
+            reserve=lambda: self._reserve_or_wait(job_id, "asr"),
+            persist=persist,
+        )
+        if isinstance(result, str):
+            self._update(job_id, result, "asr", result=cached)
+            return None
+        return result
+
+    def _cache_transcription(self, job_id: int, cached: dict[str, Any], text: str) -> None:
+        cached["asr_text"] = text
+        for part in cached.get("asr_batch", {}).get("parts", []):
+            part.pop("text", None)  # The complete text is now in the same transaction.
+        self._update(job_id, "running", result=cached)
 
     def _finish(self, job_id: int) -> None:
         self._update(job_id, "done", "complete")

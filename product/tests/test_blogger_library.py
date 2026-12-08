@@ -822,7 +822,7 @@ class BloggerLibraryTests(unittest.TestCase):
         with patch("instant_ai.blogger_processing.doubao_asr.is_configured", return_value=True), patch(
             "instant_ai.blogger_processing.model_mr_keywords.is_configured", return_value=True
         ), patch(
-            "instant_ai.blogger_processing.doubao_asr.transcribe_video",
+            "instant_ai.blogger_processing.blogger_recording_asr.recognize",
             return_value={"text": original, "engine": "doubao:test"},
         ) as transcribe, patch(
             "instant_ai.blogger_processing.model_mr_keywords.extract_keywords", return_value=result
