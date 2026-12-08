@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from . import __version__
 from .ai_provider import provider_status, queue_analysis
 from .auth import AUTH
+from .asr_audio import ASR_AUDIO_STORES, AUDIO_PREFIX
 from .database import create_backup, initialize, run_restore_drill, seed_sources
 from .paths import STATIC_ROOT, ensure_layout
 from .service import (
@@ -693,6 +694,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         mime_type: str,
         *,
         max_open_ended_range_bytes: int | None = None,
+        cache_control: str = "private, max-age=3600",
     ) -> None:
         if not target.is_file():
             self._not_found()
@@ -735,7 +737,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         self.send_header("Content-Type", mime_type)
         self.send_header("Content-Length", str(content_length))
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("Vary", "Cookie")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
@@ -925,11 +927,28 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             self._serve_model_mr_image(int(image_match.group(1)), int(image_match.group(2)))
         return True
 
+    def _serve_asr_audio(self) -> bool:
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith(AUDIO_PREFIX):
+            return False
+        parts = parsed.path[len(AUDIO_PREFIX):].split("/")
+        query = parse_qs(parsed.query)
+        tokens = query.get("token", [])
+        store = ASR_AUDIO_STORES.get(parts[0]) if len(parts) == 2 else None
+        target = store.resolve(parts[1], tokens[0]) if store and len(tokens) == 1 and set(query) == {"token"} else None
+        if target is None:
+            self._not_found()
+        else:
+            self._serve_private_file(target, "audio/wav", cache_control="no-store")
+        return True
+
     def do_HEAD(self) -> None:
         if self._handle_blogger_transfer():
             return
         if not self._host_allowed():
             self._json({"error": "invalid_host"}, HTTPStatus.BAD_REQUEST)
+            return
+        if self._serve_asr_audio():
             return
         path = urlparse(self.path).path
         if path == "/api/health":
@@ -957,6 +976,8 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             return
         if not self._host_allowed():
             self._json({"error": "invalid_host"}, HTTPStatus.BAD_REQUEST)
+            return
+        if self._serve_asr_audio():
             return
         parsed = urlparse(self.path)
         path = parsed.path
@@ -1286,6 +1307,10 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                     if payload.get("confirm_billing") is not True:
                         raise ValueError("请先确认视频原文识别与关键词提炼费用。")
                     self._json(BLOGGER_PROCESSOR.request_pipeline(work_key))
+                elif action == "doubao-transcribe":
+                    if payload.get("confirm_billing") is not True:
+                        raise ValueError("请刷新页面并确认视频原文识别费用。")
+                    self._json(BLOGGER_PROCESSOR.request_transcription(work_key))
                 elif action == "interpretation":
                     self._json(BLOGGER_LIBRARY.save_interpretation(
                         work_key,

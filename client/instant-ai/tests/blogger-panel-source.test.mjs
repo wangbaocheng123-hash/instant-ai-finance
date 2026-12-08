@@ -27,7 +27,7 @@ test('blogger panel reuses the owner player and requires explicit paid ASR confi
       'bloggerCreatorWorks', 'bloggerCreators', 'bloggerLibraryStatus', 'bloggerProcessing',
       'bloggerWork', 'extractBloggerKeywords', 'processBloggerWork', 'retryBloggerProcessing',
       'saveBloggerInterpretation', 'saveBloggerKeywords', 'saveBloggerTitle',
-      'saveBloggerVideoText', 'setBloggerProcessing', 'transcribeBloggerWork',
+      'saveBloggerVideoText', 'setBloggerProcessing', 'startBloggerTranscription', 'transcribeBloggerWork',
     ],
   );
   assert.match(panel, /createElement\('video'\)/u);

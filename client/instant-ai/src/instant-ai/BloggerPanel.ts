@@ -567,7 +567,7 @@ export class BloggerPanel {
     source.textContent = isImagePost ? '当前来源：北京采集器推送的图文正文。' : detail.video_text.official ? `当前来源：${detail.video_text.source}（正式原文）` : '识别结果请核对后保存为正式原文。';
     if (!isImagePost && detail.video_text.source === 'doubao-auto-unreviewed') source.textContent = '豆包已自动识别并保存，尚未人工核对；您可修改后保存确认。';
     const actions = document.createElement('div'); actions.className = 'model-text-actions';
-    const cached = this.actionButton('识别视频文字', 'transcribe');
+    const cached = this.actionButton('读取已有识别结果', 'transcribe');
     const doubao = this.actionButton('豆包识别文字', 'doubao', true);
     const save = this.actionButton('保存正式原文', 'save-text');
     cached.disabled = this.busy || !detail.capabilities.transcribe_video;
@@ -727,8 +727,22 @@ export class BloggerPanel {
   private async transcribe(engine: 'video' | 'doubao'): Promise<void> {
     if (!this.detail || this.busy) return;
     if (engine === 'doubao' && !window.confirm('豆包识别会提取本地视频音频并按音频时长调用付费接口。确认继续吗？')) return;
-    this.busy = true; this.setWorkMessage(engine === 'doubao' ? '正在调用豆包识别…' : '正在读取识别文字…', '');
+    this.busy = true; this.setWorkMessage(engine === 'doubao' ? '正在提交后台识别任务…' : '正在读取识别文字…', '');
     try {
+      if (engine === 'doubao') {
+        const queued = await instantApi.startBloggerTranscription(this.detail.work_key);
+        if (queued.text) {
+          this.detail.transcripts = [{ text: queued.text, source: queued.engine || '已有原文', language: 'zh-CN', created_at: new Date().toISOString() }];
+          this.workMessage = { text: queued.message, tone: 'is-done' };
+        } else {
+          this.processing = await instantApi.bloggerProcessing();
+          this.processingFingerprint = this.processingSignature(this.processing);
+          this.workMessage = { text: queued.state === 'review'
+            ? '这条作品有待核对的任务，请在下方查看原因后重试。'
+            : '原文识别已加入后台队列，完成后自动显示；本次不提炼关键词。', tone: '' };
+        }
+        return;
+      }
       const result = await instantApi.transcribeBloggerWork(this.detail.work_key, engine);
       this.detail.transcripts = [{ text: result.text, source: result.engine, language: 'zh-CN', created_at: new Date().toISOString() }];
       this.workMessage = { text: result.message || '识别完成，请核对后保存正式原文。', tone: 'is-done' };

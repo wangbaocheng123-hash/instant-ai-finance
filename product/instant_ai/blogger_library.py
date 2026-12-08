@@ -494,6 +494,7 @@ class BloggerLibrary:
             "found": True,
             "record_id": f"{MCP_RECORD_PREFIX}{work_key}",
             "source": "instant-ai-cloud-blogger",
+            "processing": self.processing_diagnostics(work_key),
             "work": {
                 "creator": _text(work.get("creator_display_name")).strip(),
                 "title": public["title"],
@@ -1019,6 +1020,28 @@ class BloggerLibrary:
         )
         return cleaned
 
+    def processing_diagnostics(self, work_key: str) -> dict[str, Any]:
+        from .blogger_processing import BloggerProcessor
+        return BloggerProcessor(self).work_status(work_key)
+
+    def saved_transcription(self, work_key: str) -> dict[str, Any] | None:
+        owner = self._owner_content(work_key)
+        text = _text(owner.get("video_text")) or _text(owner.get("transcript_text"))
+        if not text.strip():
+            return None
+        return {"text": text, "engine": _text(owner.get("transcript_engine")) or "owner-saved",
+                "cached": True, "message": "已读取现有识别文字，请核对后保存为视频原文。"}
+
+    def store_transcription(self, work_key: str, result: dict[str, Any]) -> dict[str, Any]:
+        with self._owner_lock:
+            saved = self.saved_transcription(work_key)
+            if saved:
+                return saved
+            self._save_owner_content(work_key, transcript_text=_text(result.get("text")),
+                transcript_engine=_text(result.get("engine")) or "doubao-recording-asr-2.0",
+                transcript_language="zh-CN", transcript_created_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        return result
+
     def transcribe(self, work_key: str, engine: str) -> dict[str, Any]:
         if not self._valid_work_key(work_key) or self.work_detail(work_key) is None:
             raise ValueError("博主作品不存在。")
@@ -1046,15 +1069,7 @@ class BloggerLibrary:
                 raise BloggerLibraryUnavailable(str(error)) from error
         finally:
             PROVIDER_LOCK.release()
-        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        self._save_owner_content(
-            work_key,
-            transcript_text=_text(result.get("text")),
-            transcript_engine=_text(result.get("engine")) or "doubao-recording-asr-2.0",
-            transcript_language="zh-CN",
-            transcript_created_at=now,
-        )
-        return result
+        return self.store_transcription(work_key, result)
 
     def video_path(self, work_key: str) -> tuple[Path, str] | None:
         if not self._valid_work_key(work_key):

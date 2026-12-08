@@ -7,6 +7,7 @@ or the Singapore ingest ledger for new source content.
 from __future__ import annotations
 
 import json
+import re
 import os
 import sqlite3
 import threading
@@ -19,6 +20,7 @@ from . import doubao_asr, model_mr_keywords, model_mr_titles
 from .blogger_library import BLOGGER_LIBRARY, BloggerLibrary
 from .model_mr_metadata import clean_keyword_info, keyword_revision
 from .model_mr_processing import PROVIDER_LOCK
+from .asr_audio import ASR_AUDIO_STORES
 
 
 DAILY_CALL_LIMIT = 20
@@ -136,10 +138,13 @@ class BloggerProcessor:
                 enabled, failures = bool(setting["enabled"]), int(setting["failures"])
                 enabled_since = int(setting["enabled_since"]) if "enabled_since" in setting.keys() else 0
                 rows = connection.execute(
-                    "SELECT id,work_key,kind,automatic,state,phase,updated "
+                    "SELECT id,work_key,kind,automatic,state,phase,updated,result "
                     "FROM jobs ORDER BY id DESC LIMIT 30"
                 ).fetchall()
                 items = [dict(row) for row in rows]
+                for item in items:
+                    result = json.loads(item.pop("result") or "{}")
+                    item.update(self._safe_error(result.get("last_error")))
                 persisted_counts = {
                     str(row["state"]): int(row["count"])
                     for row in connection.execute(
@@ -154,6 +159,8 @@ class BloggerProcessor:
             item["automatic"] = bool(item["automatic"])
             item["mode"] = "自动处理" if item["automatic"] else "手动补做"
             item["message"] = MESSAGES.get(str(item["state"]), "状态待确认")
+            if item["state"] == "review" and item.get("error_message"):
+                item["message"] = item["error_message"]
             item["steps"] = self._step_status(item)
         state_counts = {
             state: persisted_counts.get(state, 0)
@@ -188,6 +195,12 @@ class BloggerProcessor:
             "quota": "waiting",
             "conflict": "review",
         }.get(state, "waiting")
+        if kind == "asr":
+            return {
+                "asr": {"state": "done" if state == "done" else current,
+                        "message": "识别结果待核对保存" if state == "done" else str(job.get("error_message") or MESSAGES.get(state, "等待处理"))},
+                "keywords": {"state": "skipped", "message": "本次只识别原文"},
+            }
         if kind == "keywords":
             return {
                 "asr": {"state": "skipped", "message": "使用已有视频原文"},
@@ -245,6 +258,67 @@ class BloggerProcessor:
             True,
             "",
         )
+
+    @staticmethod
+    def _safe_error(value: Any) -> dict[str, str]:
+        value = value if isinstance(value, dict) else {}
+        code = str(value.get("code") or "")
+        labels = {
+            "duration_limit": "视频超过20分钟上限，未提交识别。",
+            "extract_failed": "音频提取失败或超时，未提交识别。",
+            "request_timeout": "语音接口连接超时；任务保留，未自动重新提交。",
+            "result_timeout": "识别等待超时；任务保留，核对后继续查询。",
+            "submit_rejected": "识别提交被拒绝，请核对提供器权限或音频读取。",
+            "recognition_rejected": "提供器识别失败，请核对任务记录。",
+            "asr_failed": "语音识别未完成，请核对任务；没有自动重试。",
+            "keywords_failed": "关键词处理未完成；已有原文保留，没有自动重试。",
+        }
+        if re.fullmatch(r"http_[45]\d{2}", code):
+            message = f"语音接口返回HTTP {code[5:]}；请核对服务权限或限流状态。"
+        else:
+            message = labels.get(code, "")
+            code = code if code in labels else ""
+        stage = str(value.get("stage") or "")
+        provider_code = str(value.get("provider_code") or "")
+        provider_code = provider_code if provider_code.isdigit() and len(provider_code) <= 12 else ""
+        if message and provider_code:
+            message += f"（服务码 {provider_code}）"
+        return {"error_code": code, "error_message": message,
+                "provider_code": provider_code,
+                "error_stage": stage if stage in {"extract", "submit", "query", "asr", "keywords"} else ""}
+
+    def work_status(self, work_key: str) -> dict[str, Any]:
+        """Read only one work's safe diagnostic metadata, never ASR text/URLs."""
+        if not self.path.exists() or not self.library._valid_work_key(work_key):
+            return {"state": "not_requested"}
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("SELECT id,kind,state,phase,updated,result FROM jobs WHERE work_key=? ORDER BY id DESC LIMIT 1", (work_key,)).fetchone()
+        if row is None:
+            return {"state": "not_requested", "note": "旧版直接识别请求未记录在后台队列中。"}
+        value = dict(row)
+        cached = json.loads(value.pop("result") or "{}")
+        value.update(self._safe_error(cached.get("last_error")))
+        value["has_cached_asr"] = bool(cached.get("asr_text"))
+        value["has_remote_task"] = bool(isinstance(cached.get("asr_task"), dict) and cached["asr_task"].get("task_id"))
+        if value["state"] == "review" and not value["error_code"]:
+            value["note"] = "旧任务未保留具体失败原因，不能据此断定时长或上游错误。"
+        return value
+
+    def request_transcription(self, work_key: str) -> dict[str, Any]:
+        self.library.processing_detail(work_key)
+        saved = self.library.saved_transcription(work_key)
+        if saved:
+            return {**saved, "state": "done"}
+        candidate = self.library.processing_candidate(work_key)
+        if candidate is None:
+            raise ValueError("这条作品没有已完成传输的可识别视频。")
+        with self.db() as db:
+            existing = db.execute("SELECT id,state FROM jobs WHERE work_key=? AND phase='asr' AND state IN ('queued','running','review','quota','configuration') AND (automatic=0 OR state IN ('running','review')) ORDER BY id DESC LIMIT 1", (work_key,)).fetchone()
+        if existing:
+            return {"ok": True, "job_id": existing["id"], "state": existing["state"], "message": MESSAGES[existing["state"]]}
+        return self._enqueue(work_key, f"asr:{work_key}:{candidate['media_hash']}", "asr", False, "",
+                             resume_configuration=doubao_asr.is_configured())
 
     def request_pipeline(self, work_key: str) -> dict[str, Any]:
         """Explicitly repair ASR and keyword extraction for one selected work."""
@@ -437,10 +511,25 @@ class BloggerProcessor:
 
     def _run(self, job: dict[str, Any]) -> None:
         job_id, work_key = int(job["id"]), str(job["work_key"])
+        cached: dict[str, Any] = {}
         try:
             cached = json.loads(job["result"])
+            cached.pop("last_error", None)
             detail = self.library.processing_detail(work_key)
             text = str(detail.get("video_text", {}).get("text") or "").strip()
+            if job["kind"] == "asr":
+                if not self.library.saved_transcription(work_key):
+                    if not doubao_asr.is_configured():
+                        self._update(job_id, "configuration", "asr")
+                        return
+                    result = {"text": cached["asr_text"], "engine": "doubao-recording-asr-2.0"} if cached.get("asr_text") else self._transcribe(job_id, work_key, cached)
+                    if result is None:
+                        return
+                    cached["asr_text"] = result["text"]
+                    self._update(job_id, "running", result=cached)
+                    self.library.store_transcription(work_key, result)
+                self._finish(job_id)
+                return
             if not text and job["kind"] in {"arrival", "pipeline"}:
                 text = str(cached.get("asr_text") or "").strip()
                 if not text:
@@ -456,18 +545,10 @@ class BloggerProcessor:
                     if not doubao_asr.is_configured():
                         self._update(job_id, "configuration", "asr")
                         return
-                    local = self.library.video_path(work_key)
-                    if local is None:
-                        raise ValueError("missing media")
                     self._update(job_id, "running", "asr")
-                    if not self._reserve_call(job_id, "asr"):
+                    result = self._transcribe(job_id, work_key, cached)
+                    if result is None:
                         return
-                    result = doubao_asr.transcribe_video(
-                        local[0],
-                        int(work_key[:12], 16),
-                        scope="blogger",
-                        max_duration_seconds=MAX_VIDEO_SECONDS,
-                    )
                     text = str(result.get("text") or "").strip()
                     if not text:
                         raise ValueError("empty text")
@@ -515,6 +596,7 @@ class BloggerProcessor:
                 if len(text) > 60_000:
                     raise ValueError("original too long")
                 self._update(job_id, "running", "keywords")
+                job["phase"] = "keywords"
                 if not self._reserve_call(job_id, "keywords"):
                     return
                 if title_context["needs_title"]:
@@ -559,11 +641,32 @@ class BloggerProcessor:
                 self._update(job_id, "conflict", "keywords")
                 return
             self._finish(job_id)
-        except Exception:
+        except Exception as error:
             # Never persist provider responses, paths, credentials or raw errors.
-            self._update(job_id, "review")
+            code = error.code if isinstance(error, doubao_asr.DoubaoAsrUnavailable) else ("keywords_failed" if job.get("phase") == "keywords" else "asr_failed")
+            stage = error.stage if isinstance(error, doubao_asr.DoubaoAsrUnavailable) else ""
+            cached["last_error"] = {"code": code, "stage": stage,
+                                    "provider_code": error.provider_code if isinstance(error, doubao_asr.DoubaoAsrUnavailable) else ""}
+            if stage == "submit" and (code == "submit_rejected" or code in {"http_400", "http_401", "http_403", "http_413", "http_429"}):
+                cached.pop("asr_task", None)
+            self._update(job_id, "review", result=cached)
             with self.db() as connection:
                 connection.execute("UPDATE settings SET failures=failures+1 WHERE id=1")
+
+    def _transcribe(self, job_id: int, work_key: str, cached: dict[str, Any]) -> dict[str, Any] | None:
+        previous = cached.get("asr_task", {})
+        if previous.get("task_id"):
+            return doubao_asr.resume_transcription(previous["task_id"], float(previous.get("duration_seconds") or 0), scope="blogger")
+        local = self.library.video_path(work_key)
+        if local is None:
+            raise ValueError("missing media")
+        if not self._reserve_call(job_id, "asr"):
+            return None
+        def checkpoint(value: dict[str, Any]) -> None:
+            cached["asr_task"] = value
+            self._update(job_id, "running", "asr", result=cached)
+        return doubao_asr.transcribe_video(local[0], int(work_key[:12], 16), scope="blogger",
+                                         max_duration_seconds=MAX_VIDEO_SECONDS, checkpoint=checkpoint)
 
     def _finish(self, job_id: int) -> None:
         self._update(job_id, "done", "complete")
@@ -591,6 +694,8 @@ class BloggerProcessor:
                     try:
                         self.resume_configured_jobs()
                         self.process_one()
+                        for store in ASR_AUDIO_STORES.values():
+                            store.cleanup()
                     except Exception:
                         pass
                     stop.wait(3)

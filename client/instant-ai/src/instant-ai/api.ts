@@ -55,6 +55,9 @@ export const instantApi = {
     method: 'POST',
     body: JSON.stringify({}),
   }),
+  startBloggerTranscription: (workKey: string) => request<{ state: string; message: string; job_id?: number; text?: string; engine?: string }>(`/api/blogger-library/works/${encodeURIComponent(workKey)}/doubao-transcribe`, {
+    method: 'POST', body: JSON.stringify({ confirm_billing: true }),
+  }),
   bloggerProcessing: () => request<import('./types').BloggerProcessing>('/api/blogger-library/processing'),
   setBloggerProcessing: (enabled: boolean) => request<import('./types').BloggerProcessing>('/api/blogger-library/processing', {
     method: 'POST', body: JSON.stringify({ enabled, confirm_billing: true }),

@@ -16,6 +16,9 @@ async function main() {
       page.on('dialog', dialog => dialog.accept());
       let enabled = false;
       let repairAt = 0;
+      let asrMode = false;
+      let asrAt = 0;
+      let asrPosts = 0;
       let processingPosts = 0;
       const creator = {
         creator_id: '11111111-2222-4333-8444-555555555555', display_name: '贵族之路', platform: 'douyin',
@@ -24,26 +27,27 @@ async function main() {
       };
       const work = {
         work_key: 'a'.repeat(64), creator_id: creator.creator_id, source_work_id: 'work-1', platform: 'douyin', work_type: 'video',
-        title: '贵族之路最新视频', description: '', source_url: 'https://www.douyin.com/video/1',
+        title: '贵族之路最新视频', title_source: 'source', title_confidence: null, description: '', source_url: 'https://www.douyin.com/video/1',
         published_at: '2026-09-07T08:00:00Z', captured_at: '2026-09-07T08:05:00Z',
         transfer: { status: 'verified', source_revision: 1, received_at: '2026-09-07T08:05:00Z', media_expected: 1, media_received: 1, comments_expected: 1, comments_received: 1 },
-        processing_status: 'awaiting_asr_approval', media_available: true, video_url: '/api/blogger-library/works/' + 'a'.repeat(64) + '/video',
+        processing_status: 'awaiting_asr_approval', media_available: true, video_available: true, image_count: 0, image_urls: [], video_url: '/api/blogger-library/works/' + 'a'.repeat(64) + '/video',
         has_video_text: false, has_interpretation: false, keywords: [], keyword_info: { categories: {}, keywords: [], model: '', schema_version: '', confirmed_at: '', stale: false, edited_by_owner: false }, keyword_revision: 'r0', comment_count: 0,
       };
-      const detail = () => ({ ...work, has_video_text: Boolean(repairAt && Date.now() - repairAt > 1_000),
-        keywords: repairAt && Date.now() - repairAt > 1_000 ? ['黄金'] : [],
-        video_text: { text: repairAt && Date.now() - repairAt > 1_000 ? '自动识别后的原文' : '', official: false, source: repairAt ? 'doubao-auto-unreviewed' : '', updated_at: '' },
-        transcripts: [], comments: [], interpretation: { text: '', updated_at: '' }, stock_mentions: { total_comments: 0, stock_count: 0, items: [], uncertain: [], method: '', api_used: false, message: '' }, comment_total: 0,
+      const detail = () => ({ ...work, has_video_text: !asrMode && Boolean(repairAt && Date.now() - repairAt > 1_000),
+        keywords: !asrMode && repairAt && Date.now() - repairAt > 1_000 ? ['黄金'] : [],
+        video_text: { text: !asrMode && repairAt && Date.now() - repairAt > 1_000 ? '自动识别后的原文' : '', official: false, source: repairAt ? 'doubao-auto-unreviewed' : '', updated_at: '' },
+        transcripts: asrMode && asrAt && Date.now() - asrAt > 1_000 ? [{ text: '仅识别的候选原文', source: 'doubao', created_at: '', language: 'zh-CN' }] : [], comments: [], interpretation: { text: '', updated_at: '' }, stock_mentions: { total_comments: 0, stock_count: 0, items: [], uncertain: [], method: '', api_used: false, message: '' }, comment_total: 0,
         capabilities: { video: true, save_title: true, save_video_text: true, transcribe_video: false, doubao_asr: true, comments: false },
       });
       const processing = () => {
-        const elapsed = repairAt ? Date.now() - repairAt : 0;
-        const state = !repairAt ? null : elapsed > 1_000 ? 'done' : 'queued';
+        const started = asrMode ? asrAt : repairAt;
+        const elapsed = started ? Date.now() - started : 0;
+        const state = !started ? null : elapsed > 1_000 ? 'done' : 'queued';
         const item = state ? [{
-          id: 1, work_key: work.work_key, title: work.title, creator_name: creator.display_name, kind: 'pipeline', automatic: false,
+          id: asrMode ? 2 : 1, work_key: work.work_key, title: work.title, creator_name: creator.display_name, kind: asrMode ? 'asr' : 'pipeline', automatic: false,
           mode: '手动补做', state, phase: state === 'done' ? 'complete' : 'asr', message: state === 'done' ? '处理完成' : '等待串行处理', updated: Math.floor(Date.now() / 1000),
           steps: state === 'done'
-            ? { asr: { state: 'done', message: '已完成或复用已有原文' }, keywords: { state: 'done', message: '已完成或复用已有关键词' } }
+            ? { asr: { state: 'done', message: '已完成或复用已有原文' }, keywords: { state: asrMode ? 'skipped' : 'done', message: asrMode ? '本次只识别原文' : '已完成或复用已有关键词' } }
             : { asr: { state: 'queued', message: '等待串行处理' }, keywords: { state: 'waiting', message: '等待视频原文' } },
         }] : [];
         return { enabled, failures: 0, enabled_since: enabled ? 1 : 0, last_reconciled: enabled ? Math.floor(Date.now() / 1000) : 0,
@@ -71,6 +75,11 @@ async function main() {
           const body = route.request().postDataJSON(); assert.equal(body.confirm_billing, true); repairAt = Date.now();
           return json({ job_id: 1, state: 'queued', message: '等待串行处理' });
         }
+        if (pathname.endsWith('/doubao-transcribe')) {
+          assert.equal(route.request().postDataJSON().confirm_billing, true);
+          asrPosts += 1; asrAt = Date.now();
+          return json({ job_id: 2, state: 'queued', message: '等待串行处理' });
+        }
         if (pathname.endsWith('/video')) return route.fulfill({ status: 404, body: '' });
         throw Error(`Unexpected API ${pathname}`);
       });
@@ -83,7 +92,7 @@ async function main() {
       await page.getByText('自动处理已开启', { exact: true }).waitFor();
       assert.equal(processingPosts, 1);
       await page.locator('[data-blogger-action="open-work"]').click();
-      await page.getByRole('button', { name: '一键补做原文 + AI关键词' }).click();
+      await page.getByRole('button', { name: '一键补做原文 + 标题 + AI关键词' }).click();
       await page.getByText('视频原文', { exact: true }).last().waitFor();
       assert.match(await page.locator('.blogger-processing').innerText(), /等待串行处理/);
       await page.waitForFunction(() => document.querySelector('.blogger-processing')?.textContent?.includes('处理完成'), null, { timeout: 7_000 });
@@ -94,7 +103,21 @@ async function main() {
       await page.screenshot({ path: path.join(output, `blogger-processing-${width}.png`), fullPage: true });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       assert.deepEqual(errors, []);
-      console.log(JSON.stringify({ width, switch: 'pass', manualRepair: 'pass', polling: 'pass', steps: 'pass', realPaidCalls: 0 }));
+      asrMode = true; repairAt = 0;
+      await page.reload(); await page.waitForFunction(() => window.ready);
+      await page.locator('[data-blogger-action="open-creator"]').first().click();
+      await page.locator('[data-blogger-action="open-work"]').click();
+      await page.getByRole('button', { name: '视频原文', exact: true }).click();
+      await page.getByRole('button', { name: '读取已有识别结果' }).waitFor();
+      await page.getByRole('button', { name: '豆包识别文字', exact: true }).click();
+      await page.getByText(/原文识别已加入后台队列/).waitFor();
+      assert.equal(asrPosts, 1);
+      await page.waitForFunction(() => document.querySelector('#blogger-video-text')?.value === '仅识别的候选原文', null, { timeout: 7_000 });
+      assert.match(await page.locator('.blogger-processing').innerText(), /本次只识别原文/);
+      assert.equal(await page.locator('#blogger-video-text').isEnabled(), true);
+      assert.deepEqual(errors, []);
+      await page.screenshot({ path: path.join(output, `blogger-asr-${width}.png`), fullPage: true });
+      console.log(JSON.stringify({ width, switch: 'pass', manualRepair: 'pass', polling: 'pass', steps: 'pass', asyncAsr: 'pass', candidateDisplayed: 'pass', realPaidCalls: 0 }));
       await page.close();
     }
   } finally {
