@@ -18,11 +18,13 @@ from typing import Any, Mapping
 from urllib.parse import parse_qs, urlsplit
 
 from .collector_export import CollectorContentReadyAdapter
+from .collection_jobs import CollectionJobs
+from .collection_errors import ERROR_MESSAGES, error_message, failure_code as classify_failure
 from .creators import CreatorRegistry, CreatorSyncManager
 from .roles import ApplicationRole, require_role
 from .settings import CONFIG_DIR, DATA_DIR, ROOT_DIR, load_settings, comment_tracking_minutes, comment_collect_minutes
 from .storage import Storage
-from .single_video import VideoLinkError, normalize_video_link, resolve_video_link
+from .single_video import VideoLinkError, normalize_video_link, normalize_video_links, resolve_video_link
 from .model_downloader_bridge import ModelDownloaderBridge
 from .transfer_outbox import TransferOutbox
 from .transfer_sender import HTTPSCollectorTransport, TransferSender
@@ -30,7 +32,7 @@ from .transfer_sender import HTTPSCollectorTransport, TransferSender
 
 LOOPBACK_HOST = "127.0.0.1"
 DEFAULT_PORT = 18797
-MAX_REQUEST_BODY_BYTES = 16 * 1024
+MAX_REQUEST_BODY_BYTES = 64 * 1024
 SAFE_TRANSFER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
 COLLECTOR_WEB_DIR = ROOT_DIR / "collector_web"
 STATIC_FILES = {
@@ -53,6 +55,7 @@ STATIC_FILES = {
 ROOT_STATIC_FILES: dict[str, tuple[Path, str]] = {}
 ASSET_ROUTE = re.compile(r"^/api/collector/assets/([1-9][0-9]*)/content$")
 WORK_ROUTE = re.compile(r"^/api/collector/works/([1-9][0-9]*)$")
+JOB_ACTION_ROUTE = re.compile(r"^/api/collector/jobs/([0-9a-f]{32})/(retry|cancel)$")
 CREATOR_SETTINGS_ROUTE = re.compile(
     r"^/api/collector/creators/([A-Za-z0-9_-]{1,80})/settings$"
 )
@@ -305,6 +308,8 @@ class CollectorRuntime:
         self._sender_last_processed = 0
         self._sender_last_failed = 0
         self._sender_last_enqueued = 0
+        self.jobs = CollectionJobs(configuration.outbox_path.parent / "collection.sqlite3",
+            lambda job: self.sync_manager.execute_video_job(job))
 
     def start(self) -> None:
         with self._state_lock:
@@ -323,6 +328,7 @@ class CollectorRuntime:
             self._started = True
         try:
             self.sync_manager.start()
+            self.jobs.start()
             if self.model_downloader_bridge is not None:
                 self.model_downloader_bridge.start()
         except Exception:
@@ -451,13 +457,27 @@ class CollectorRuntime:
             "videos_only": bool(videos_only) or comment_collect_minutes(creator) == 0,
         }
         if video_url:
-            options["video_url"] = normalize_video_link(video_url)
+            return self.enqueue_links(safe_runtime_key, normalize_video_link(video_url), **options)
         self.sync_manager.run_now(safe_runtime_key, **options)
         return {
             "accepted": True,
             "creator_id": safe_runtime_key,
             "state": "queued",
         }
+
+    def enqueue_links(self, creator_id: str, text: str, *, force_comments: bool = False,
+                      videos_only: bool = False, redownload: bool = False) -> dict[str, Any]:
+        creator = self.registry.get(creator_id)
+        urls = normalize_video_links(text)
+        minutes = comment_collect_minutes(creator)
+        options = {
+            "force_comments": bool(force_comments), "redownload": bool(redownload),
+            "videos_only": bool(videos_only) or minutes == 0 or not creator.get("creator_comments_enabled"),
+            "comments_enabled": bool(creator.get("creator_comments_enabled")),
+            "comment_collect_minutes": minutes,
+            "comment_limit": max(20, min(50000, int(creator.get("creator_comment_limit") or 5000))),
+        }
+        return self.jobs.enqueue(creator["id"], urls, options)
 
     @staticmethod
     def _creator_settings_payload(creator: Mapping[str, Any]) -> dict[str, Any]:
@@ -565,6 +585,7 @@ class CollectorRuntime:
 
     def creator_summaries(self) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
+        jobs = self.jobs.snapshot()["jobs"]
         for creator in self.registry.list():
             creator_id = _safe_text(creator.get("id"), 80)
             try:
@@ -572,30 +593,37 @@ class CollectorRuntime:
             except Exception:
                 sync = {}
             busy = bool(sync.get("busy"))
-            queued = bool(sync.get("queued"))
+            queued_count = sum(job["creator_id"] == creator_id and job["state"] == "queued" for job in jobs)
+            queued = bool(sync.get("queued")) or queued_count > 0
             pending_export = max(0, int(sync.get("content_ready_pending") or 0))
             legacy_review = max(0, int(sync.get("content_ready_legacy_review") or 0))
             has_error = bool(_safe_text(sync.get("last_error"), 1)) or pending_export > legacy_review
             failure_code = sync.get("last_error_code")
+            if has_error and failure_code not in ERROR_MESSAGES:
+                failure_code = classify_failure(str(sync.get("last_error") or ""), str(sync.get("phase") or ""))
+            last_attempt = sync.get("last_attempt") or {}
+            retry_url = ""
+            if last_attempt.get("failure_code") and last_attempt.get("video_url"):
+                try:
+                    retry_url = normalize_video_link(last_attempt["video_url"])
+                except VideoLinkError:
+                    pass
             if busy and sync.get("phase") == "transcode":
                 safe_message = "视频已下载，正在转换成手机播放格式。"
             elif busy and sync.get("phase") == "cached_source":
                 safe_message = "正在复用已下载文件，无需重新下载。"
             elif busy and sync.get("phase") == "comments":
                 safe_message = f"正在采集公开评论，最多 {int(sync.get('comment_budget_seconds') or 0) // 60} 分钟，到时保存已采到内容。"
-            elif busy or queued:
+            elif busy:
                 safe_message = "采集任务正在运行。"
+            elif queued:
+                safe_message = f"已有 {queued_count} 条链接排队，前面的任务结束后逐条处理。"
             elif legacy_review and pending_export == legacy_review:
                 safe_message = f"本地作品已保存，{legacy_review}条历史发送记录需核对；未自动重放。"
             elif pending_export:
                 safe_message = f"本地作品已保存，{pending_export}条尚未进入发送队列。后台会重试，也可点击补发/重试发送。"
             elif has_error:
-                if failure_code == "video_conversion_timeout":
-                    safe_message = "视频转换超时。下载缓存保留24小时，可重新粘贴本条链接继续处理。"
-                elif failure_code == "video_conversion_failed":
-                    safe_message = "视频转换失败。下载缓存保留24小时，可重试本条；作品尚未入库或发送。"
-                else:
-                    safe_message = "上次采集未正常完成，请查看脱敏诊断状态。"
+                safe_message = error_message(failure_code)
             elif sync.get("last_finished_at") and sync.get("comment_time_limits_reached"):
                 safe_message = "评论已按设定时长结束，采到的内容已保存；发送结果见传输状态。"
             elif sync.get("last_finished_at"):
@@ -628,7 +656,9 @@ class CollectorRuntime:
                         "last_started_at": _safe_text(sync.get("last_started_at"), 80),
                         "last_finished_at": _safe_text(sync.get("last_finished_at"), 80),
                         "has_error": has_error,
-                        "failure_code": failure_code if failure_code in {"video_conversion_timeout", "video_conversion_failed"} else "",
+                        "failure_code": failure_code if failure_code in ERROR_MESSAGES else "",
+                        "retry_video_url": retry_url,
+                        "queued_count": queued_count,
                         "content_ready_pending": pending_export,
                         "content_ready_legacy_review": legacy_review,
                         "last_content_ready_at": _safe_text(sync.get("last_content_ready_at"), 80),
@@ -685,6 +715,7 @@ class CollectorRuntime:
                 for key, value in transfer_counts.items()
             },
             "recent_transfers": transfers,
+            "collection_jobs": self.jobs.snapshot(),
         }
 
     def list_works(self, *, creator_id: str = "", limit: int = 100) -> list[dict[str, Any]]:
@@ -792,11 +823,13 @@ class CollectorRuntime:
             self._sender_stop.set()
             self._sender_wake.set()
             sender_thread = self._sender_thread
+        self.jobs.stop()
         if sender_thread and sender_thread is not threading.current_thread():
             sender_thread.join(timeout=max(0.0, float(join_timeout)))
         if self.model_downloader_bridge is not None:
             self.model_downloader_bridge.stop(timeout=max(0.0, float(join_timeout)))
         self._stop_sync_manager(join_timeout=max(0.0, float(join_timeout)))
+        self.jobs.join(timeout=max(0.0, float(join_timeout)))
         with self._state_lock:
             self._sender_state = (
                 "waiting_config" if self.transfer_issues else "stopped"
@@ -1115,7 +1148,9 @@ class CollectorRequestHandler(BaseHTTPRequestHandler):
             "/api/collector/resolve-video",
             "/api/collector/transfers/retry",
             "/api/collector/creators",
-        } and not CREATOR_SETTINGS_ROUTE.fullmatch(path):
+            "/api/collector/jobs",
+            "/api/collector/preview-links",
+        } and not CREATOR_SETTINGS_ROUTE.fullmatch(path) and not JOB_ACTION_ROUTE.fullmatch(path):
             self._json({"error": "not_found"}, HTTPStatus.NOT_FOUND)
             return
         if str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower() != "application/json":
@@ -1138,6 +1173,38 @@ class CollectorRequestHandler(BaseHTTPRequestHandler):
             return
         if not isinstance(payload, dict):
             self._json({"error": "invalid_request"}, HTTPStatus.BAD_REQUEST)
+            return
+        job_match = JOB_ACTION_ROUTE.fullmatch(path)
+        if job_match or path in {"/api/collector/jobs", "/api/collector/preview-links"}:
+            try:
+                if job_match:
+                    if payload:
+                        raise VideoLinkError("无效的任务操作。")
+                    result = self.runtime.jobs.action(job_match.group(1), job_match.group(2))
+                else:
+                    if not {"creator_id", "text"} <= set(payload) <= {"creator_id", "text", "force_comments", "videos_only", "redownload"}:
+                        raise VideoLinkError("请提供作品库和视频链接。")
+                    if not isinstance(payload["creator_id"], str) or not isinstance(payload["text"], str) or any(
+                        key in payload and not isinstance(payload[key], bool) for key in ("force_comments", "videos_only", "redownload")
+                    ):
+                        raise VideoLinkError("无效的链接或任务设置。")
+                    self.runtime.registry.get(payload["creator_id"])
+                    if path.endswith("preview-links"):
+                        result = {"creator_id": payload["creator_id"], "video_urls": normalize_video_links(payload["text"])}
+                    else:
+                        result = self.runtime.enqueue_links(payload["creator_id"], payload["text"],
+                            force_comments=payload.get("force_comments", False), videos_only=payload.get("videos_only", False),
+                            redownload=payload.get("redownload", False))
+            except VideoLinkError as exc:
+                self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            except ValueError:
+                self._json({"error": "作品库不存在，请刷新页面。"}, HTTPStatus.BAD_REQUEST)
+                return
+            except Exception:
+                self._json({"error": "任务操作失败，请刷新后重试。"}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                return
+            self._json(result, HTTPStatus.OK if path.endswith("preview-links") else HTTPStatus.ACCEPTED)
             return
         if path == "/api/collector/resolve-video":
             if set(payload) != {"creator_id", "video_url"} or not all(

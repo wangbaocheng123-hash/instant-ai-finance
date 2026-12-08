@@ -118,6 +118,11 @@ class FakeSyncManager:
         self.run_options.append(dict(kwargs))
         return {"profile_url": "https://must-not-be-returned.invalid/private"}
 
+    def execute_video_job(self, job):
+        self.run_now(job["creator_id"], video_url=job["video_url"],
+            force_comments=job["options"]["force_comments"], videos_only=job["options"]["videos_only"])
+        return {"source_work_id": job["video_url"].rsplit("/", 1)[-1]}
+
     def status(self, creator_id):
         if creator_id != "creator-one":
             raise ValueError("missing")
@@ -281,6 +286,54 @@ class FakeOutbox:
 
 
 class CollectorServerTests(unittest.TestCase):
+    def test_batch_queue_http_is_atomic_and_read_only_preview_does_not_collect(self):
+        runtime, manager = self.runtime(configured=False)
+        server = collector_server.create_http_server(runtime, port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        def post(path, body):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+            connection.request("POST", path, json.dumps(body).encode(), {"Content-Type":"application/json"})
+            response = connection.getresponse()
+            result = response.status, json.loads(response.read()); connection.close()
+            return result
+        url = "https://www.douyin.com/video/7678988051075051365"
+        url2 = "https://www.douyin.com/video/7678988051075051366"
+        try:
+            status, result = post("/collector/api/collector/preview-links", {"creator_id":"creator-one", "text":f"分享{url}\n分享{url2}"})
+            self.assertEqual(status, 200)
+            self.assertEqual(result["video_urls"], [url, url2])
+            self.assertEqual(runtime.jobs.snapshot()["jobs"], [])
+            status, _ = post("/api/collector/jobs", {"creator_id":"creator-one", "text":f"{url}\nhttps://localhost/private"})
+            self.assertEqual(status, 400)
+            self.assertEqual(runtime.jobs.snapshot()["jobs"], [])
+            status, result = post("/collector/api/collector/jobs", {"creator_id":"creator-one", "text":f"{url}\n{url2}\n{url}"})
+            self.assertEqual(status, 202)
+            self.assertEqual(result["added"], 2)
+            self.assertEqual(manager.run_requests, [])
+            status, duplicate = post("/api/collector/jobs", {"creator_id":"creator-one", "text":url})
+            self.assertEqual(duplicate["duplicates"], 1)
+            first_id = result["job_ids"][0]
+            status, _ = post(f"/api/collector/jobs/{first_id}/cancel", {})
+            self.assertEqual(status, 202)
+            status, _ = post(f"/api/collector/jobs/{first_id}/retry", {})
+            self.assertEqual(status, 202)
+            self.assertEqual(runtime.creator_summaries()[0]["sync"]["queued_count"], 2)
+            for body in ({"creator_id":"missing","text":url}, {"creator_id":"creator-one","text":url,"redownload":1}):
+                self.assertEqual(post("/api/collector/jobs", body)[0], 400)
+        finally:
+            server.shutdown(); server.server_close(); runtime.close()
+
+    def test_legacy_failure_has_safe_retry_target_without_raw_diagnostics(self):
+        runtime, manager = self.runtime(configured=False)
+        manager.status = MagicMock(return_value={"last_error":"解析超时：没有捕获到可下载 secret /private/path",
+            "last_attempt":{"failure_code":"video_parse_timeout", "video_url":"https://www.douyin.com/video/7678988051075051365"}})
+        sync = runtime.creator_summaries()[0]["sync"]
+        self.assertEqual(sync["failure_code"], "video_parse_timeout")
+        self.assertTrue(sync["retry_video_url"].endswith("7678988051075051365"))
+        self.assertIn("视频地址", sync["message"])
+        self.assertNotIn("secret", json.dumps(sync))
+        self.assertNotIn("/private", json.dumps(sync))
+
     def test_conversion_timeout_message_is_actionable_and_does_not_expose_raw_error(self):
         runtime, manager = self.runtime(configured=True)
         manager.status = MagicMock(return_value={
@@ -558,6 +611,8 @@ print(json.dumps(sorted(set(loaded))))
             })
             self.assertEqual(status, 202)
             self.assertTrue(result["accepted"])
+            self.assertEqual(manager.run_requests, [])
+            runtime.jobs.run_one()
             self.assertEqual(manager.run_requests, ["creator-one"])
             self.assertEqual(manager.run_options, [{"video_url": url, "force_comments": True, "videos_only": False}])
             status, error = post(
@@ -572,6 +627,7 @@ print(json.dumps(sorted(set(loaded))))
             )
             self.assertEqual(status, 202)
             self.assertEqual(result["creator_id"], "miscellaneous")
+            runtime.jobs.run_one()
             self.assertEqual(manager.run_requests[-1], "miscellaneous")
             self.assertEqual(manager.run_options[-1]["video_url"], url)
             for bad in ("", "https://www.douyin.com/user/test", 12, "https://localhost/private"):
@@ -668,6 +724,7 @@ print(json.dumps(sorted(set(loaded))))
                 "creator_id": "primary", "video_url": "https://www.douyin.com/video/7678988051075051365",
             })
             self.assertEqual(status, 202)
+            runtime.jobs.run_one()
             self.assertEqual(manager.run_requests, ["primary"])
             status, saved = post("/api/collector/creators/primary/settings", {"comment_collect_minutes": 0})
             self.assertEqual(status, 200)
@@ -676,6 +733,7 @@ print(json.dumps(sorted(set(loaded))))
                 "creator_id": "primary", "video_url": "https://www.douyin.com/video/7678988051075051365",
             })
             self.assertEqual(status, 202)
+            runtime.jobs.run_one()
             self.assertTrue(manager.run_options[-1]["videos_only"])
             for invalid in (-1, 61, False, "5", 1.5):
                 status, _ = post("/api/collector/creators/primary/settings", {"comment_collect_minutes": invalid})

@@ -462,6 +462,20 @@ class CreatorSyncManager:
         creator = self.registry.get(creator_id)
         return self.ensure(creator["id"]).run_now(**kwargs)
 
+    def execute_video_job(self, job: dict[str, Any]) -> dict[str, Any]:
+        """Synchronous queue boundary; the same lock also protects legacy jobs."""
+        with self._execution_lock:
+            service = self.ensure(job["creator_id"])
+            if service._stop_event.is_set():
+                return {"failure_code": "task_interrupted"}
+            options = job["options"]
+            service._perform_cycle_unlocked(
+                manual=True, force_comments=bool(options.get("force_comments")),
+                videos_only=bool(options.get("videos_only")), video_url=job["video_url"],
+                job_options=options,
+            )
+            return dict(service.status().get("last_attempt") or {})
+
     def open_login_browser(self, creator_id: str | None) -> dict[str, Any]:
         creator = self.registry.get(creator_id)
         return self.ensure(creator["id"]).open_login_browser()

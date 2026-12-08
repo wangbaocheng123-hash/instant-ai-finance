@@ -101,7 +101,7 @@ class BeijingDeploymentContractTests(unittest.TestCase):
         self.assertIn('href="/model"', collector_html)
         self.assertIn("@media (max-width: 620px)", collector_css)
         self.assertIn("固定链接作品库", collector_js)
-        self.assertIn("抓取并归入大杂烩", collector_js)
+        self.assertIn("加入大杂烩队列", collector_js)
         self.assertIn("无法连接北京采集服务", collector_js)
 
         manifest = (
@@ -114,7 +114,7 @@ class BeijingDeploymentContractTests(unittest.TestCase):
         self.assertIn('"short_name": "北极采集"', manifest)
         self.assertIn('url.pathname.includes("/api/collector/")', service_worker)
         self.assertIn("SCOPE_PATH", service_worker)
-        self.assertIn("north-pole-collector-shell-v9", service_worker)
+        self.assertIn("north-pole-collector-shell-v10", service_worker)
 
     def test_unified_domain_reuses_model_login_and_keeps_both_backends_loopback(self) -> None:
         caddy = self.read("collector.Caddyfile.example")

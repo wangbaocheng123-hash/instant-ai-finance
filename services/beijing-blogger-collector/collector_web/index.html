@@ -51,10 +51,24 @@
           </div>
           <div class="headline-actions">
             <button id="settingsButton" type="button">设置</button>
+            <button id="queueLinksButton" type="button">批量链接</button>
             <button id="runButton" class="primary" type="button">抓取最近 1 条</button>
           </div>
         </div>
         <div id="syncStatus" class="status-line" role="status">正在读取采集状态…</div>
+        <div id="lastFailureActions" class="work-actions" hidden>
+          <button id="retryLastButton" type="button">重试上次视频</button>
+          <button id="redownloadLastButton" type="button">重新下载上次视频</button>
+        </div>
+      </section>
+
+      <section class="panel queue-panel" aria-labelledby="queueTitle">
+        <div class="panel-heading">
+          <div><p class="eyebrow">关闭页面后继续处理</p><h2 id="queueTitle">链接任务队列</h2></div>
+          <span id="queueCount" class="quiet-chip">0 条等待</span>
+        </div>
+        <p class="quiet-copy">按加入顺序逐条采集；一条失败后继续下一条。重试会复用已保存视频，重新下载需单独确认。采集完成后的送达情况见“传输状态”。</p>
+        <div id="jobList" class="job-list" aria-live="polite"></div>
       </section>
 
       <div class="workspace-grid">
@@ -117,17 +131,17 @@
             <span>每次抓取最近多少条作品</span>
             <input id="settingsHistoryLimit" name="history_limit" type="number" min="0" max="1000" step="1" required>
           </label>
-          <p class="single-video-help">填 0 表示关闭按数量抓取，仅使用下方指定的一条视频链接；填写链接时，无论此处多少都只抓取该视频。</p>
+          <p class="single-video-help">填 0 表示关闭按数量抓取，仅处理下方指定的视频链接；填写链接时，无论此处多少都只处理填写的链接。</p>
         </section>
 
         <section class="setting-card single-video-card">
           <div>
-            <strong id="singleVideoTitle">指定一条视频</strong>
-            <p id="singleVideoHelp" class="single-video-help">粘贴抖音视频链接或完整分享文案，自动识别后只抓取这一条。</p>
+            <strong id="singleVideoTitle">指定视频链接</strong>
+            <p id="singleVideoHelp" class="single-video-help">可一次粘贴多条抖音视频链接或分享文案，逐条排队处理。</p>
           </div>
           <label for="settingsVideoUrl">
             <span id="singleVideoLabel">这位博主的视频链接</span>
-            <textarea id="settingsVideoUrl" rows="3" maxlength="4096" placeholder="例如：https://v.douyin.com/… 或包含链接的整段分享文案"></textarea>
+            <textarea id="settingsVideoUrl" rows="5" maxlength="16000" placeholder="每行一条视频链接，或粘贴多段分享文案；每批最多20条。"></textarea>
           </label>
           <p id="singleVideoPreview" class="single-video-preview" role="status" aria-live="polite">请确认链接属于当前博主。识别链接不会启动采集。</p>
           <button id="runSingleVideoButton" class="brown" type="button" disabled>只抓取这条视频</button>

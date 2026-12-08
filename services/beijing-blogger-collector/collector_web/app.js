@@ -120,7 +120,7 @@ function renderCreators() {
       const indicator = element("span", "tab-indicator", "运行中");
       tab.append(indicator);
     }
-    if (isLinkOnly(creator)) tab.append(element("span", "tab-kind", "单条链接"));
+    if (isLinkOnly(creator)) tab.append(element("span", "tab-kind", "链接作品库"));
     tabs.append(tab);
   }
   renderCreatorHeadline();
@@ -133,12 +133,13 @@ function renderCreatorHeadline() {
   $("#libraryTitle").textContent = creator ? `${creator.name}作品库` : "尚未新增博主";
   $("#creatorDescription").textContent = creator
     ? (linkOnly
-      ? "不绑定任何博主主页；每次粘贴一条抖音视频链接，作品统一归入大杂烩。"
+      ? "不绑定任何博主主页；可粘贴多条抖音视频链接排队，作品统一归入大杂烩。"
       : `${creator.name}已采集作品展示；查看不会打开抖音浏览器。`)
     : "点击加号新增第一个博主。";
   $("#settingsButton").disabled = !creator;
   const count = Number(creator?.history_limit ?? 1);
   $("#runButton").textContent = linkOnly || count === 0 ? "粘贴链接抓取" : `抓取最近 ${count} 条`;
+  $("#queueLinksButton").hidden = linkOnly || count === 0;
 }
 
 function renderSyncStatus() {
@@ -154,14 +155,16 @@ function renderSyncStatus() {
   const sync = creator.sync || {};
   const busy = Boolean(sync.busy || sync.queued);
   const linkOnly = isLinkOnly(creator);
-  button.disabled = busy || (!linkOnly && !creator.profile_configured);
+  button.disabled = (busy && !linkOnly && Number(creator.history_limit ?? 1) > 0)
+    || (!linkOnly && !creator.profile_configured);
+  $("#lastFailureActions").hidden = !sync.retry_video_url;
   line.className = `status-line${busy ? " busy" : (sync.has_error ? " error" : "")}`;
   if (!creator.profile_configured && !linkOnly) {
     line.textContent = `${creator.name} 尚未配置抖音主页，请先打开“设置”。`;
   } else if (busy) {
     line.textContent = `正在处理：${sync.message || "采集任务运行中"}`;
   } else if (sync.has_error) {
-    line.textContent = sync.message || "上次采集未正常完成，请查看脱敏诊断状态。";
+    line.textContent = sync.message || "上次采集未完成，可以重试或重新复制链接。";
   } else if (sync.content_ready_legacy_review) {
     line.textContent = sync.message || "历史发送记录需核对，详见传输状态。";
   } else if (sync.last_finished_at) {
@@ -211,7 +214,7 @@ function renderWorks() {
       "div",
       "empty",
       isLinkOnly()
-        ? "大杂烩还没有作品。点击上方“粘贴链接抓取”，每次输入一条抖音视频链接。"
+        ? "大杂烩还没有作品。点击上方“粘贴链接抓取”，可一次输入多条视频链接。"
         : "当前博主还没有已采集作品。可在上方设置抓取条数后手动启动。",
     ));
     return;
@@ -241,9 +244,62 @@ function renderWorks() {
     detailButton.type = "button";
     detailButton.dataset.workId = String(work.id);
     actions.append(detailButton);
+    if (/^\d{15,22}$/.test(work.source_work_id || "")) {
+      const retry = element("button", "text-button", "重试采集");
+      retry.type = "button";
+      retry.dataset.retryUrl = `https://www.douyin.com/video/${work.source_work_id}`;
+      const redownload = element("button", "text-button", "重新下载视频");
+      redownload.type = "button";
+      redownload.dataset.redownloadUrl = retry.dataset.retryUrl;
+      actions.append(retry, redownload);
+    }
     body.append(stats, actions);
     card.append(openMedia, body);
     list.append(card);
+  }
+}
+
+function renderJobs() {
+  const list = $("#jobList");
+  list.replaceChildren();
+  const all = state.dashboard?.collection_jobs?.jobs || [];
+  const jobs = all.filter((job) => job.creator_id === state.selectedCreatorId);
+  const waiting = jobs.filter((job) => job.state === "queued").length;
+  const running = jobs.filter((job) => job.state === "running").length;
+  $("#queueCount").textContent = `${waiting} 条等待 · ${running} 条处理中`;
+  const labels = {queued: "排队等待", running: "处理中", succeeded: "采集完成", partial: "视频已保存，部分步骤失败", failed: "采集失败", cancelled: "已取消"};
+  if (!jobs.length) list.append(element("div", "empty", "当前作品库还没有链接任务。可在上方粘贴多条链接加入队列。"));
+  for (const job of jobs) {
+    const row = element("article", "job-row");
+    const work = state.works.find((item) => item.source_work_id === job.source_work_id);
+    row.append(element("strong", "job-title", work?.title || (job.source_work_id ? `视频 ${job.source_work_id}` : job.video_url)));
+    row.append(element("div", `job-status ${["failed", "partial"].includes(job.state) ? "transfer-error" : ""}`, labels[job.state] || job.state));
+    row.append(element("small", "", `${formatDate(job.queued_at)} · ${job.videos_only ? "只下载视频" : `评论最多 ${job.comment_collect_minutes} 分钟`} · 已执行 ${job.attempts} 次`));
+    if (job.message) row.append(element("p", "job-message", job.message));
+    if (job.failure_code) row.append(element("small", "", `诊断代码：${job.failure_code}（已隐藏敏感信息）`));
+    const actions = element("div", "work-actions");
+    if (["failed", "partial", "cancelled"].includes(job.state)) {
+      const retry = element("button", "compact", "重试任务");
+      retry.type = "button";
+      retry.dataset.jobId = job.id;
+      retry.dataset.jobAction = "retry";
+      actions.append(retry);
+    }
+    if (job.state === "queued") {
+      const cancel = element("button", "compact", "取消等待");
+      cancel.type = "button";
+      cancel.dataset.jobId = job.id;
+      cancel.dataset.jobAction = "cancel";
+      actions.append(cancel);
+    }
+    if (["succeeded", "failed", "partial"].includes(job.state)) {
+      const download = element("button", "compact", "重新下载视频");
+      download.type = "button";
+      download.dataset.redownloadUrl = job.source_work_id ? `https://www.douyin.com/video/${job.source_work_id}` : job.video_url;
+      actions.append(download);
+    }
+    row.append(actions);
+    list.append(row);
   }
 }
 
@@ -312,6 +368,7 @@ async function refresh(options = {}) {
   renderCreators();
   await loadWorks();
   renderTransfers();
+  renderJobs();
   if (!options.quiet) showToast("采集端已刷新");
 }
 
@@ -320,6 +377,7 @@ async function selectCreator(creatorId) {
   localStorage.setItem("collector.selectedCreatorId", creatorId);
   renderCreators();
   await loadWorks();
+  renderJobs();
 }
 
 function settingsPayload() {
@@ -353,16 +411,16 @@ async function openSettings() {
   $("#settingsHistoryLimit").disabled = linkOnly;
   $("#settingsEyebrow").textContent = linkOnly ? "固定链接作品库" : "当前博主独立配置";
   $("#settingsTitle").textContent = linkOnly ? "大杂烩·指定链接" : "采集设置";
-  $("#singleVideoTitle").textContent = linkOnly ? "输入一条抖音视频" : "指定一条视频";
+  $("#singleVideoTitle").textContent = "指定视频链接 · 支持批量";
   $("#singleVideoHelp").textContent = linkOnly
-    ? "链接可以来自任何博主；每次只处理这一条，下载后统一传到新加坡即时 AI 的“大杂烩”。"
-    : "粘贴抖音视频链接或完整分享文案，自动识别后只抓取这一条。";
-  $("#singleVideoLabel").textContent = linkOnly ? "任意博主的一条视频链接" : "这位博主的视频链接";
+    ? "链接可以来自任何博主；每批最多20条，下载后统一传到即时 AI 的“大杂烩”。"
+    : "粘贴一条或多条抖音视频链接/分享文案，每批最多20条，逐条加入当前博主的队列。";
+  $("#singleVideoLabel").textContent = linkOnly ? "任意博主的视频链接（可多条）" : "这位博主的视频链接（可多条）";
   $("#commentsOptionLabel").textContent = linkOnly
     ? "同时抓取公开评论（不绑定主页，不把评论者误判为固定博主）"
     : "同时抓取作品评论、作者点赞和作者回复";
   $("#settingsNote").textContent = linkOnly
-    ? "链接识别不会开始采集；确认后只下载这一条，并沿用评论设置。不会扫描主页或抓取最近多条。"
+    ? "识别不会开始采集；确认后按顺序处理填写的链接，沿用本次评论设置。"
     : "指定视频沿用下方评论设置。保存设置不会开始采集；抓取前会再次确认。";
   $("#saveSettingsButton").textContent = linkOnly ? "保存评论设置" : "保存设置";
   state.videoLookupVersion += 1;
@@ -371,7 +429,7 @@ async function openSettings() {
   state.singleVideo = null;
   $("#settingsVideoUrl").value = "";
   $("#singleVideoPreview").textContent = linkOnly
-    ? "粘贴任意博主的一条抖音视频链接；识别链接不会启动采集。"
+    ? "可粘贴多条视频链接；识别不会启动采集，确认后排队。"
     : `链接将保存到“${creator.name}”。识别链接不会启动采集。`;
   $("#singleVideoPreview").dataset.error = "false";
   toggleCommentOptions();
@@ -431,13 +489,15 @@ function updateSingleVideoControls() {
   const ready = Boolean(state.singleVideo) && hasInput;
   const pending = state.singleVideoSubmitting || (hasInput && !ready);
   const linkOnly = isLinkOnly();
+  const total = state.singleVideo?.video_urls?.length || 0;
   const requiresLink = linkOnly || Number($("#settingsHistoryLimit").value) === 0;
   $("#settingsVideoUrl").disabled = state.singleVideoSubmitting;
   $("#runSingleVideoButton").disabled = !ready || state.singleVideoSubmitting;
   $("#saveAndRunButton").disabled = requiresLink ? !ready || state.singleVideoSubmitting : pending;
   $("#saveAndRunButton").textContent = linkOnly
-    ? "抓取并归入大杂烩"
-    : (hasInput ? "保存并抓取这条视频" : (requiresLink ? "请先粘贴视频链接" : "保存并抓取"));
+    ? "加入大杂烩队列"
+    : (hasInput ? (total > 1 ? `保存并排队 ${total} 条视频` : "保存并抓取这条视频") : (requiresLink ? "请先粘贴视频链接" : "保存并抓取"));
+  $("#runSingleVideoButton").textContent = total > 1 ? `加入队列（${total}条）` : "抓取这条视频（可排队）";
   $("#forceCommentsButton").disabled = (requiresLink && !ready) || pending
     || !$("#settingsCommentsEnabled").checked || Number($("#settingsCommentMinutes").value) === 0;
   $("#forceCommentsButton").textContent = hasInput ? "补抓这条视频评论" : "补抓当前可见评论";
@@ -452,9 +512,9 @@ function scheduleVideoLookup() {
   state.singleVideo = null;
   $("#singleVideoPreview").dataset.error = "false";
   $("#singleVideoPreview").textContent = input
-    ? "正在识别这条视频…"
+    ? "正在检查视频链接…"
     : (isLinkOnly(creator)
-      ? "粘贴任意博主的一条抖音视频链接；识别链接不会启动采集。"
+      ? "可粘贴多条视频链接；识别不会启动采集。"
       : "请确认链接属于当前博主。识别链接不会启动采集。");
   updateSingleVideoControls();
   if (!input || !creator) return;
@@ -462,15 +522,13 @@ function scheduleVideoLookup() {
     const controller = new AbortController();
     state.videoLookupController = controller;
     try {
-      const target = await api("/api/collector/resolve-video", {
+      const target = await api("/api/collector/preview-links", {
         method: "POST", signal: controller.signal,
-        body: JSON.stringify({ creator_id: creator.id, video_url: input }),
+        body: JSON.stringify({ creator_id: creator.id, text: input }),
       });
       if (version !== state.videoLookupVersion || currentCreator()?.id !== creator.id) return;
       state.singleVideo = { ...target, input };
-      $("#singleVideoPreview").textContent = isLinkOnly(creator)
-        ? `已识别视频 ${target.video_id}。确认后只下载这一条，并统一归入“大杂烩”。`
-        : `已识别视频 ${target.video_id}，将归入“${creator.name}”。点击抓取后自动下载并按设置采集评论。`;
+      $("#singleVideoPreview").textContent = `已识别 ${target.video_urls.length} 条视频链接，将归入“${creator.name}”。确认后逐条排队；相同链接已合并，短链接在执行时解析。`;
     } catch (error) {
       if (version !== state.videoLookupVersion || error.name === "AbortError") return;
       $("#singleVideoPreview").textContent = error.message;
@@ -489,24 +547,22 @@ async function runSingleVideo({ forceComments = false } = {}) {
     throw new Error("请等待视频链接识别完成后再抓取。");
   }
   if (!$("#settingsForm").reportValidity()) return;
-  const confirmation = isLinkOnly(creator)
-    ? `确认只抓取视频 ${target.video_id}，并归入“大杂烩”吗？\n本次不会扫描博主主页，也不会抓取其他作品。`
-    : `确认只抓取视频 ${target.video_id}，并归入“${creator.name}”吗？\n请确认这是该博主的作品。本次不会抓取最近多条视频。`;
+  const confirmation = `确认把 ${target.video_urls.length} 条视频链接加入“${creator.name}”队列吗？\n${isLinkOnly(creator) ? "可来自任意博主。" : "请确认这些是该博主的作品。"}逐条处理，只抓取填写的链接。`;
   if (!window.confirm(confirmation)) return;
   state.singleVideoSubmitting = true;
   updateSingleVideoControls();
   try {
     const saved = await saveSettings({ close: false });
-    await api("/api/collector/run-once", {
+    const result = await api("/api/collector/jobs", {
       method: "POST",
       body: JSON.stringify({
-        creator_id: creator.id, video_url: target.video_url,
+        creator_id: creator.id, text: target.video_urls.join("\n"),
         force_comments: Boolean(forceComments),
         videos_only: !saved.comments_enabled || saved.comment_collect_minutes === 0,
       }),
     });
     $("#settingsDialog").close();
-    showToast(isLinkOnly(creator) ? "已提交到大杂烩，只处理这一条" : "已提交指定视频任务，只处理这一条");
+    showToast(`已加入 ${result.added} 条，${result.duplicates} 条已在队列中；关闭页面仍会处理`);
     await refresh({ quiet: true });
     monitorCollection();
   } finally {
@@ -575,14 +631,16 @@ async function openWork(workId) {
 async function monitorCollection() {
   if (state.monitoring) return;
   state.monitoring = true;
-  let seenBusy = false;
+  let seenBusy = true;
   try {
     for (let attempt = 0; attempt < 900; attempt += 1) {
       await new Promise((resolve) => window.setTimeout(resolve, 2000));
       await refresh({ quiet: true });
       const sync = currentCreator()?.sync || {};
-      seenBusy = seenBusy || Boolean(sync.busy || sync.queued);
-      if (seenBusy && !sync.busy && !sync.queued) {
+      const queueCounts = state.dashboard?.collection_jobs?.counts || {};
+      const active = Boolean(sync.busy || sync.queued || queueCounts.queued || queueCounts.running);
+      seenBusy = seenBusy || active;
+      if (seenBusy && !active) {
         showToast(Number(sync.content_ready_pending || 0) > Number(sync.content_ready_legacy_review || 0) ? "作品已保存，发送前处理等待重试" : sync.has_error ? "采集结束，请查看错误状态" : "本次采集已完成，送达结果见传输状态");
         break;
       }
@@ -590,6 +648,21 @@ async function monitorCollection() {
   } finally {
     state.monitoring = false;
   }
+}
+
+async function enqueueExisting(url, redownload = false) {
+  const creator = currentCreator();
+  if (!creator || !url) return;
+  const message = redownload
+    ? `确认重新下载这条视频并归入“${creator.name}”吗？\n会重新获取视频并使用已保存的评论设置；新文件验证成功前保留原文件。`
+    : `确认重试这条视频并归入“${creator.name}”吗？\n复用已保存的视频，使用已保存的评论设置继续处理。`;
+  if (!window.confirm(message)) return;
+  const result = await api("/api/collector/jobs", {
+    method: "POST", body: JSON.stringify({creator_id: creator.id, text: url, redownload}),
+  });
+  showToast(result.added ? "已加入队列，关闭页面后仍会执行" : "同一链接已在队列中，无需重复添加");
+  await refresh({quiet: true});
+  monitorCollection();
 }
 
 $("#refreshButton").addEventListener("click", () => refresh().catch((error) => showToast(error.message)));
@@ -620,6 +693,30 @@ $("#addCreatorForm").addEventListener("submit", async (event) => {
   }
 });
 $("#settingsButton").addEventListener("click", () => openSettings().catch((error) => showToast(error.message)));
+$("#queueLinksButton").addEventListener("click", () => openSettings().then(() => $("#settingsVideoUrl").focus()).catch((error) => showToast(error.message)));
+$("#retryLastButton").addEventListener("click", () => enqueueExisting(currentCreator()?.sync?.retry_video_url).catch((error) => showToast(error.message)));
+$("#redownloadLastButton").addEventListener("click", () => enqueueExisting(currentCreator()?.sync?.retry_video_url, true).catch((error) => showToast(error.message)));
+$("#jobList").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-job-action], [data-redownload-url]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    if (button.dataset.redownloadUrl) {
+      await enqueueExisting(button.dataset.redownloadUrl, true);
+    } else {
+      const action = button.dataset.jobAction;
+      if (!window.confirm(action === "retry" ? "确认重试此任务吗？会复用已保存的视频及本任务原来的评论设置。" : "确认取消这条等待任务吗？")) return;
+      await api(`/api/collector/jobs/${button.dataset.jobId}/${action}`, {method: "POST", body: "{}"});
+      await refresh({quiet: true});
+      showToast(action === "retry" ? "已重新排队" : "已取消等待");
+      if (action === "retry") monitorCollection();
+    }
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
 $("#settingsCommentsEnabled").addEventListener("change", toggleCommentOptions);
 $("#settingsHistoryLimit").addEventListener("input", updateSingleVideoControls);
 $("#settingsCommentMinutes").addEventListener("input", updateSingleVideoControls);
@@ -664,6 +761,11 @@ $("#retryButton").addEventListener("click", async () => {
   }
 });
 $("#worksList").addEventListener("click", (event) => {
+  const retry = event.target.closest("[data-retry-url], [data-redownload-url]");
+  if (retry) {
+    enqueueExisting(retry.dataset.retryUrl || retry.dataset.redownloadUrl, Boolean(retry.dataset.redownloadUrl)).catch((error) => showToast(error.message));
+    return;
+  }
   const target = event.target.closest("[data-work-id]");
   if (target) openWork(target.dataset.workId);
 });
@@ -692,3 +794,10 @@ refresh({ quiet: true }).catch((error) => {
   $("#syncStatus").textContent = `采集端读取失败：${error.message}`;
   $("#syncStatus").className = "status-line error";
 });
+
+// Reopening the page also follows server-side work already in the queue.
+window.setInterval(() => {
+  if (!document.hidden && !state.monitoring && !$("#settingsDialog").open && !$("#workDialog").open) {
+    refresh({quiet: true}).catch(() => {});
+  }
+}, 8000);

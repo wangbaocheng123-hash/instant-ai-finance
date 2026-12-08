@@ -11,10 +11,34 @@ class VideoLinkError(ValueError):
     pass
 
 
+MAX_BATCH_LINKS = 20
+LINK_PATTERN = r'https?://[^\s<>"，。！？（）()\[\]{}]+'
+
+
+def normalize_video_links(text: str) -> list[str]:
+    """Validate the entire paste before enqueueing anything; no network calls."""
+    if not isinstance(text, str) or not text.strip() or len(text) > 16000:
+        raise VideoLinkError("请粘贴视频链接或分享文案，最多20条、16000字。")
+    links = re.findall(LINK_PATTERN, text.replace("\\_", "_"))
+    if not links:
+        raise VideoLinkError("未找到抖音视频链接，请重新复制。")
+    if len(links) > MAX_BATCH_LINKS:
+        raise VideoLinkError("每批最多20条链接，请分批加入。")
+    result = []
+    for index, link in enumerate(links, 1):
+        try:
+            normalized = normalize_video_link(link)
+        except VideoLinkError as exc:
+            raise VideoLinkError(f"第{index}个链接无效，请填写抖音视频链接；本批尚未加入队列。") from exc
+        if normalized not in result:
+            result.append(normalized)
+    return result
+
+
 def normalize_video_link(text: str) -> str:
     if not isinstance(text, str) or not text.strip() or len(text) > 4096:
         raise VideoLinkError("请粘贴一条视频的抖音链接或分享文案（最多 4096 字）。")
-    links = re.findall(r'https?://[^\s<>"，。！？（）()\[\]{}]+', text.replace("\\_", "_"))
+    links = re.findall(LINK_PATTERN, text.replace("\\_", "_"))
     normalized = set()
     for link in links:
         try:

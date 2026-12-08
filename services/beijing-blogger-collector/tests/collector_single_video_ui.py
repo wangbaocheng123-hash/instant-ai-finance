@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,12 @@ def main():
         media.parent.mkdir()
         media.write_bytes(b"fixture")
         runtime, manager = case.runtime(configured=False, storage=FakeStorage(media), outbox=FakeOutbox())
+        def execute(job):
+            target = fixture_resolve(job["video_url"])
+            manager.run_now(job["creator_id"], video_url=target["video_url"],
+                force_comments=job["options"]["force_comments"], videos_only=job["options"]["videos_only"])
+            return {"source_work_id":target["video_id"]}
+        manager.execute_video_job = execute
         runtime.registry.creators[0].update(name="实战小周", profile_url="https://www.douyin.com/user/fixture", creator_sync_history_limit=50)
         server = collector_server.create_http_server(runtime, port=0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -62,7 +69,7 @@ def main():
             assert page.locator("#saveAndRunButton").is_disabled()
             assert page.locator("#forceCommentsButton").is_disabled()
             page.locator("#settingsVideoUrl").fill(SHARE)
-            page.locator("#singleVideoPreview").filter(has_text="已识别视频").wait_for()
+            page.locator("#singleVideoPreview").filter(has_text="已识别 1 条").wait_for()
             assert manager.run_requests == [], "Pasting a link must not collect"
             assert page.locator("#saveAndRunButton").inner_text() == "保存并抓取这条视频"
             assert page.locator("#runSingleVideoButton").is_enabled()
@@ -76,6 +83,8 @@ def main():
             page.once("dialog", lambda dialog: dialog.accept())
             page.locator("#saveAndRunButton").click()
             page.locator("#settingsDialog").wait_for(state="hidden")
+            until = time.monotonic() + 3
+            while not manager.run_requests and time.monotonic() < until: time.sleep(.02)
             assert manager.run_requests == ["creator-one"]
             assert manager.run_options[0]["video_url"] == URL
             assert runtime.registry.creators[0]["creator_sync_history_limit"] == 0
@@ -100,7 +109,7 @@ def main():
             assert len(manager.run_requests) == 1
 
             page.locator("#settingsVideoUrl").fill(SHARE)
-            page.locator("#singleVideoPreview").filter(has_text="已识别视频").wait_for()
+            page.locator("#singleVideoPreview").filter(has_text="已识别 1 条").wait_for()
             page.locator("#settingsCommentMinutes").fill("0")
             assert page.locator("#forceCommentsButton").is_disabled()
             for width in (390, 320):
@@ -113,6 +122,8 @@ def main():
             page.once("dialog", lambda dialog: dialog.accept())
             page.locator("#runSingleVideoButton").click()
             page.locator("#settingsDialog").wait_for(state="hidden")
+            until = time.monotonic() + 3
+            while len(manager.run_requests) < 2 and time.monotonic() < until: time.sleep(.02)
             assert len(manager.run_requests) == 2
             assert manager.run_options[-1]["video_url"] == URL
             assert manager.run_options[-1]["videos_only"] is True

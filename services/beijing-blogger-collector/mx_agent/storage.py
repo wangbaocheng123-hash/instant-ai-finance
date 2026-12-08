@@ -882,6 +882,21 @@ class Storage:
             )
             return int(cur.lastrowid)
 
+    def save_or_refresh_video_asset(self, asset_id: int | None, asset: dict[str, Any]) -> int:
+        """Keep a work and its asset identity when explicitly refreshing its media."""
+        if asset_id is None:
+            return self.save_asset(asset)
+        with self.connect() as conn:
+            updated = conn.execute(
+                """UPDATE video_assets SET original_name=?,local_path=?,mime_type=?,size_bytes=?,
+                    sha256=?,raw_json=?,status='stored' WHERE id=? AND video_id=? AND asset_type='video'""",
+                (asset["original_name"], asset["local_path"], asset["mime_type"], asset["size_bytes"],
+                 asset["sha256"], to_json(asset["raw_json"]), asset_id, asset["video_id"]),
+            )
+            if updated.rowcount != 1:
+                raise ValueError("视频资产已变更，请刷新后重试。")
+        return asset_id
+
     def get_asset(self, asset_id: int) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM video_assets WHERE id = ?", (asset_id,)).fetchone()

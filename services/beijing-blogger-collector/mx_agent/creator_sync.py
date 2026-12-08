@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from .comment_sync import classify_comment_sections
+from .collection_errors import failure_code
 from .creator_paths import CREATOR_DATA_ROOT, ensure_creator_directories
 from .douyin import comment_signal
 from .downloader_engine.comment_collector import (
@@ -180,13 +182,14 @@ class CreatorSyncService:
         return value
 
     def _save_state(self) -> None:
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.state_path.with_suffix(".json.tmp")
-        temporary.write_text(
-            json.dumps(self._state, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        temporary.replace(self.state_path)
+        with self._lock:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.state_path.with_suffix(".json.tmp")
+            temporary.write_text(
+                json.dumps(self._state, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            temporary.replace(self.state_path)
 
     def _notify_content_ready(
         self,
@@ -360,10 +363,9 @@ class CreatorSyncService:
         print(f"[creator-sync] {message}")
 
     def _set_failure(self, error: Exception) -> None:
-        code = getattr(error, "public_code", "")
-        code = code if code in {"video_conversion_timeout", "video_conversion_failed"} else ""
         with self._lock:
-            self._runtime.update(last_error=str(error), last_error_code=code,
+            code = failure_code(error, str(self._runtime.get("phase") or ""))
+            self._runtime.update(last_error=str(error) or type(error).__name__, last_error_code=code,
                 last_error_budget_seconds=getattr(error, "budget_seconds", 0) if code else 0)
 
     def _download_stage(self, stage: str) -> None:
@@ -469,6 +471,21 @@ class CreatorSyncService:
                 for entry in list(self._state.get("videos", {}).values()) if isinstance(entry, dict)
             )
             next_run = self._next_run_epoch
+            attempt = dict(self._state.get("last_attempt") or {})
+            # Before durable jobs existed, only per-video errors were persisted.
+            # Offer an explicit retry without automatically replaying old work.
+            if not attempt:
+                failed = [(key, entry) for key, entry in self._state.get("videos", {}).items()
+                    if isinstance(entry, dict) and entry.get("last_error") and re.fullmatch(r"\d{15,22}", key)]
+                if failed:
+                    key, entry = max(failed, key=lambda pair: str(pair[1].get("last_error_at") or ""))
+                    attempt = {"video_url": f"https://www.douyin.com/video/{key}", "source_work_id": key,
+                        "failure_code": failure_code(entry["last_error"]), "finished_at": entry.get("last_error_at", "")}
+            runtime["last_attempt"] = attempt
+            if not runtime.get("last_started_at") and attempt.get("failure_code"):
+                runtime["last_error_code"] = attempt["failure_code"]
+                runtime["last_error"] = attempt["failure_code"]
+                runtime["last_finished_at"] = attempt.get("finished_at", "")
         runtime.update(
             {
                 "sync_mode": self._sync_mode(),
@@ -602,7 +619,12 @@ class CreatorSyncService:
         start_date: date | None = None,
         videos_only: bool = False,
         video_url: str = "",
+        job_options: dict[str, Any] | None = None,
     ) -> None:
+        options = job_options or {}
+        comments_enabled = bool(options.get("comments_enabled", self.settings.creator_comments_enabled))
+        minutes = int(options.get("comment_collect_minutes", comment_collect_minutes(self.settings)))
+        limit = int(options.get("comment_limit", self.settings.creator_comment_limit))
         with self._lock:
             self._runtime.update(
                 {
@@ -633,6 +655,9 @@ class CreatorSyncService:
                     "single_video": bool(video_url),
                 }
             )
+        if video_url:
+            self._state["last_attempt"] = {"video_url": video_url, "started_at": now_iso(),
+                "source_work_id": "", "local_video_id": 0, "failure_code": "task_interrupted"}
         profile_url = str(self.settings.creator_profile_url or "").strip()
         sync_mode = self._sync_mode()
         try:
@@ -662,6 +687,8 @@ class CreatorSyncService:
             )
             if video_url:
                 target = resolve_video_link(video_url)
+                self._state["last_attempt"].update(video_url=target["video_url"], source_work_id=target["video_id"])
+                self._save_state()
                 creator = str(self.settings.source_account_name or "新博主")
                 videos = [ProfileVideo(
                     video_id=target["video_id"], url=target["video_url"],
@@ -800,10 +827,10 @@ class CreatorSyncService:
                     self._runtime["phase"] = "download"
                 if should_download or video_url:
                     try:
-                        local_video_id, was_downloaded = self._ensure_video(
-                            video,
-                            creator=creator,
-                        )
+                        download_options = {"force_redownload": True} if options.get("redownload") else {}
+                        local_video_id, was_downloaded = self._ensure_video(video, creator=creator, **download_options)
+                        if video_url:
+                            self._state["last_attempt"]["local_video_id"] = local_video_id
                         if was_downloaded:
                             downloaded += 1
                             if video.work_type == "image":
@@ -839,22 +866,25 @@ class CreatorSyncService:
                         continue
 
                 if (
-                    self.settings.creator_comments_enabled
+                    comments_enabled
                     and not videos_only
-                    and self._comments_due(
+                    and minutes > 0
+                    and (bool(video_url) or self._comments_due(
                         video,
                         newly_downloaded=was_downloaded,
                         force=force_comments or bool(video_url),
-                    )
+                    ))
                 ):
                     with self._lock:
                         self._runtime["phase"] = "comments"
                     try:
+                        comment_options = {"minutes": minutes, "limit": limit} if job_options is not None else {}
                         result = self._collect_and_merge_comments(
                             local_video_id,
                             video,
                             creator=creator,
                             profile_url=profile_url,
+                            **comment_options,
                         )
                         comment_seen += int(result["seen"])
                         comment_created += int(result["created"])
@@ -961,6 +991,18 @@ class CreatorSyncService:
             self._event(f"同步失败：{exc}", level="error")
         finally:
             with self._lock:
+                if video_url:
+                    self._state["last_attempt"].update(
+                        failure_code=("task_interrupted" if self._stop_event.is_set() else
+                            self._runtime.get("last_error_code") or
+                            ("export_failed" if self._runtime.get("content_ready_callback_failures") else "")),
+                        finished_at=now_iso(),
+                    )
+                    try:
+                        self._save_state()
+                    except OSError as exc:
+                        self._set_failure(exc)
+                        self._state["last_attempt"]["failure_code"] = self._runtime["last_error_code"]
                 self._runtime.update(
                     {
                         "busy": False,
@@ -971,6 +1013,10 @@ class CreatorSyncService:
                 )
 
     def _existing_video_file(self, aweme_id: str) -> Path | None:
+        entry = (self._state.get("videos") or {}).get(aweme_id) or {}
+        saved = Path(str(entry.get("file_path") or "."))
+        if not saved.is_symlink() and saved.resolve().is_relative_to(self.video_dir) and saved.is_file() and saved.stat().st_size > 1024:
+            return saved
         matches = sorted(self.video_dir.glob(f"*_{aweme_id}.mp4"))
         for path in matches:
             if path.is_file() and path.stat().st_size > 1024:
@@ -993,10 +1039,11 @@ class CreatorSyncService:
         video: ProfileVideo,
         *,
         creator: str,
+        force_redownload: bool = False,
     ) -> tuple[int, bool]:
         if video.work_type == "image":
             return self._ensure_image_work(video, creator=creator)
-        output = self._existing_video_file(video.video_id)
+        output = None if force_redownload else self._existing_video_file(video.video_id)
         title = video.title
         downloaded = False
         if output is None:
@@ -1025,6 +1072,10 @@ class CreatorSyncService:
                 )
                 video = replace(video, created_at=refined_created_at)
             filename = f"{video.created_at:%Y%m%d_%H%M}_{video.video_id}"
+            if force_redownload:
+                # Keep the existing media immutable for playback and outstanding
+                # transfer manifests until a separately validated replacement exists.
+                filename = f"{video.created_at:%Y%m%d_%H%M}_refresh-{uuid.uuid4().hex[:12]}_{video.video_id}"
             output = download_video(
                 result,
                 self.video_dir,
@@ -1273,12 +1324,9 @@ class CreatorSyncService:
     ) -> int:
         digest = _sha256(output)
         author = str(self.settings.source_account_name or creator or "新博主")
-        existing_asset = self.storage.find_asset_by_sha(digest, author=author)
-        existing_video = (
-            self.storage.get_video(int(existing_asset["video_id"]))
-            if existing_asset
-            else self._find_video_by_aweme(video.video_id)
-        )
+        existing_video = self._find_video_by_aweme(video.video_id)
+        existing_asset = next((asset for asset in self.storage.list_assets(int(existing_video["id"]))
+            if asset.get("asset_type") == "video"), None) if existing_video else None
         source = str(
             (existing_video or {}).get("source")
             or ("douyin-link-bucket" if self.link_only else "douyin-auto")
@@ -1344,8 +1392,8 @@ class CreatorSyncService:
                 "raw_json": raw,
             }
         )
-        if not existing_asset:
-            self.storage.save_asset(
+        self.storage.save_or_refresh_video_asset(
+                int(existing_asset["id"]) if existing_asset else None,
                 {
                     "video_id": local_video_id,
                     "asset_type": "video",
@@ -1364,7 +1412,7 @@ class CreatorSyncService:
                         "imported_at": now_iso(),
                     },
                 }
-            )
+        )
         self.storage.bind_video_remote_source(
             local_video_id,
             url=video.url,
@@ -1436,8 +1484,10 @@ class CreatorSyncService:
         *,
         creator: str,
         profile_url: str,
+        minutes: int | None = None,
+        limit: int | None = None,
     ) -> dict[str, int]:
-        minutes = comment_collect_minutes(self.settings)
+        minutes = comment_collect_minutes(self.settings) if minutes is None else minutes
         if minutes == 0:
             return {"seen": 0, "created": 0, "updated": 0}
         budget_seconds = minutes * 60
@@ -1450,7 +1500,7 @@ class CreatorSyncService:
             rows = collector.collect(
                 video.url,
                 timeout=budget_seconds,
-                limit=int(self.settings.creator_comment_limit),
+                limit=int(self.settings.creator_comment_limit) if limit is None else limit,
                 creator_uid=_profile_uid(profile_url),
             )
             summary = dict(collector.last_summary)
