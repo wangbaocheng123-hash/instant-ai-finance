@@ -12,7 +12,7 @@
     <link rel="manifest" href="/collector/manifest.webmanifest">
     <link rel="apple-touch-icon" sizes="180x180" href="/collector/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="/collector/favicon-32.png">
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=1.4.1">
   </head>
   <body>
     <header class="topbar">
@@ -30,6 +30,10 @@
     </header>
 
     <main>
+      <div id="connectionStatus" class="status-line" role="status">
+        <span id="connectionMessage">正在连接北京采集器…</span>
+        <a id="loginAgain" href="/login" hidden>重新登录</a>
+      </div>
       <section class="summary-grid" aria-label="采集概况">
         <article><span>服务</span><strong id="serviceState">读取中</strong></article>
         <article><span>全部作品</span><strong id="worksCount">—</strong></article>
@@ -50,12 +54,13 @@
             <p id="creatorDescription" class="quiet-copy">页面查看不会触发采集。</p>
           </div>
           <div class="headline-actions">
-            <button id="settingsButton" type="button">设置</button>
-            <button id="queueLinksButton" type="button">批量链接</button>
-            <button id="runButton" class="primary" type="button">抓取最近 1 条</button>
+            <button id="settingsButton" type="button" disabled>设置</button>
+            <button id="queueLinksButton" type="button" disabled>批量链接</button>
+            <button id="runButton" class="primary" type="button" disabled>粘贴链接抓取</button>
           </div>
         </div>
         <div id="syncStatus" class="status-line" role="status">正在读取采集状态…</div>
+        <p id="actionFeedback" class="status-line" role="status" hidden></p>
         <div id="lastFailureActions" class="work-actions" hidden>
           <button id="retryLastButton" type="button">重试上次视频</button>
           <button id="redownloadLastButton" type="button">重新下载上次视频</button>
@@ -68,7 +73,7 @@
           <span id="queueCount" class="quiet-chip">0 条等待</span>
         </div>
         <p class="quiet-copy">按加入顺序逐条采集；一条失败后继续下一条。重试会复用已保存视频，重新下载需单独确认。采集完成后的送达情况见“传输状态”。</p>
-        <div id="jobList" class="job-list" aria-live="polite"></div>
+          <div id="jobList" class="job-list" aria-live="polite"><div class="empty">正在读取任务…</div></div>
       </section>
 
       <div class="workspace-grid">
@@ -80,7 +85,7 @@
             </div>
             <span id="visibleWorksCount" class="quiet-chip">0 条</span>
           </div>
-          <div id="worksList" class="works-list" aria-live="polite"></div>
+          <div id="worksList" class="works-list" aria-live="polite"><div class="empty">正在读取作品…</div></div>
         </section>
 
         <section class="panel transfer-panel">
@@ -118,6 +123,7 @@
             <small>可以粘贴完整主页链接或抖音分享文案。</small>
           </label>
         </div>
+        <p id="profileSettingsStatus" class="single-video-help" role="status" hidden></p>
 
         <section id="bulkSettingsCard" class="setting-card">
           <div class="manual-mode-row">
@@ -145,6 +151,7 @@
           </label>
           <p id="singleVideoPreview" class="single-video-preview" role="status" aria-live="polite">请确认链接属于当前博主。识别链接不会启动采集。</p>
           <button id="runSingleVideoButton" class="brown" type="button" disabled>只抓取这条视频</button>
+          <p id="settingsFeedback" class="single-video-preview" role="status" hidden></p>
         </section>
 
         <section class="setting-card">
@@ -215,6 +222,6 @@
     </dialog>
 
     <div id="toast" class="toast" role="status" hidden></div>
-    <script src="app.js" defer></script>
+    <script src="app.js?v=1.4.1" defer></script>
   </body>
 </html>

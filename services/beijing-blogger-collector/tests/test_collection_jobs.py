@@ -63,6 +63,18 @@ class CollectionJobTests(unittest.TestCase):
         self.assertEqual(first["job_ids"], second["job_ids"])
         self.assertEqual(self.queue.enqueue("other", [URL], OPTIONS)["added"], 1)
 
+    def test_lost_submission_receipt_replays_even_after_completion_and_restart(self):
+        request_id = "1" * 32
+        first = self.queue.enqueue("one", [URL, URL2], OPTIONS, request_id=request_id)
+        self.assertTrue(self.queue.run_one())
+        self.assertTrue(self.queue.run_one())
+        reopened = CollectionJobs(self.queue.path, self.execute)
+        self.assertEqual(reopened.enqueue("one", [URL, URL2], OPTIONS, request_id=request_id), first)
+        self.assertEqual(reopened.snapshot()["counts"], {"succeeded": 2})
+        with self.assertRaises(VideoLinkError):
+            reopened.enqueue("one", [URL], OPTIONS, request_id=request_id)
+        self.assertEqual(reopened.enqueue("one", [URL], OPTIONS, request_id="2" * 32)["added"], 1)
+
     def test_failed_job_does_not_block_next_and_errors_are_redacted(self):
         self.queue.enqueue("one", [URL, URL2], OPTIONS)
         def execute(job):

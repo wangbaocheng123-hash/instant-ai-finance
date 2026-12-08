@@ -466,7 +466,7 @@ class CollectorRuntime:
         }
 
     def enqueue_links(self, creator_id: str, text: str, *, force_comments: bool = False,
-                      videos_only: bool = False, redownload: bool = False) -> dict[str, Any]:
+                      videos_only: bool = False, redownload: bool = False, request_id: str = "") -> dict[str, Any]:
         creator = self.registry.get(creator_id)
         urls = normalize_video_links(text)
         minutes = comment_collect_minutes(creator)
@@ -477,7 +477,7 @@ class CollectorRuntime:
             "comment_collect_minutes": minutes,
             "comment_limit": max(20, min(50000, int(creator.get("creator_comment_limit") or 5000))),
         }
-        return self.jobs.enqueue(creator["id"], urls, options)
+        return self.jobs.enqueue(creator["id"], urls, options, request_id=request_id)
 
     @staticmethod
     def _creator_settings_payload(creator: Mapping[str, Any]) -> dict[str, Any]:
@@ -583,9 +583,15 @@ class CollectorRuntime:
             ),
         }
 
-    def creator_summaries(self) -> list[dict[str, Any]]:
+    def creator_summaries(self, jobs: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
-        jobs = self.jobs.snapshot()["jobs"]
+        if jobs is None:
+            jobs = self.jobs.snapshot()["jobs"]
+        waiting: dict[str, int] = {}
+        for job in jobs:
+            if job["state"] == "queued":
+                creator_id = job["creator_id"]
+                waiting[creator_id] = waiting.get(creator_id, 0) + 1
         for creator in self.registry.list():
             creator_id = _safe_text(creator.get("id"), 80)
             try:
@@ -593,7 +599,7 @@ class CollectorRuntime:
             except Exception:
                 sync = {}
             busy = bool(sync.get("busy"))
-            queued_count = sum(job["creator_id"] == creator_id and job["state"] == "queued" for job in jobs)
+            queued_count = waiting.get(creator_id, 0)
             queued = bool(sync.get("queued")) or queued_count > 0
             pending_export = max(0, int(sync.get("content_ready_pending") or 0))
             legacy_review = max(0, int(sync.get("content_ready_legacy_review") or 0))
@@ -648,6 +654,8 @@ class CollectorRuntime:
                         0, int(creator.get("creator_sync_history_limit", 1))
                     ),
                     "comments_enabled": bool(creator.get("creator_comments_enabled")),
+                    "comment_limit": max(20, min(50000, int(creator.get("creator_comment_limit") or 5000))),
+                    "comment_collect_minutes": comment_collect_minutes(creator),
                     "sync": {
                         "busy": busy,
                         "queued": queued,
@@ -696,7 +704,8 @@ class CollectorRuntime:
             }
             for item in recent_transfers
         ]
-        creators = self.creator_summaries()
+        jobs = self.jobs.snapshot()
+        creators = self.creator_summaries(jobs["jobs"])
         transfer_counts["awaiting_export"] = sum(
             creator["sync"]["content_ready_pending"] - creator["sync"]["content_ready_legacy_review"]
             for creator in creators
@@ -715,7 +724,7 @@ class CollectorRuntime:
                 for key, value in transfer_counts.items()
             },
             "recent_transfers": transfers,
-            "collection_jobs": self.jobs.snapshot(),
+            "collection_jobs": jobs,
         }
 
     def list_works(self, *, creator_id: str = "", limit: int = 100) -> list[dict[str, Any]]:
@@ -1182,19 +1191,26 @@ class CollectorRequestHandler(BaseHTTPRequestHandler):
                         raise VideoLinkError("无效的任务操作。")
                     result = self.runtime.jobs.action(job_match.group(1), job_match.group(2))
                 else:
-                    if not {"creator_id", "text"} <= set(payload) <= {"creator_id", "text", "force_comments", "videos_only", "redownload"}:
+                    if not {"creator_id", "text"} <= set(payload) <= {
+                        "creator_id", "text", "force_comments", "videos_only", "redownload", "request_id",
+                    }:
                         raise VideoLinkError("请提供作品库和视频链接。")
                     if not isinstance(payload["creator_id"], str) or not isinstance(payload["text"], str) or any(
                         key in payload and not isinstance(payload[key], bool) for key in ("force_comments", "videos_only", "redownload")
                     ):
                         raise VideoLinkError("无效的链接或任务设置。")
-                    self.runtime.registry.get(payload["creator_id"])
+                    request_id = payload.get("request_id", "")
+                    if "request_id" in payload and (
+                        not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id)
+                    ):
+                        raise VideoLinkError("无效的提交编号。")
                     if path.endswith("preview-links"):
+                        self.runtime.registry.get(payload["creator_id"])
                         result = {"creator_id": payload["creator_id"], "video_urls": normalize_video_links(payload["text"])}
                     else:
                         result = self.runtime.enqueue_links(payload["creator_id"], payload["text"],
                             force_comments=payload.get("force_comments", False), videos_only=payload.get("videos_only", False),
-                            redownload=payload.get("redownload", False))
+                            redownload=payload.get("redownload", False), request_id=request_id)
             except VideoLinkError as exc:
                 self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return

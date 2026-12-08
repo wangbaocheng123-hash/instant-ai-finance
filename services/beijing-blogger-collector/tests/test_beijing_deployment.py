@@ -112,9 +112,13 @@ class BeijingDeploymentContractTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn('"display": "standalone"', manifest)
         self.assertIn('"short_name": "北极采集"', manifest)
-        self.assertIn('url.pathname.includes("/api/collector/")', service_worker)
-        self.assertIn("SCOPE_PATH", service_worker)
-        self.assertIn("north-pole-collector-shell-v10", service_worker)
+        version = (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        for filename in ("styles.css", "app.js"):
+            url = f"{filename}?v={version}"
+            self.assertIn(url, collector_html)
+            self.assertIn(url, service_worker)
+        self.assertIn("self.registration.scope", service_worker)
+        self.assertIn("north-pole-collector-shell-v11", service_worker)
 
     def test_unified_domain_reuses_model_login_and_keeps_both_backends_loopback(self) -> None:
         caddy = self.read("collector.Caddyfile.example")

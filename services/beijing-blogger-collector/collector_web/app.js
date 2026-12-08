@@ -1,18 +1,29 @@
 const state = {
   dashboard: null,
   works: [],
-  selectedCreatorId: localStorage.getItem("collector.selectedCreatorId") || "",
-  selectedSettings: null,
-  monitoring: false,
-  singleVideo: null,
-  videoLookupVersion: 0,
-  videoLookupTimer: null,
-  videoLookupController: null,
-  singleVideoSubmitting: false,
+  selectedCreatorId: "",
+  worksKey: "",
+  worksRequest: null,
+  detailRequest: null,
+  refreshRequest: null,
+  refreshTimer: null,
+  form: null,
+  actionPending: false,
+  jobActions: new Set(),
+  pendingSubmissions: new Map(),
 };
+
+try { state.selectedCreatorId = localStorage.getItem("collector.selectedCreatorId") || ""; } catch {}
 
 const $ = (selector) => document.querySelector(selector);
 const APP_PREFIX = window.location.pathname.startsWith("/collector") ? "/collector" : "";
+const dateFormat = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
 
 function appUrl(path) {
   const value = String(path || "");
@@ -21,38 +32,44 @@ function appUrl(path) {
   return `${APP_PREFIX}${value}`;
 }
 
-async function api(path, options = {}) {
-  let response;
+async function api(path, {signal, ...options} = {}) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), options.method === "POST" ? 15000 : 10000);
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, {once: true});
+  if (signal?.aborted) abort();
   try {
-    response = await fetch(appUrl(path), {
-      cache: "no-store",
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    const response = await fetch(appUrl(path), {
       ...options,
+      cache: "no-store",
+      redirect: "manual",
+      signal: controller.signal,
+      headers: options.method === "POST" ? {"Content-Type": "application/json"} : {},
     });
+    if (response.type === "opaqueredirect" || response.status === 401) {
+      throw Object.assign(new Error("登录已过期，请重新登录。"), {loginRequired: true});
+    }
+    const isJson = response.headers.get("content-type")?.includes("application/json");
+    const payload = isJson ? await response.json() : null;
+    if (!response.ok || !payload) {
+      throw Object.assign(new Error(payload?.error || "暂时无法连接北京采集器，请稍后重试。"), {status: response.status});
+    }
+    return payload;
   } catch (error) {
-    if (error?.name === "AbortError") throw error;
-    throw new Error(
-      navigator.onLine
-        ? "无法连接北京采集服务。当前页面可能来自离线缓存，请检查采集器域名或 DNS 后重新打开。"
-        : "手机当前没有网络；页面来自离线缓存，联网后请重新打开。",
-    );
+    if (signal?.aborted || error.loginRequired || error.status) throw error;
+    if (controller.signal.aborted) throw new Error("连接北京采集器超时，请重试。");
+    throw new Error(navigator.onLine ? "暂时无法连接北京采集服务，请重试。" : "当前已离线，请联网后重试。");
+  } finally {
+    window.clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
   }
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(payload.error || `请求失败（${response.status}）`);
-  return payload;
 }
 
 function formatDate(value) {
   if (!value) return "时间未知";
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return String(value).slice(0, 19);
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(parsed);
+  return dateFormat.format(parsed);
 }
 
 function formatBytes(value) {
@@ -76,6 +93,20 @@ function showToast(message) {
   toast.hidden = false;
   window.clearTimeout(showToast.timer);
   showToast.timer = window.setTimeout(() => { toast.hidden = true; }, 3600);
+}
+
+function showConnection(message = "", error = false, loginRequired = false) {
+  $("#connectionStatus").hidden = !message;
+  $("#connectionStatus").className = `status-line${error ? " error" : ""}`;
+  $("#connectionMessage").textContent = message;
+  $("#loginAgain").hidden = !loginRequired;
+}
+
+function showAction(message, style = "") {
+  const feedback = $("#actionFeedback");
+  feedback.hidden = !message;
+  feedback.textContent = message;
+  feedback.className = `status-line ${style}`;
 }
 
 function currentCreator() {
@@ -107,7 +138,7 @@ function renderCreators() {
   const creators = state.dashboard?.creators || [];
   const ids = creators.map((item) => item.id);
   if (!ids.includes(state.selectedCreatorId)) state.selectedCreatorId = ids[0] || "";
-  localStorage.setItem("collector.selectedCreatorId", state.selectedCreatorId);
+  try { localStorage.setItem("collector.selectedCreatorId", state.selectedCreatorId); } catch {}
   tabs.replaceChildren();
   for (const creator of creators) {
     const tab = element("button", "creator-tab", creator.name);
@@ -140,6 +171,7 @@ function renderCreatorHeadline() {
   const count = Number(creator?.history_limit ?? 1);
   $("#runButton").textContent = linkOnly || count === 0 ? "粘贴链接抓取" : `抓取最近 ${count} 条`;
   $("#queueLinksButton").hidden = linkOnly || count === 0;
+  $("#queueLinksButton").disabled = !creator;
 }
 
 function renderSyncStatus() {
@@ -155,8 +187,8 @@ function renderSyncStatus() {
   const sync = creator.sync || {};
   const busy = Boolean(sync.busy || sync.queued);
   const linkOnly = isLinkOnly(creator);
-  button.disabled = (busy && !linkOnly && Number(creator.history_limit ?? 1) > 0)
-    || (!linkOnly && !creator.profile_configured);
+  const needsProfile = !linkOnly && Number(creator.history_limit ?? 1) > 0;
+  button.disabled = state.actionPending || (needsProfile && (busy || !creator.profile_configured));
   $("#lastFailureActions").hidden = !sync.retry_video_url;
   line.className = `status-line${busy ? " busy" : (sync.has_error ? " error" : "")}`;
   if (!creator.profile_configured && !linkOnly) {
@@ -184,13 +216,7 @@ function mediaPreview(work) {
   const preview = element("div", "work-preview");
   const asset = work.primary_asset;
   if (asset?.mime_type?.startsWith("video/")) {
-    const video = document.createElement("video");
-    video.src = appUrl(asset.content_url);
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = "metadata";
-    video.setAttribute("aria-label", `${work.title || "作品"}视频预览`);
-    preview.append(video);
+    preview.append(element("span", "preview-placeholder", "播放视频"));
   } else if (asset?.mime_type?.startsWith("image/")) {
     const image = document.createElement("img");
     image.src = appUrl(asset.content_url);
@@ -222,6 +248,7 @@ function renderWorks() {
   for (const work of state.works) {
     const card = element("article", "work-card");
     const openMedia = element("button", "media-button");
+    if (work.primary_asset?.mime_type?.startsWith("video/")) openMedia.classList.add("video-action");
     openMedia.type = "button";
     openMedia.dataset.workId = String(work.id);
     openMedia.setAttribute("aria-label", `查看${work.title || "作品"}`);
@@ -349,68 +376,141 @@ function renderTransfers() {
   }
 }
 
-async function loadWorks() {
-  if (!state.selectedCreatorId) {
-    state.works = [];
-    renderWorks();
-    return;
-  }
-  const result = await api(`/api/collector/works?limit=200&creator_id=${encodeURIComponent(state.selectedCreatorId)}`);
-  state.works = result.works || [];
-  renderWorks();
+function loadWorks({force = false} = {}) {
+  const creator = currentCreator();
+  if (!creator) return;
+  const {id, sync} = creator;
+  const counts = state.dashboard.counts;
+  const key = JSON.stringify([id, counts?.works, counts?.comments, sync?.last_finished_at]);
+  if ((!force && state.worksKey === key) || state.worksRequest?.id === id) return;
+  state.worksRequest?.controller.abort();
+  const request = {id, controller: new AbortController()};
+  state.worksRequest = request;
+  api(`/api/collector/works?limit=200&creator_id=${encodeURIComponent(id)}`, {signal: request.controller.signal})
+    .then((result) => {
+      if (state.worksRequest !== request || state.selectedCreatorId !== id) return;
+      state.works = result.works || [];
+      state.worksKey = key;
+      renderWorks();
+      renderJobs();
+    })
+    .catch((error) => {
+      if (state.worksRequest === request && !state.worksKey) {
+        $("#worksList").replaceChildren(element("div", "empty", `${error.message} 可点顶部“刷新”。`));
+      }
+    })
+    .finally(() => {
+      if (state.worksRequest === request) state.worksRequest = null;
+    });
 }
 
-async function refresh(options = {}) {
-  const keepCreator = state.selectedCreatorId;
-  state.dashboard = await api("/api/collector/dashboard");
-  state.selectedCreatorId = keepCreator;
-  renderSummary();
-  renderCreators();
-  await loadWorks();
-  renderTransfers();
-  renderJobs();
-  if (!options.quiet) showToast("采集端已刷新");
+function scheduleRefresh() {
+  window.clearTimeout(state.refreshTimer);
+  if (document.hidden) return;
+  const collection = state.dashboard?.collection_jobs?.counts;
+  const active = collection?.queued || collection?.running
+    || state.dashboard?.creators?.some((creator) => creator.sync?.busy || creator.sync?.queued);
+  state.refreshTimer = window.setTimeout(() => {
+    if (document.querySelector("dialog[open]") || state.actionPending) {
+      scheduleRefresh();
+      return;
+    }
+    refresh();
+  }, active ? 4500 : 25000);
 }
 
-async function selectCreator(creatorId) {
+function refresh({manual = false} = {}) {
+  if (state.refreshRequest) return state.refreshRequest;
+  window.clearTimeout(state.refreshTimer);
+  if (!state.dashboard || manual) showConnection("正在连接北京采集器…");
+  const slowHint = window.setTimeout(() => {
+    if (!state.dashboard || manual) showConnection("连接较慢，正在等待采集器响应…");
+  }, 2400);
+  state.refreshRequest = api("/api/collector/dashboard")
+    .then((dashboard) => {
+      state.dashboard = dashboard;
+      showConnection();
+      renderSummary();
+      renderCreators();
+      renderJobs();
+      renderTransfers();
+      loadWorks({force: manual});
+      if (manual) showToast("采集端已刷新");
+    })
+    .catch((error) => {
+      showConnection(error.message, true, error.loginRequired);
+      if (!state.dashboard) {
+        $("#serviceState").textContent = "连接待恢复";
+        $("#syncStatus").textContent = "等待连接。可点顶部“刷新”重试。";
+      }
+    })
+    .finally(() => {
+      window.clearTimeout(slowHint);
+      state.refreshRequest = null;
+      scheduleRefresh();
+    });
+  return state.refreshRequest;
+}
+
+function refreshAfterAction() {
+  if (state.refreshRequest) state.refreshRequest.then(() => refresh());
+  else refresh();
+}
+
+function selectCreator(creatorId) {
+  if (state.selectedCreatorId === creatorId) return;
   state.selectedCreatorId = creatorId;
-  localStorage.setItem("collector.selectedCreatorId", creatorId);
+  state.works = [];
+  state.worksKey = "";
+  $("#visibleWorksCount").textContent = "—";
+  $("#worksList").replaceChildren(element("div", "empty", "正在读取作品…"));
+  showAction("");
   renderCreators();
-  await loadWorks();
   renderJobs();
+  loadWorks();
 }
 
-function settingsPayload() {
-  const linkOnly = isLinkOnly();
-  return {
-    name: linkOnly ? "大杂烩" : $("#settingsName").value.trim(),
-    profile_url: linkOnly ? "" : $("#settingsProfileUrl").value.trim(),
-    history_limit: linkOnly ? 1 : Number($("#settingsHistoryLimit").value),
+function settingsPayload(form) {
+  const values = {
     comments_enabled: $("#settingsCommentsEnabled").checked,
     comment_limit: Number($("#settingsCommentLimit").value),
     comment_collect_minutes: Number($("#settingsCommentMinutes").value),
   };
+  if (form.profileReady && !form.linksOnly) {
+    values.name = $("#settingsName").value.trim();
+    values.profile_url = $("#settingsProfileUrl").value.trim();
+    values.history_limit = Number($("#settingsHistoryLimit").value);
+  }
+  return values;
 }
 
-async function openSettings() {
+function openSettings({links = false} = {}) {
   const creator = currentCreator();
-  if (!creator) return;
-  const settings = await api(`/api/collector/creators/${encodeURIComponent(creator.id)}/settings`);
-  state.selectedSettings = settings;
-  const linkOnly = isLinkOnly(creator) || settings.link_only;
+  const dialog = $("#settingsDialog");
+  if (!creator || dialog.open || state.actionPending) return;
+  const linkOnly = isLinkOnly(creator);
+  const form = {
+    creator,
+    linksOnly: links || linkOnly,
+    profileReady: false,
+    target: null,
+    sending: false,
+    profileRequest: new AbortController(),
+  };
+  state.form = form;
+  const settings = creator;
   $("#settingsName").value = settings.name || "";
-  $("#settingsProfileUrl").value = settings.profile_url || "";
+  $("#settingsProfileUrl").value = "";
   $("#settingsHistoryLimit").value = String(settings.history_limit ?? 1);
   $("#settingsCommentsEnabled").checked = Boolean(settings.comments_enabled);
   $("#settingsCommentLimit").value = String(settings.comment_limit || 5000);
   $("#settingsCommentMinutes").value = String(settings.comment_collect_minutes ?? 3);
-  $("#profileSettingsFields").hidden = linkOnly;
-  $("#bulkSettingsCard").hidden = linkOnly;
-  $("#settingsName").disabled = linkOnly;
-  $("#settingsProfileUrl").disabled = linkOnly;
-  $("#settingsHistoryLimit").disabled = linkOnly;
+  $("#profileSettingsFields").hidden = form.linksOnly;
+  $("#bulkSettingsCard").hidden = form.linksOnly;
+  $("#profileSettingsStatus").hidden = form.linksOnly;
+  $("#profileSettingsStatus").textContent = "正在读取博主主页和数量设置…";
   $("#settingsEyebrow").textContent = linkOnly ? "固定链接作品库" : "当前博主独立配置";
-  $("#settingsTitle").textContent = linkOnly ? "大杂烩·指定链接" : "采集设置";
+  $("#settingsTitle").textContent = form.linksOnly ? `${creator.name} · 粘贴链接` : "采集设置";
   $("#singleVideoTitle").textContent = "指定视频链接 · 支持批量";
   $("#singleVideoHelp").textContent = linkOnly
     ? "链接可以来自任何博主；每批最多20条，下载后统一传到即时 AI 的“大杂烩”。"
@@ -423,161 +523,240 @@ async function openSettings() {
     ? "识别不会开始采集；确认后按顺序处理填写的链接，沿用本次评论设置。"
     : "指定视频沿用下方评论设置。保存设置不会开始采集；抓取前会再次确认。";
   $("#saveSettingsButton").textContent = linkOnly ? "保存评论设置" : "保存设置";
-  state.videoLookupVersion += 1;
-  window.clearTimeout(state.videoLookupTimer);
-  state.videoLookupController?.abort();
-  state.singleVideo = null;
   $("#settingsVideoUrl").value = "";
-  $("#singleVideoPreview").textContent = linkOnly
-    ? "可粘贴多条视频链接；识别不会启动采集，确认后排队。"
-    : `链接将保存到“${creator.name}”。识别链接不会启动采集。`;
-  $("#singleVideoPreview").dataset.error = "false";
-  toggleCommentOptions();
-  $("#settingsDialog").showModal();
+  form.saved = settingsPayload(form);
+  setSettingsFeedback("");
+  previewLinks();
+  dialog.showModal();
+  if (form.linksOnly) $("#settingsVideoUrl").focus();
+  else loadProfileSettings(form);
 }
 
-async function saveSettings({ close = true } = {}) {
-  const creator = currentCreator();
-  if (!creator) throw new Error("请先选择博主");
-  if (!$("#settingsForm").reportValidity()) throw new Error("请完整填写采集设置");
-  const saved = await api(`/api/collector/creators/${encodeURIComponent(creator.id)}/settings`, {
-    method: "POST",
-    body: JSON.stringify(settingsPayload()),
+async function loadProfileSettings(form) {
+  try {
+    const settings = await api(`/api/collector/creators/${encodeURIComponent(form.creator.id)}/settings`, {
+      signal: form.profileRequest.signal,
+    });
+    if (state.form !== form) return;
+    $("#settingsName").value = settings.name || "";
+    $("#settingsProfileUrl").value = settings.profile_url || "";
+    $("#settingsHistoryLimit").value = String(settings.history_limit ?? 1);
+    form.profileReady = true;
+    form.saved = {...form.saved, name: settings.name, profile_url: settings.profile_url, history_limit: settings.history_limit};
+    $("#profileSettingsStatus").hidden = true;
+  } catch (error) {
+    if (state.form === form && !form.profileRequest.signal.aborted) {
+      $("#profileSettingsStatus").textContent = `${error.message} 可继续粘贴链接。`;
+      if (error.loginRequired) showConnection(error.message, true, true);
+    }
+  } finally {
+    if (state.form === form) updateSingleVideoControls();
+  }
+}
+
+async function saveChangedSettings(form, values) {
+  const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== form.saved[key]));
+  if (!Object.keys(changes).length) return;
+  setSettingsFeedback("正在保存采集设置…");
+  const saved = await api(`/api/collector/creators/${encodeURIComponent(form.creator.id)}/settings`, {
+    method: "POST", body: JSON.stringify(changes),
   });
-  state.selectedSettings = saved;
-  if (close) $("#settingsDialog").close();
-  await refresh({ quiet: true });
-  showToast("设置已保存，不会自动采集");
-  return saved;
+  form.saved = {...form.saved, ...values};
+  const creator = state.dashboard.creators.find(({id}) => id === form.creator.id);
+  if (creator) {
+    const {name, history_limit, comments_enabled, comment_limit, comment_collect_minutes} = saved;
+    Object.assign(creator, {name, history_limit, comments_enabled, comment_limit, comment_collect_minutes});
+    creator.profile_configured = Boolean(saved.profile_url);
+    renderCreators();
+  }
 }
 
-async function runSelected({ forceComments = false } = {}) {
+async function runSelected() {
   const creator = currentCreator();
-  if (!creator) return;
-  const count = Number(creator.history_limit ?? state.selectedSettings?.history_limit ?? 1);
+  if (!creator || state.actionPending) return;
+  const count = Number(creator.history_limit ?? 1);
   if (isLinkOnly(creator) || count === 0) {
-    await openSettings();
+    openSettings({links: true});
     return;
   }
-  const action = forceComments
-    ? `补抓“${creator.name}”最近 ${count} 条作品的当前可见评论`
-    : `抓取“${creator.name}”最近 ${count} 条作品`;
-  if (!window.confirm(`确认现在${action}吗？\n本次任务完成后会恢复等待，不会持续采集。`)) return;
-  await api("/api/collector/run-once", {
-    method: "POST",
-    body: JSON.stringify({
-      creator_id: creator.id,
-      force_comments: Boolean(forceComments),
-      videos_only: false,
-    }),
-  });
-  showToast("已提交一次手动采集任务");
-  await refresh({ quiet: true });
-  monitorCollection();
+  if (!window.confirm(`确认抓取“${creator.name}”最近 ${count} 条作品吗？`)) return;
+  state.actionPending = true;
+  renderSyncStatus();
+  showAction("正在提交采集任务…", "busy");
+  try {
+    await api("/api/collector/run-once", {method: "POST", body: JSON.stringify({creator_id: creator.id})});
+    showAction("已提交手动采集任务。");
+    refreshAfterAction();
+  } catch (error) {
+    actionError(error);
+  } finally {
+    state.actionPending = false;
+    renderSyncStatus();
+  }
 }
 
-function toggleCommentOptions() {
-  const disabled = !$("#settingsCommentsEnabled").checked;
-  $("#settingsCommentLimit").disabled = disabled;
-  $("#settingsCommentMinutes").disabled = disabled;
-  $("#forceCommentsButton").disabled = disabled;
-  updateSingleVideoControls();
+function setSettingsFeedback(message, error = false) {
+  const feedback = $("#settingsFeedback");
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  feedback.dataset.error = String(error);
 }
 
 function updateSingleVideoControls() {
+  const form = state.form;
+  if (!form) return;
+  const {sending, linksOnly, profileReady, target} = form;
   const hasInput = Boolean($("#settingsVideoUrl").value.trim());
-  const ready = Boolean(state.singleVideo) && hasInput;
-  const pending = state.singleVideoSubmitting || (hasInput && !ready);
-  const linkOnly = isLinkOnly();
-  const total = state.singleVideo?.video_urls?.length || 0;
-  const requiresLink = linkOnly || Number($("#settingsHistoryLimit").value) === 0;
-  $("#settingsVideoUrl").disabled = state.singleVideoSubmitting;
-  $("#runSingleVideoButton").disabled = !ready || state.singleVideoSubmitting;
-  $("#saveAndRunButton").disabled = requiresLink ? !ready || state.singleVideoSubmitting : pending;
-  $("#saveAndRunButton").textContent = linkOnly
-    ? "加入大杂烩队列"
-    : (hasInput ? (total > 1 ? `保存并排队 ${total} 条视频` : "保存并抓取这条视频") : (requiresLink ? "请先粘贴视频链接" : "保存并抓取"));
-  $("#runSingleVideoButton").textContent = total > 1 ? `加入队列（${total}条）` : "抓取这条视频（可排队）";
-  $("#forceCommentsButton").disabled = (requiresLink && !ready) || pending
-    || !$("#settingsCommentsEnabled").checked || Number($("#settingsCommentMinutes").value) === 0;
+  const total = target?.count || 0;
+  const commentsEnabled = $("#settingsCommentsEnabled").checked;
+  const canCollect = hasInput ? total > 0 : !linksOnly && profileReady && Number($("#settingsHistoryLimit").value) > 0;
+  $("#settingsVideoUrl").disabled = sending;
+  $("#settingsName").disabled = $("#settingsProfileUrl").disabled = $("#settingsHistoryLimit").disabled = sending || linksOnly || !profileReady;
+  $("#settingsCommentsEnabled").disabled = sending;
+  $("#settingsCommentLimit").disabled = $("#settingsCommentMinutes").disabled = sending || !commentsEnabled;
+  $("#saveSettingsButton").disabled = sending || (!linksOnly && !profileReady);
+  $("#runSingleVideoButton").disabled = sending || !total;
+  $("#saveAndRunButton").disabled = sending || !canCollect;
+  $("#saveAndRunButton").textContent = isLinkOnly(form.creator) ? "加入大杂烩队列"
+    : hasInput ? (total > 1 ? `保存并排队 ${total} 条视频` : "保存并抓取这条视频") : "保存并抓取";
+  if (sending) $("#saveAndRunButton").textContent = "处理中…";
+  $("#runSingleVideoButton").textContent = sending ? "处理中…" : (total > 1 ? `加入队列（${total} 条）` : "抓取这条视频");
+  $("#forceCommentsButton").disabled = sending || !canCollect || !commentsEnabled || Number($("#settingsCommentMinutes").value) === 0;
   $("#forceCommentsButton").textContent = hasInput ? "补抓这条视频评论" : "补抓当前可见评论";
+  for (const button of $("#settingsDialog").querySelectorAll("[data-close-dialog]")) button.disabled = sending;
 }
 
-function scheduleVideoLookup() {
-  const version = ++state.videoLookupVersion;
-  const creator = currentCreator();
-  const input = $("#settingsVideoUrl").value.trim();
-  window.clearTimeout(state.videoLookupTimer);
-  state.videoLookupController?.abort();
-  state.singleVideo = null;
-  $("#singleVideoPreview").dataset.error = "false";
-  $("#singleVideoPreview").textContent = input
-    ? "正在检查视频链接…"
-    : (isLinkOnly(creator)
-      ? "可粘贴多条视频链接；识别不会启动采集。"
-      : "请确认链接属于当前博主。识别链接不会启动采集。");
-  updateSingleVideoControls();
-  if (!input || !creator) return;
-  state.videoLookupTimer = window.setTimeout(async () => {
-    const controller = new AbortController();
-    state.videoLookupController = controller;
+function linkCount(input) {
+  const links = input.replace(/\\_/g, "_").match(/https?:\/\/[^\s<>"，。！？（）()\[\]{}]+/g) || [];
+  if (!links.length) throw new Error("未找到抖音视频链接，请重新复制。");
+  if (links.length > 20) throw new Error("每批最多20条链接，请分批加入。");
+  const works = new Set();
+  for (const [index, raw] of links.entries()) {
     try {
-      const target = await api("/api/collector/preview-links", {
-        method: "POST", signal: controller.signal,
-        body: JSON.stringify({ creator_id: creator.id, text: input }),
-      });
-      if (version !== state.videoLookupVersion || currentCreator()?.id !== creator.id) return;
-      state.singleVideo = { ...target, input };
-      $("#singleVideoPreview").textContent = `已识别 ${target.video_urls.length} 条视频链接，将归入“${creator.name}”。确认后逐条排队；相同链接已合并，短链接在执行时解析。`;
-    } catch (error) {
-      if (version !== state.videoLookupVersion || error.name === "AbortError") return;
-      $("#singleVideoPreview").textContent = error.message;
-      $("#singleVideoPreview").dataset.error = "true";
-    } finally {
-      if (version === state.videoLookupVersion) updateSingleVideoControls();
+      if (raw.length > 4096 || raw.includes("\\")) throw new Error();
+      const url = new URL(raw.replace(/[.,;；！!？?）]+$/, ""));
+      const host = url.hostname;
+      const path = url.pathname.replace(/\/+$/, "");
+      if (url.username || url.password || !["", "80", "443"].includes(url.port)) throw new Error();
+      if (host === "v.douyin.com" && /^\/[A-Za-z0-9_-]{1,128}$/.test(path)) {
+        works.add(`short:${path}`);
+        continue;
+      }
+      let workId;
+      if (host === "douyin.com" || host === "www.douyin.com") {
+        workId = path.match(/^\/video\/(\d{15,22})$/)?.[1] || url.searchParams.get("modal_id");
+      } else if (host === "www.iesdouyin.com") {
+        workId = path.match(/^\/share\/video\/(\d{15,22})$/)?.[1];
+      }
+      if (!/^\d{15,22}$/.test(workId || "")) throw new Error();
+      works.add(workId);
+    } catch {
+      throw new Error(`第 ${index + 1} 个链接无效，请粘贴抖音视频链接或完整分享文案。`);
     }
-  }, 450);
+  }
+  return works.size;
 }
 
-async function runSingleVideo({ forceComments = false } = {}) {
-  if (state.singleVideoSubmitting) return;
-  const creator = currentCreator();
-  const target = state.singleVideo;
-  if (!creator || !target || target.creator_id !== creator.id || target.input !== $("#settingsVideoUrl").value.trim()) {
-    throw new Error("请等待视频链接识别完成后再抓取。");
+function previewLinks() {
+  const form = state.form;
+  if (!form) return;
+  const input = $("#settingsVideoUrl").value.trim();
+  const preview = $("#singleVideoPreview");
+  form.target = null;
+  preview.dataset.error = "false";
+  preview.textContent = "可粘贴多条链接，确认后逐条加入队列。";
+  if (input) {
+    try {
+      const count = linkCount(input);
+      form.target = {input, count};
+      preview.textContent = `已识别 ${count} 条视频链接，将归入“${form.creator.name}”。`;
+    } catch (error) {
+      preview.textContent = error.message;
+      preview.dataset.error = "true";
+    }
   }
-  if (!$("#settingsForm").reportValidity()) return;
-  const confirmation = `确认把 ${target.video_urls.length} 条视频链接加入“${creator.name}”队列吗？\n${isLinkOnly(creator) ? "可来自任意博主。" : "请确认这些是该博主的作品。"}逐条处理，只抓取填写的链接。`;
-  if (!window.confirm(confirmation)) return;
-  state.singleVideoSubmitting = true;
   updateSingleVideoControls();
+}
+
+async function submitLinks(payload, settings = null) {
+  // A retry after a lost response uses the same receipt ID, even if the job
+  // already finished on Beijing.
+  const key = JSON.stringify([payload, settings]);
+  let requestId = state.pendingSubmissions.get(key);
+  if (!requestId) {
+    requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (state.pendingSubmissions.size >= 20) state.pendingSubmissions.delete(state.pendingSubmissions.keys().next().value);
+    state.pendingSubmissions.set(key, requestId);
+  }
   try {
-    const saved = await saveSettings({ close: false });
     const result = await api("/api/collector/jobs", {
-      method: "POST",
-      body: JSON.stringify({
-        creator_id: creator.id, text: target.video_urls.join("\n"),
-        force_comments: Boolean(forceComments),
-        videos_only: !saved.comments_enabled || saved.comment_collect_minutes === 0,
-      }),
+      method: "POST", body: JSON.stringify({...payload, request_id: requestId}),
     });
+    state.pendingSubmissions.delete(key);
+    return result.added ? `已加入队列 ${result.added} 条${result.duplicates ? `，${result.duplicates} 条已在队列中` : ""}。`
+      : "这些链接已在队列中。";
+  } catch (error) {
+    if (error.status >= 400 && error.status < 500) state.pendingSubmissions.delete(key);
+    if (!error.loginRequired && (!error.status || error.status >= 500)) {
+      error.message = "暂未收到提交回执。可再次点抓取核对同一批任务。";
+    }
+    throw error;
+  }
+}
+
+async function submitSettings({collect = false, forceComments = false} = {}) {
+  const form = state.form;
+  if (!form || form.sending || !$("#settingsDialog").open || !$("#settingsForm").reportValidity()) return;
+  const {creator, target} = form;
+  const values = settingsPayload(form);
+  if (collect) {
+    if ($("#settingsVideoUrl").value.trim() && !target) return;
+    if (!target && (form.linksOnly || !form.profileReady || values.history_limit === 0)) return;
+    const action = target ? `将 ${target.count} 条视频加入“${creator.name}”队列`
+      : `${forceComments ? "补抓评论" : "采集作品"}：“${creator.name}”最近 ${values.history_limit} 条`;
+    if (!window.confirm(`确认${action}？`)) return;
+  }
+  form.sending = true;
+  updateSingleVideoControls();
+  setSettingsFeedback(collect ? "正在提交采集任务…" : "正在保存采集设置…");
+  try {
+    await saveChangedSettings(form, values);
+    let message = "采集设置已保存。";
+    if (collect) {
+      setSettingsFeedback("正在提交采集任务…");
+      if (target) {
+        message = await submitLinks({creator_id: creator.id, text: target.input, force_comments: forceComments}, values);
+      } else {
+        await api("/api/collector/run-once", {
+          method: "POST", body: JSON.stringify({creator_id: creator.id, force_comments: forceComments}),
+        });
+        message = "已提交手动采集任务。";
+      }
+    }
     $("#settingsDialog").close();
-    showToast(`已加入 ${result.added} 条，${result.duplicates} 条已在队列中；关闭页面仍会处理`);
-    await refresh({ quiet: true });
-    monitorCollection();
+    showAction(message);
+    showToast(message);
+    refreshAfterAction();
+  } catch (error) {
+    setSettingsFeedback(error.message, true);
+    if (error.loginRequired) showConnection(error.message, true, true);
   } finally {
-    state.singleVideoSubmitting = false;
-    updateSingleVideoControls();
+    form.sending = false;
+    if (state.form === form) updateSingleVideoControls();
   }
 }
 
 async function openWork(workId) {
   const dialog = $("#workDialog");
+  if (dialog.open) return;
+  const request = new AbortController();
+  state.detailRequest = request;
   $("#detailTitle").textContent = "正在读取…";
   $("#detailBody").replaceChildren();
   dialog.showModal();
   try {
-    const detail = await api(`/api/collector/works/${workId}`);
+    const detail = await api(`/api/collector/works/${workId}`, {signal: request.signal});
+    if (state.detailRequest !== request || !dialog.open) return;
     const work = detail.work || {};
     $("#detailTitle").textContent = work.title || "未命名作品";
     const body = $("#detailBody");
@@ -623,52 +802,42 @@ async function openWork(workId) {
     }
     body.append(commentList);
   } catch (error) {
+    if (state.detailRequest !== request || !dialog.open) return;
     $("#detailTitle").textContent = "读取失败";
     $("#detailBody").append(element("div", "empty", error.message));
   }
 }
 
-async function monitorCollection() {
-  if (state.monitoring) return;
-  state.monitoring = true;
-  let seenBusy = true;
-  try {
-    for (let attempt = 0; attempt < 900; attempt += 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, 2000));
-      await refresh({ quiet: true });
-      const sync = currentCreator()?.sync || {};
-      const queueCounts = state.dashboard?.collection_jobs?.counts || {};
-      const active = Boolean(sync.busy || sync.queued || queueCounts.queued || queueCounts.running);
-      seenBusy = seenBusy || active;
-      if (seenBusy && !active) {
-        showToast(Number(sync.content_ready_pending || 0) > Number(sync.content_ready_legacy_review || 0) ? "作品已保存，发送前处理等待重试" : sync.has_error ? "采集结束，请查看错误状态" : "本次采集已完成，送达结果见传输状态");
-        break;
-      }
-    }
-  } finally {
-    state.monitoring = false;
-  }
+function actionError(error) {
+  showAction(error.message, "error");
+  if (error.loginRequired) showConnection(error.message, true, true);
 }
 
 async function enqueueExisting(url, redownload = false) {
   const creator = currentCreator();
-  if (!creator || !url) return;
+  if (!creator || !url || state.actionPending) return;
   const message = redownload
     ? `确认重新下载这条视频并归入“${creator.name}”吗？\n会重新获取视频并使用已保存的评论设置；新文件验证成功前保留原文件。`
     : `确认重试这条视频并归入“${creator.name}”吗？\n复用已保存的视频，使用已保存的评论设置继续处理。`;
   if (!window.confirm(message)) return;
-  const result = await api("/api/collector/jobs", {
-    method: "POST", body: JSON.stringify({creator_id: creator.id, text: url, redownload}),
-  });
-  showToast(result.added ? "已加入队列，关闭页面后仍会执行" : "同一链接已在队列中，无需重复添加");
-  await refresh({quiet: true});
-  monitorCollection();
+  state.actionPending = true;
+  renderSyncStatus();
+  showAction("正在提交采集任务…", "busy");
+  try {
+    const status = await submitLinks({creator_id: creator.id, text: url, redownload});
+    showAction(status);
+    showToast(status);
+    refreshAfterAction();
+  } finally {
+    state.actionPending = false;
+    renderSyncStatus();
+  }
 }
 
-$("#refreshButton").addEventListener("click", () => refresh().catch((error) => showToast(error.message)));
+$("#refreshButton").addEventListener("click", () => refresh({manual: true}));
 $("#creatorTabs").addEventListener("click", (event) => {
   const tab = event.target.closest("[data-creator-id]");
-  if (tab) selectCreator(tab.dataset.creatorId).catch((error) => showToast(error.message));
+  if (tab) selectCreator(tab.dataset.creatorId);
 });
 $("#addCreatorButton").addEventListener("click", () => {
   $("#addCreatorForm").reset();
@@ -686,84 +855,79 @@ $("#addCreatorForm").addEventListener("submit", async (event) => {
     });
     state.selectedCreatorId = created.id;
     $("#addCreatorDialog").close();
-    await refresh({ quiet: true });
     showToast("博主已新增；当前仍是手动待命状态");
+    refreshAfterAction();
   } catch (error) {
     showToast(error.message);
   }
 });
-$("#settingsButton").addEventListener("click", () => openSettings().catch((error) => showToast(error.message)));
-$("#queueLinksButton").addEventListener("click", () => openSettings().then(() => $("#settingsVideoUrl").focus()).catch((error) => showToast(error.message)));
-$("#retryLastButton").addEventListener("click", () => enqueueExisting(currentCreator()?.sync?.retry_video_url).catch((error) => showToast(error.message)));
-$("#redownloadLastButton").addEventListener("click", () => enqueueExisting(currentCreator()?.sync?.retry_video_url, true).catch((error) => showToast(error.message)));
+$("#settingsButton").addEventListener("click", () => openSettings());
+$("#queueLinksButton").addEventListener("click", () => openSettings({links: true}));
+$("#retryLastButton").addEventListener("click", () => enqueueExisting(currentCreator()?.sync?.retry_video_url).catch(actionError));
+$("#redownloadLastButton").addEventListener("click", () => enqueueExisting(currentCreator()?.sync?.retry_video_url, true).catch(actionError));
 $("#jobList").addEventListener("click", async (event) => {
   const button = event.target.closest("[data-job-action], [data-redownload-url]");
-  if (!button) return;
+  if (!button || state.actionPending) return;
   button.disabled = true;
   try {
     if (button.dataset.redownloadUrl) {
       await enqueueExisting(button.dataset.redownloadUrl, true);
     } else {
       const action = button.dataset.jobAction;
+      const id = button.dataset.jobId;
+      if (state.jobActions.has(id)) return;
       if (!window.confirm(action === "retry" ? "确认重试此任务吗？会复用已保存的视频及本任务原来的评论设置。" : "确认取消这条等待任务吗？")) return;
-      await api(`/api/collector/jobs/${button.dataset.jobId}/${action}`, {method: "POST", body: "{}"});
-      await refresh({quiet: true});
-      showToast(action === "retry" ? "已重新排队" : "已取消等待");
-      if (action === "retry") monitorCollection();
+      state.jobActions.add(id);
+      showAction("正在提交任务操作…", "busy");
+      try {
+        await api(`/api/collector/jobs/${id}/${action}`, {method: "POST", body: "{}"});
+        const message = action === "retry" ? "已重新排队。" : "已取消等待。";
+        showAction(message);
+        showToast(message);
+        refreshAfterAction();
+      } finally {
+        state.jobActions.delete(id);
+      }
     }
+  } catch (error) {
+    actionError(error);
+  } finally {
+    button.disabled = false;
+  }
+});
+$("#settingsCommentsEnabled").addEventListener("change", updateSingleVideoControls);
+$("#settingsHistoryLimit").addEventListener("input", updateSingleVideoControls);
+$("#settingsCommentMinutes").addEventListener("input", updateSingleVideoControls);
+$("#settingsVideoUrl").addEventListener("input", () => {
+  setSettingsFeedback("");
+  previewLinks();
+});
+$("#runSingleVideoButton").addEventListener("click", () => submitSettings({collect: true}));
+$("#settingsForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  submitSettings();
+});
+$("#saveAndRunButton").addEventListener("click", () => submitSettings({collect: true}));
+$("#forceCommentsButton").addEventListener("click", () => submitSettings({collect: true, forceComments: true}));
+$("#runButton").addEventListener("click", runSelected);
+$("#retryButton").addEventListener("click", async () => {
+  const button = $("#retryButton");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const result = await api("/api/collector/transfers/retry", { method: "POST", body: "{}" });
+    showToast(`已补入发送队列 ${result.enqueued || 0} 条，提前重试 ${result.expedited || 0} 条${result.export_failed ? `；仍有 ${result.export_failed} 条打包失败，稍后重试` : ""}`);
+    refreshAfterAction();
   } catch (error) {
     showToast(error.message);
   } finally {
     button.disabled = false;
   }
 });
-$("#settingsCommentsEnabled").addEventListener("change", toggleCommentOptions);
-$("#settingsHistoryLimit").addEventListener("input", updateSingleVideoControls);
-$("#settingsCommentMinutes").addEventListener("input", updateSingleVideoControls);
-$("#settingsVideoUrl").addEventListener("input", scheduleVideoLookup);
-$("#runSingleVideoButton").addEventListener("click", () => runSingleVideo().catch((error) => showToast(error.message)));
-$("#settingsForm").addEventListener("submit", (event) => {
-  event.preventDefault();
-  saveSettings().catch((error) => showToast(error.message));
-});
-$("#saveAndRunButton").addEventListener("click", async () => {
-  try {
-    if ($("#settingsVideoUrl").value.trim()) {
-      await runSingleVideo();
-      return;
-    }
-    await saveSettings({ close: true });
-    await runSelected();
-  } catch (error) {
-    showToast(error.message);
-  }
-});
-$("#forceCommentsButton").addEventListener("click", async () => {
-  try {
-    if ($("#settingsVideoUrl").value.trim()) {
-      await runSingleVideo({ forceComments: true });
-      return;
-    }
-    await saveSettings({ close: true });
-    await runSelected({ forceComments: true });
-  } catch (error) {
-    showToast(error.message);
-  }
-});
-$("#runButton").addEventListener("click", () => runSelected().catch((error) => showToast(error.message)));
-$("#retryButton").addEventListener("click", async () => {
-  try {
-    const result = await api("/api/collector/transfers/retry", { method: "POST", body: "{}" });
-    showToast(`已补入发送队列 ${result.enqueued || 0} 条，提前重试 ${result.expedited || 0} 条${result.export_failed ? `；仍有 ${result.export_failed} 条打包失败，稍后重试` : ""}`);
-    window.setTimeout(() => refresh({ quiet: true }), 1200);
-  } catch (error) {
-    showToast(error.message);
-  }
-});
 $("#worksList").addEventListener("click", (event) => {
   const retry = event.target.closest("[data-retry-url], [data-redownload-url]");
   if (retry) {
-    enqueueExisting(retry.dataset.retryUrl || retry.dataset.redownloadUrl, Boolean(retry.dataset.redownloadUrl)).catch((error) => showToast(error.message));
+    enqueueExisting(retry.dataset.retryUrl || retry.dataset.redownloadUrl, Boolean(retry.dataset.redownloadUrl)).catch(actionError);
     return;
   }
   const target = event.target.closest("[data-work-id]");
@@ -776,12 +940,28 @@ document.addEventListener("click", (event) => {
 });
 for (const dialog of document.querySelectorAll("dialog")) {
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
+    if (event.target === dialog && !(dialog.id === "settingsDialog" && state.form?.sending)) dialog.close();
   });
 }
+$("#settingsDialog").addEventListener("cancel", (event) => {
+  if (state.form?.sending) event.preventDefault();
+});
+$("#settingsDialog").addEventListener("close", () => {
+  if ($("#settingsDialog").open) return;
+  state.form?.profileRequest.abort();
+  state.form = null;
+});
+$("#workDialog").addEventListener("close", () => {
+  if ($("#workDialog").open) return;
+  state.detailRequest?.abort();
+  state.detailRequest = null;
+  $("#detailBody").replaceChildren();
+});
 
 if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => navigator.serviceWorker.register(appUrl("/service-worker.js")).catch(() => {}));
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register(appUrl("/service-worker.js")).catch(() => {});
+  }, {once: true});
 }
 
 if (APP_PREFIX) {
@@ -789,15 +969,11 @@ if (APP_PREFIX) {
   $("#modelDownloaderLink").hidden = false;
 }
 
-refresh({ quiet: true }).catch((error) => {
-  $("#serviceState").textContent = "连接失败";
-  $("#syncStatus").textContent = `采集端读取失败：${error.message}`;
-  $("#syncStatus").className = "status-line error";
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) window.clearTimeout(state.refreshTimer);
+  else if (!document.querySelector("dialog[open]")) refresh();
+  else scheduleRefresh();
 });
-
-// Reopening the page also follows server-side work already in the queue.
-window.setInterval(() => {
-  if (!document.hidden && !state.monitoring && !$("#settingsDialog").open && !$("#workDialog").open) {
-    refresh({quiet: true}).catch(() => {});
-  }
-}, 8000);
+window.addEventListener("online", () => refresh());
+window.addEventListener("pageshow", (event) => { if (event.persisted) refresh(); });
+refresh();

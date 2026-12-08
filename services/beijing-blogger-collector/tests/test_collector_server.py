@@ -318,7 +318,8 @@ class CollectorServerTests(unittest.TestCase):
             status, _ = post(f"/api/collector/jobs/{first_id}/retry", {})
             self.assertEqual(status, 202)
             self.assertEqual(runtime.creator_summaries()[0]["sync"]["queued_count"], 2)
-            for body in ({"creator_id":"missing","text":url}, {"creator_id":"creator-one","text":url,"redownload":1}):
+            for body in ({"creator_id":"missing","text":url}, {"creator_id":"creator-one","text":url,"redownload":1},
+                         {"creator_id":"creator-one","text":url,"request_id":"bad-id"}):
                 self.assertEqual(post("/api/collector/jobs", body)[0], 400)
         finally:
             server.shutdown(); server.server_close(); runtime.close()
@@ -837,7 +838,7 @@ print(json.dumps(sorted(set(loaded))))
             response = connection.getresponse()
             service_worker = response.read().decode("utf-8")
             self.assertEqual(response.status, 200)
-            self.assertIn('url.pathname.includes("/api/collector/")', service_worker)
+            self.assertIn("if (!shellFiles.has(key)) return", service_worker)
 
             connection.request("GET", "/app-icon.png")
             response = connection.getresponse()

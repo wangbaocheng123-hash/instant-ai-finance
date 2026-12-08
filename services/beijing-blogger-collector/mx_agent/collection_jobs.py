@@ -1,13 +1,14 @@
 """Durable owner-requested video jobs, separate from the delivery outbox."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -40,6 +41,11 @@ class CollectionJobs:
                 );
                 CREATE UNIQUE INDEX IF NOT EXISTS collection_jobs_active_link
                     ON collection_jobs(creator_id, video_url) WHERE state IN ('queued', 'running');
+                CREATE TABLE IF NOT EXISTS collection_submissions (
+                    creator_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    receipt TEXT NOT NULL, created_at TEXT NOT NULL,
+                    PRIMARY KEY(creator_id, request_id)
+                );
             """)
 
     @contextmanager
@@ -70,10 +76,24 @@ class CollectionJobs:
         if self._thread and self._thread is not threading.current_thread():
             self._thread.join(timeout=timeout)
 
-    def enqueue(self, creator_id: str, urls: list[str], options: dict[str, Any]) -> dict[str, Any]:
+    def enqueue(
+        self, creator_id: str, urls: list[str], options: dict[str, Any], *, request_id: str = "",
+    ) -> dict[str, Any]:
         added, duplicates = [], []
+        fingerprint = hashlib.sha256(json.dumps([urls, options], sort_keys=True).encode()).hexdigest()
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if request_id:
+                cutoff = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+                db.execute("DELETE FROM collection_submissions WHERE created_at < ?", (cutoff,))
+                saved = db.execute(
+                    "SELECT fingerprint, receipt FROM collection_submissions WHERE creator_id=? AND request_id=?",
+                    (creator_id, request_id),
+                ).fetchone()
+                if saved:
+                    if saved["fingerprint"] != fingerprint:
+                        raise VideoLinkError("该提交编号已有不同的任务设置，请查看队列。")
+                    return json.loads(saved["receipt"])
             active = db.execute("SELECT COUNT(*) FROM collection_jobs WHERE state IN ('queued','running')").fetchone()[0]
             for url in urls:
                 existing = db.execute("SELECT id FROM collection_jobs WHERE creator_id=? AND video_url=? AND state IN ('queued','running')", (creator_id, url)).fetchone()
@@ -87,8 +107,17 @@ class CollectionJobs:
                 db.execute("INSERT INTO collection_jobs (id,creator_id,video_url,source_work_id,options,queued_at,updated_at) VALUES (?,?,?,?,?,?,?)",
                     (job_id, creator_id, url, match.group(1) if match else "", json.dumps(options), timestamp, timestamp))
                 added.append(job_id)
+            receipt = {
+                "accepted": True, "creator_id": creator_id, "state": "queued",
+                "added": len(added), "duplicates": len(duplicates), "job_ids": added + duplicates,
+            }
+            if request_id:
+                db.execute(
+                    "INSERT INTO collection_submissions VALUES (?,?,?,?,?)",
+                    (creator_id, request_id, fingerprint, json.dumps(receipt), now()),
+                )
         self._wake.set()
-        return {"accepted": True, "creator_id": creator_id, "state": "queued", "added": len(added), "duplicates": len(duplicates), "job_ids": added + duplicates}
+        return receipt
 
     def action(self, job_id: str, action: str) -> dict[str, Any]:
         with self.connect() as db:
