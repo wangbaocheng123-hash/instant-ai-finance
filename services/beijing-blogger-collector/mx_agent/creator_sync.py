@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .comment_sync import classify_comment_sections
 from .collection_errors import failure_code
+from . import creator_tracking as tracking
 from .creator_paths import CREATOR_DATA_ROOT, ensure_creator_directories
 from .douyin import comment_signal
 from .downloader_engine.comment_collector import (
@@ -82,6 +83,7 @@ class CreatorSyncService:
         managed_schedule: bool = False,
         link_only: bool = False,
         on_content_ready: Callable[[int, str], Any] | None = None,
+        automatic_tracking: bool = False,
     ) -> None:
         self.settings = settings
         self.storage = storage
@@ -89,6 +91,7 @@ class CreatorSyncService:
         self._execution_lock = execution_lock
         self._managed_schedule = bool(managed_schedule)
         self.link_only = bool(link_only)
+        self.automatic_tracking = automatic_tracking
         self._on_content_ready = on_content_ready
         safe_runtime_key = re.sub(r"[^A-Za-z0-9_-]+", "-", runtime_key).strip("-") or "creator"
         self.runtime_key = safe_runtime_key
@@ -515,6 +518,7 @@ class CreatorSyncService:
                 "realtime_baseline_ready": self._realtime_baseline_ready(),
                 "queued": self._manual_requested,
                 "managed_schedule": self._managed_schedule,
+                "automatic_tracking": self._tracking_status(),
             }
         )
         return runtime
@@ -579,10 +583,197 @@ class CreatorSyncService:
                     self._next_run_epoch = time.time() + (
                         max(3, int(self.settings.creator_sync_interval_minutes)) * 60
                     )
+            elif self.automatic_tracking:
+                self._run_tracking_step()
             self._wake_event.wait(5)
             self._wake_event.clear()
         with self._lock:
             self._runtime["running"] = False
+
+    def _tracking_status(self) -> dict[str, Any]:
+        uid = tracking.profile_uid(self.settings.creator_profile_url)
+        if not self.automatic_tracking or self.link_only or not uid:
+            return {"enabled": False}
+        with self._lock:
+            state = self._state.get("profile_tracking") or {}
+            if state.get("profile_uid") != uid:
+                state = {}
+            status = {key: state.get(key, "") for key in (
+                "last_scan_started_at", "last_scan_finished_at", "next_scan_at", "last_scan_error",
+                "last_comment_at", "last_comment_error",
+            )}
+            status["recent_works"] = int(state.get("recent_works") or 0)
+        return {
+            "enabled": True,
+            "video_interval_minutes": tracking.VIDEO_INTERVAL_MINUTES,
+            "comment_window_hours": tracking.COMMENT_WINDOW_HOURS,
+            "young_comment_minutes": tracking.YOUNG_COMMENT_MINUTES,
+            "mature_comment_minutes": tracking.MATURE_COMMENT_MINUTES,
+            **status,
+        }
+
+    def _run_tracking_step(self) -> None:
+        profile_url = self.settings.creator_profile_url
+        uid = tracking.profile_uid(profile_url)
+        if self.link_only or not uid:
+            return
+        with self._lock:
+            state = self._state.get("profile_tracking") or {}
+            if state.get("profile_uid") != uid:
+                state = {"profile_uid": uid, "works": {}}
+            if self._manual_requested:
+                return
+        now = _china_now()
+        next_scan = tracking.stamp(state.get("next_scan_at"))
+        scan_due = next_scan is None or now >= next_scan
+        candidate = None
+        if not scan_due and self.settings.creator_comments_enabled:
+            candidate = self._tracking_comment_candidate(state, now, next_scan)
+        if not scan_due and candidate is None:
+            return
+
+        gate = self._execution_lock if self._execution_lock is not None else self._delivery_lock
+        if not gate.acquire(blocking=False):
+            return
+        try:
+            if self._stop_event.is_set() or not self.automatic_tracking or profile_url != self.settings.creator_profile_url:
+                return
+            with self._lock:
+                if self._manual_requested:
+                    return
+                self._state["profile_tracking"] = state
+            if scan_due:
+                self._scan_tracked_profile(state, profile_url, uid)
+            elif candidate is not None:
+                self._refresh_tracked_comments(state, candidate, profile_url, next_scan)
+        except Exception as error:
+            self._event(f"自动跟踪操作失败（{failure_code(error)}），下轮继续。", level="warning")
+        finally:
+            with self._lock:
+                self._runtime.update(busy=False, phase="waiting", current_aweme_id="")
+            gate.release()
+
+    def _scan_tracked_profile(self, state: dict[str, Any], profile_url: str, uid: str) -> None:
+        started = _china_now()
+        with self._lock:
+            state.update(
+                last_scan_started_at=started.isoformat(),
+                next_scan_at=(started + timedelta(minutes=tracking.VIDEO_INTERVAL_MINUTES)).isoformat(),
+                last_scan_error="",
+            )
+            self._runtime.update(busy=True, phase="tracking_profile", works_seen=0, new_downloads=0)
+            self._save_state()
+        self._event(f"{self.settings.source_account_name} 正在自动检查新作品。")
+        try:
+            scanner = ProfileScanner(self.profile_dir, log=self._event, cancel_event=self._stop_event)
+            try:
+                _, videos = scanner.scan(profile_url, timeout=45, limit=REALTIME_SCAN_LIMIT, expected_profile_uid=uid)
+            finally:
+                scanner.close()
+            now = _china_now()
+            recent = {
+                work_id: work
+                for work_id, work in state["works"].items()
+                if (published := tracking.stamp(work.get("published_at"))) is not None
+                and tracking.comment_due_at(published, None, now) is not None
+            }
+            new_downloads = 0
+            download_error = ""
+            for video in videos:
+                if self._stop_event.is_set() or not self.automatic_tracking or profile_url != self.settings.creator_profile_url:
+                    return
+                published = tracking.stamp(video.created_at.isoformat())
+                if published is None or tracking.comment_due_at(published, None, now) is None:
+                    continue
+                recent[video.video_id] = {
+                    **recent.get(video.video_id, {}),
+                    "url": video.url,
+                    "title": video.title,
+                    "published_at": published.isoformat(),
+                    "work_type": video.work_type,
+                }
+                local_id = self._tracked_local_video_id(video)
+                if local_id > 0:
+                    entry = self._state["videos"].get(video.video_id) or {}
+                    if not entry.get("content_ready_notified_at") and not entry.get("content_ready_pending"):
+                        self._notify_content_ready(local_id, video.video_id, verify_existing=True)
+                    continue
+                with self._lock:
+                    self._runtime.update(phase="download", current_aweme_id=video.video_id)
+                try:
+                    local_id, downloaded = self._ensure_video(video, creator=self.settings.source_account_name)
+                    new_downloads += int(downloaded)
+                    self._notify_content_ready(local_id, video.video_id)
+                except Exception as error:
+                    download_error = failure_code(error, "download")
+                    self._event(f"自动发现的作品 {video.video_id} 尚未保存（{download_error}）。", level="warning")
+            with self._lock:
+                state.update(works=recent, recent_works=len(recent), last_scan_error=download_error)
+                self._runtime.update(works_seen=len(videos), new_downloads=new_downloads)
+            self._event(
+                f"{self.settings.source_account_name} 自动检查完成，主页作品 {len(videos)} 条，"
+                f"48 小时内 {len(recent)} 条，本轮新保存 {new_downloads} 条。"
+            )
+        except Exception as error:
+            with self._lock:
+                state["last_scan_error"] = failure_code(error, "profile")
+            self._event(f"{self.settings.source_account_name} 自动检查失败（{state['last_scan_error']}）。", level="warning")
+        finally:
+            with self._lock:
+                state["last_scan_finished_at"] = _china_now().isoformat()
+                self._save_state()
+
+    def _tracking_comment_candidate(
+        self, state: dict[str, Any], now: datetime, next_scan: datetime,
+    ) -> ProfileVideo | None:
+        candidates = []
+        with self._lock:
+            for work_id, work in state["works"].items():
+                published = tracking.stamp(work.get("published_at"))
+                entry = self._state["videos"].get(work_id) or {}
+                if published is None or not entry.get("local_video_id"):
+                    continue
+                due = tracking.comment_due_at(published, tracking.stamp(entry.get("last_comment_sync_at")), now)
+                retry_at = tracking.stamp(work.get("next_comment_retry_at"))
+                if due is None or due > now or (retry_at and retry_at > now):
+                    continue
+                if tracking.comment_budget(now, published, next_scan):
+                    candidates.append((due, -published.timestamp(), work_id, published, work))
+        if not candidates:
+            return None
+        _, _, work_id, published, work = min(candidates)
+        return ProfileVideo(work_id, work["url"], work["title"], published, work["work_type"])
+
+    def _refresh_tracked_comments(
+        self, state: dict[str, Any], video: ProfileVideo, profile_url: str, next_scan: datetime,
+    ) -> None:
+        budget = tracking.comment_budget(_china_now(), video.created_at, next_scan)
+        if not budget or not self.settings.creator_comments_enabled:
+            return
+        row = state["works"][video.video_id]
+        with self._lock:
+            self._runtime.update(busy=True, phase="comments", current_aweme_id=video.video_id)
+        try:
+            local_id = self._tracked_local_video_id(video)
+            if local_id <= 0:
+                raise RuntimeError("作品媒体待补齐")
+            result = self._collect_and_merge_comments(
+                local_id, video, creator=self.settings.source_account_name, profile_url=profile_url,
+                limit=tracking.COMMENT_LIMIT, timeout_seconds=budget,
+            )
+            with self._lock:
+                row.pop("next_comment_retry_at", None)
+                state.update(last_comment_at=_china_now().isoformat(), last_comment_error="")
+                self._runtime.update(comments_created=result["created"], comments_updated=result["updated"])
+            self._notify_content_ready(local_id, video.video_id)
+        except Exception as error:
+            retry_at = _china_now() + timedelta(minutes=tracking.COMMENT_RETRY_MINUTES)
+            with self._lock:
+                row["next_comment_retry_at"] = retry_at.isoformat()
+                state["last_comment_error"] = failure_code(error, "comments")
+            self._event(f"作品 {video.video_id} 的自动评论采集暂未完成，稍后重试。", level="warning")
+        finally:
+            self._save_state()
 
     def _perform_cycle(
         self,
@@ -1486,15 +1677,17 @@ class CreatorSyncService:
         profile_url: str,
         minutes: int | None = None,
         limit: int | None = None,
+        timeout_seconds: float | None = None,
     ) -> dict[str, int]:
         minutes = comment_collect_minutes(self.settings) if minutes is None else minutes
-        if minutes == 0:
+        if timeout_seconds is None and minutes == 0:
             return {"seen": 0, "created": 0, "updated": 0}
-        budget_seconds = minutes * 60
+        budget_seconds = minutes * 60 if timeout_seconds is None else timeout_seconds
+        budget_label = f"{minutes} 分钟" if timeout_seconds is None else f"{int(budget_seconds)} 秒"
         with self._lock:
             self._runtime["comment_budget_seconds"] = budget_seconds
             self._runtime["comment_deadline_at"] = (_china_now() + timedelta(seconds=budget_seconds)).isoformat()
-        self._event(f"正在采集作品 {video.video_id} 的公开评论，最多 {minutes} 分钟，到时保存已采到内容。")
+        self._event(f"正在采集作品 {video.video_id} 的公开评论，最多 {budget_label}，到时保存已采到内容。")
         collector = CommentCollector(self.profile_dir, log=self._event, cancel_event=self._stop_event)
         try:
             rows = collector.collect(
@@ -1504,6 +1697,10 @@ class CreatorSyncService:
                 creator_uid=_profile_uid(profile_url),
             )
             summary = dict(collector.last_summary)
+            if timeout_seconds is not None and not rows and (
+                not summary.get("main_pages") or summary.get("expected_total")
+            ):
+                raise CommentCollectError("未取得可确认的评论页面。")
         except CommentCollectError:
             raise
         finally:
@@ -1513,7 +1710,7 @@ class CreatorSyncService:
             if summary.get("stop_reason") == "time_limit":
                 self._runtime["comment_time_limits_reached"] = int(self._runtime.get("comment_time_limits_reached") or 0) + 1
         if summary.get("stop_reason") == "time_limit":
-            self._event(f"评论采集已到 {minutes} 分钟上限，正在保存已采到的 {len(rows)} 条评论。")
+            self._event(f"评论采集已到 {budget_label}上限，正在保存已采到的 {len(rows)} 条评论。")
         normalized: list[dict[str, Any]] = []
         for index, row in enumerate(rows):
             comment_id = str(row.get("comment_id") or "").strip()
@@ -1521,6 +1718,11 @@ class CreatorSyncService:
             if not comment_id or not text:
                 continue
             is_creator = bool(row.get("is_creator"))
+            is_reply = bool(row.get("parent_comment_id"))
+            if is_creator:
+                kind = "author_reply" if is_reply else "author_comment"
+            else:
+                kind = "user_reply" if is_reply else "user_comment"
             normalized.append(
                 {
                     "source_comment_id": comment_id,
@@ -1541,8 +1743,9 @@ class CreatorSyncService:
                     "reply_count": int(row.get("reply_count") or 0),
                     "published_at": str(row.get("created_at") or ""),
                     "captured_at": now_iso(),
-                    "kind": "author_reply" if is_creator else "user_comment",
-                    "reply_depth": 1 if row.get("parent_comment_id") else 0,
+                    "kind": kind,
+                    "is_creator": is_creator,
+                    "reply_depth": int(is_reply),
                     "author_liked": row.get("is_author_digged") is True,
                     "author_like_status": row.get("is_author_digged"),
                     "ip_label": str(row.get("ip_label") or ""),
@@ -1563,12 +1766,13 @@ class CreatorSyncService:
         }
         created = 0
         updated = 0
+        drafts = []
         for item in normalized:
             reply_target = str(item.get("reply_to_comment_id") or "")
             parent_target = str(item.get("parent_source_comment_id") or "")
             replied = by_id.get(reply_target) or by_id.get(parent_target) or {}
             signal = comment_signal(str(item["text"]))
-            _comment_id, was_created = self.storage.upsert_comment(
+            drafts.append(
                 {
                     "video_id": local_video_id,
                     "source": "douyin-web",
@@ -1583,14 +1787,16 @@ class CreatorSyncService:
                     "captured_at": str(item.get("captured_at") or now_iso()),
                     "raw_json": {
                         "kind": str(item.get("kind") or "user_comment"),
+                        "is_creator": item["is_creator"],
                         "section": str(item.get("section") or "fan_comment"),
                         "reply_depth": int(item.get("reply_depth") or 0),
                         "parent_source_comment_id": parent_target,
                         "root_source_comment_id": str(
                             item.get("root_source_comment_id") or ""
                         ),
+                        "reply_to_comment_id": reply_target,
                         "author_uid": str(item.get("author_uid") or ""),
-                        "author_liked": bool(item.get("author_liked")),
+                        "author_liked": item.get("author_like_status"),
                         "author_like_status": item.get("author_like_status"),
                         "ip_label": str(item.get("ip_label") or ""),
                         "low_value": bool(item.get("low_value")),
@@ -1609,14 +1815,22 @@ class CreatorSyncService:
                         "reply_object": str(replied.get("author") or ""),
                         "import_method": "creator-downloader-auto",
                         "collection_summary": summary,
+                        "remote_total": int(summary.get("expected_total") or 0),
                     },
                 }
             )
-            if was_created:
-                created += 1
-            else:
-                updated += 1
         entry = self._state.setdefault("videos", {}).setdefault(video.video_id, {})
+        if timeout_seconds is not None:
+            if self._on_content_ready is not None:
+                # The sender can recover after a restart even between the merge and export.
+                entry.update(local_video_id=local_video_id, content_ready_pending=True, content_ready_retry_version=1)
+                self._save_state()
+            created, updated = self.storage.merge_web_comment_changes(local_video_id, drafts)
+        else:
+            for draft in drafts:
+                _comment_id, was_created = self.storage.upsert_comment(draft)
+                created += int(was_created)
+                updated += int(not was_created)
         entry.update(
             {
                 "last_comment_sync_at": _china_now().isoformat(),
@@ -1627,7 +1841,8 @@ class CreatorSyncService:
         )
         self._save_state()
         self._event(
-            f"作品 {video.video_id} 评论已合并：新增 {created} 条，更新 {updated} 条。"
+            f"作品 {video.video_id} 评论已合并，新增 {created} 条，更新 {updated} 条，"
+            f"本轮识别作者发言 {summary.get('creator_rows', 0)} 条。"
         )
         return {
             "seen": len(normalized),

@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -31,6 +32,7 @@ DETAIL_API_RE = re.compile(
     r"/aweme/v1/web/aweme/detail",
     re.IGNORECASE,
 )
+BEIJING_TIMEZONE = ZoneInfo("Asia/Shanghai")
 
 
 class CommentCollectError(RuntimeError):
@@ -188,7 +190,7 @@ class CommentCollector:
                 continue
             value = raw.get(key)
             if value is None:
-                return None
+                continue
             if isinstance(value, str):
                 return value.strip().lower() in {"1", "true", "yes"}
             return bool(value)
@@ -259,9 +261,15 @@ class CommentCollector:
             "is_author_digged",
             "author_digged",
             "is_aweme_author_digged",
+            "is_author_liked",
+            "author_liked",
+            "is_creator_digged",
+            "creator_digged",
+            "is_creator_liked",
+            "creator_liked",
         )
         if author_digged is None and re.search(
-            r"(?:作者|博主)(?:赞过|点赞)",
+            r"(?:作者|博主|创作者)(?:赞过|点赞|已赞)",
             label_text,
         ):
             author_digged = True
@@ -275,7 +283,7 @@ class CommentCollector:
         if raw.get("create_time"):
             try:
                 created_at = datetime.fromtimestamp(
-                    int(raw["create_time"])
+                    int(raw["create_time"]), tz=BEIJING_TIMEZONE
                 ).isoformat(timespec="seconds")
             except (OSError, OverflowError, TypeError, ValueError):
                 created_at = ""
@@ -302,12 +310,9 @@ class CommentCollector:
                 author_flag is True
                 or (
                     creator_uid
-                    and str(
-                        user.get("sec_uid")
-                        or user.get("uid")
-                        or user.get("short_id")
-                        or ""
-                    ) == creator_uid
+                    and creator_uid in {
+                        str(user.get(key) or "") for key in ("sec_uid", "uid", "short_id")
+                    }
                 )
             ),
             "is_author_digged": author_digged,

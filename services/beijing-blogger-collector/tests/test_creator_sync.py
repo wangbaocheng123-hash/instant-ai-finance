@@ -8,8 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from mx_agent import creator_sync
+from mx_agent import creator_sync, creator_tracking as tracking
+from mx_agent.collector_export import _normalize_comments
 from mx_agent.creator_sync import CreatorSyncService
+from mx_agent.creators import MISC_CREATOR_ID, CreatorRegistry
+from mx_agent.downloader_engine.comment_collector import CommentCollector
 from mx_agent.downloader_engine.profile_monitor import ProfileVideo
 from mx_agent.storage import Storage
 
@@ -90,6 +93,146 @@ class CreatorSyncTests(unittest.TestCase):
             creator_comment_refresh_minutes=60,
             creator_comment_tracking_hours=24,
         )
+
+    def test_tracking_cadence_and_publish_window(self):
+        now = datetime(2026, 12, 9, 20, tzinfo=tracking.BEIJING_TIME)
+        last_success = now - timedelta(minutes=10)
+        young = now - timedelta(hours=24) + timedelta(seconds=1)
+        mature = now - timedelta(hours=24)
+        expires = now - timedelta(hours=48)
+
+        self.assertEqual(tracking.VIDEO_INTERVAL_MINUTES, 10)
+        self.assertEqual(tracking.comment_due_at(young, last_success, now), now + timedelta(minutes=5))
+        self.assertEqual(tracking.comment_due_at(mature, last_success, now), now + timedelta(minutes=50))
+        self.assertIsNotNone(tracking.comment_due_at(expires + timedelta(seconds=1), None, now))
+        self.assertIsNone(tracking.comment_due_at(expires, None, now))
+        self.assertIsNone(tracking.comment_due_at(now + timedelta(seconds=1), None, now))
+        self.assertEqual(tracking.comment_budget(now, young, now + timedelta(minutes=10)), 35)
+        self.assertEqual(tracking.comment_budget(now, young, now + timedelta(seconds=22)), 14)
+        self.assertEqual(tracking.comment_budget(now, expires + timedelta(seconds=14), now + timedelta(minutes=10)), 14)
+        self.assertEqual(tracking.comment_budget(now, young, now + timedelta(seconds=19)), 0)
+
+    def test_tracking_is_opt_in_for_one_profile_and_persists(self):
+        settings = self.make_settings()
+        settings.creator_sync_mode = "count"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "creators.json"
+            registry = CreatorRegistry(settings, path=path)
+            creator = registry.create({"name": "独立博主", "profile_url": settings.creator_profile_url})
+            self.assertFalse(creator["automatic_tracking"])
+            registry.update(creator["id"], {"automatic_tracking": True})
+            registry = CreatorRegistry(settings, path=path)
+            self.assertEqual([row["id"] for row in registry.list() if row["automatic_tracking"]], [creator["id"]])
+            registry.update(creator["id"], {"profile_url": "https://www.douyin.com/user/another-uid"})
+            self.assertFalse(registry.get(creator["id"])["automatic_tracking"])
+            with self.assertRaisesRegex(ValueError, "有效的抖音博主主页"):
+                registry.update(MISC_CREATOR_ID, {"automatic_tracking": True})
+
+    def test_tracking_restarts_with_saved_scan_deadline_and_uses_idle_time_for_comments(self):
+        now = datetime(2026, 12, 9, 20, tzinfo=tracking.BEIJING_TIME)
+        settings = self.make_settings()
+        settings.creator_sync_history_limit = 0
+        recent = ProfileVideo(
+            "7000000000000000001", "https://www.douyin.com/video/7000000000000000001",
+            "新作品", now - timedelta(hours=2),
+        )
+        old = ProfileVideo(
+            "7000000000000000002", "https://www.douyin.com/video/7000000000000000002",
+            "过期作品", now - timedelta(hours=48),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            storage = Storage(root / "db.sqlite")
+            with (
+                patch.object(creator_sync, "RUNTIME_DIR", root / "runtime"),
+                patch.object(creator_sync, "PROFILE_DIR", root / "browser"),
+                patch.object(creator_sync, "STATE_PATH", root / "state.json"),
+                patch.object(creator_sync, "ProfileScanner") as scanner,
+                patch.object(creator_sync, "_china_now", return_value=now) as clock,
+            ):
+                scanner.return_value.scan.return_value = (settings.source_account_name, [recent, old])
+                service = CreatorSyncService(settings, storage, content_root=root / "creators", automatic_tracking=True)
+                video_file = service.video_dir / f"test_{recent.video_id}.mp4"
+                video_file.write_bytes(b"fixture" * 250)
+                video_id, downloaded = service._ensure_video(recent, creator=settings.source_account_name)
+                self.assertFalse(downloaded)
+                with patch.object(service, "_ensure_video") as download:
+                    service._run_tracking_step()
+                    download.assert_not_called()
+                scanner.return_value.scan.assert_called_once_with(
+                    settings.creator_profile_url, timeout=45, limit=creator_sync.REALTIME_SCAN_LIMIT,
+                    expected_profile_uid="creator-uid",
+                )
+                self.assertEqual(service._tracking_status()["recent_works"], 1)
+                self.assertEqual(service._tracking_status()["next_scan_at"], (now + timedelta(minutes=10)).isoformat())
+
+                service = CreatorSyncService(settings, storage, content_root=root / "creators", automatic_tracking=True)
+                clock.return_value = now + timedelta(seconds=5)
+                with patch.object(service, "_collect_and_merge_comments", side_effect=RuntimeError("评论失败")) as collect:
+                    service._run_tracking_step()
+                    service._run_tracking_step()
+                    collect.assert_called_once_with(
+                        video_id, recent, creator=settings.source_account_name, profile_url=settings.creator_profile_url,
+                        limit=10_000, timeout_seconds=35,
+                    )
+                    self.assertNotIn("last_comment_sync_at", service._state["videos"][recent.video_id])
+                    self.assertTrue(service._tracking_status()["last_comment_error"])
+                    scanner.return_value.scan.assert_called_once()
+                    clock.return_value = now + timedelta(minutes=10)
+                    service._run_tracking_step()
+                    self.assertEqual(scanner.return_value.scan.call_count, 2)
+                    collect.assert_called_once()
+
+    def test_tracking_preserves_verified_author_interactions_across_partial_samples(self):
+        now = datetime(2026, 12, 9, 20, tzinfo=tracking.BEIJING_TIME)
+        settings = self.make_settings()
+        name = settings.source_account_name
+        source_rows = [
+            {"cid": "fan", "text": "和博主同名的普通评论", "user": {"nickname": name, "sec_uid": "fan-uid"},
+             "is_author_digged": None, "author_liked": True},
+            {"cid": "reply", "text": "博主本人的回复", "user": {"nickname": "别名", "short_id": "creator-uid"},
+             "root_comment_id": "fan", "reply_to_reply_id": "fan"},
+            {"cid": "author", "text": "博主本人另发一条", "is_author": 1, "create_time": int(now.timestamp())},
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            storage = Storage(root / "db.sqlite")
+            video = ProfileVideo(
+                "7000000000000000001", "https://www.douyin.com/video/7000000000000000001", "新作品", now,
+            )
+            with (
+                patch.object(creator_sync, "RUNTIME_DIR", root / "runtime"),
+                patch.object(creator_sync, "PROFILE_DIR", root / "browser"),
+                patch.object(creator_sync, "STATE_PATH", root / "state.json"),
+                patch.object(creator_sync, "CommentCollector") as collector,
+                patch.object(creator_sync, "_china_now", return_value=now),
+            ):
+                service = CreatorSyncService(settings, storage, content_root=root / "creators")
+                file = service.video_dir / f"test_{video.video_id}.mp4"
+                file.write_bytes(b"fixture" * 250)
+                video_id = service._register_video(video, output=file, creator=name, title=video.title)
+                collector.return_value.last_summary = {"main_pages": 1, "expected_total": 2, "creator_rows": 2}
+                options = {"creator": name, "profile_url": settings.creator_profile_url, "limit": 10_000, "timeout_seconds": 35}
+                collector.return_value.collect.return_value = [
+                    CommentCollector._flatten_comment(row, creator_uid="creator-uid")[0] for row in source_rows
+                ]
+                self.assertEqual(service._collect_and_merge_comments(video_id, video, **options)["created"], 3)
+                merged = service._collect_and_merge_comments(video_id, video, **options)
+                self.assertEqual((merged["created"], merged["updated"]), (0, 0))
+                collector.return_value.collect.return_value = [
+                    {**row, "is_author_digged": None}
+                    for row in collector.return_value.collect.return_value[:2]
+                ]
+                self.assertEqual(service._collect_and_merge_comments(video_id, video, **options)["updated"], 0)
+                rows = _normalize_comments(storage.list_comments(video_id), creator_name=name, fallback_captured_at=now.isoformat())
+                exported = {row["source_comment_id"]: row for row in rows}
+                self.assertEqual(set(exported), {"fan", "reply", "author"})
+                self.assertFalse(exported["fan"]["is_creator"])
+                self.assertTrue(exported["fan"]["author_liked"])
+                self.assertEqual(exported["reply"]["kind"], "author_reply")
+                self.assertEqual(exported["reply"]["reply_to_comment_id"], "fan")
+                self.assertEqual(exported["author"]["kind"], "author_comment")
+                self.assertEqual(exported["author"]["published_at"], now.isoformat())
 
     def test_comment_window_uses_exact_minutes_and_keeps_manual_overrides(self):
         with tempfile.TemporaryDirectory() as folder:

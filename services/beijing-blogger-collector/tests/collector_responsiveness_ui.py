@@ -102,7 +102,8 @@ def check_warm_offline_open(browser, origin):
     })""")
     expect(page.locator("#libraryTitle")).to_contain_text("贵族之路")
     cache_paths = page.evaluate("""async () => {
-      const cache = await caches.open("north-pole-collector-shell-v11");
+      const name = (await caches.keys()).find((key) => key.startsWith("north-pole-collector-shell-"));
+      const cache = await caches.open(name);
       return (await cache.keys()).map((request) => new URL(request.url).pathname);
     }""")
     assert set(cache_paths) == {"/collector/", "/collector/styles.css", "/collector/app.js"}

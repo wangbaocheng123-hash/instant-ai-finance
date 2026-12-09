@@ -12,7 +12,7 @@
     <link rel="manifest" href="/collector/manifest.webmanifest">
     <link rel="apple-touch-icon" sizes="180x180" href="/collector/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="/collector/favicon-32.png">
-    <link rel="stylesheet" href="styles.css?v=1.4.1">
+    <link rel="stylesheet" href="styles.css?v=1.5.0">
   </head>
   <body>
     <header class="topbar">
@@ -22,7 +22,7 @@
         <p class="topbar-copy">选择一个博主，查看作品；需要时再手动抓取。</p>
       </div>
       <div class="topbar-actions">
-        <span class="mode-badge">仅手动采集</span>
+        <span id="modeBadge" class="mode-badge">仅手动采集</span>
         <a id="suiteHomeLink" class="topbar-link" href="/" hidden>统一首页</a>
         <a id="modelDownloaderLink" class="topbar-link" href="/model" hidden>模型下载器</a>
         <button id="refreshButton" class="topbar-button" type="button">刷新</button>
@@ -60,6 +60,7 @@
           </div>
         </div>
         <div id="syncStatus" class="status-line" role="status">正在读取采集状态…</div>
+        <p id="trackingStatus" class="quiet-copy" hidden></p>
         <p id="actionFeedback" class="status-line" role="status" hidden></p>
         <div id="lastFailureActions" class="work-actions" hidden>
           <button id="retryLastButton" type="button">重试上次视频</button>
@@ -129,7 +130,7 @@
           <div class="manual-mode-row">
             <div>
               <strong>按数量手动抓取</strong>
-              <p>不会后台监控，也不会定时自动运行。</p>
+              <p>用于手动补抓指定数量的作品。</p>
             </div>
             <span class="state-chip good">按数量</span>
           </div>
@@ -165,7 +166,7 @@
               <input id="settingsCommentLimit" name="comment_limit" type="number" min="20" max="50000" required>
             </label>
             <label>
-              <span>评论采集时长（分钟）</span>
+              <span>手动抓评时长（分钟）</span>
               <input id="settingsCommentMinutes" name="comment_collect_minutes" type="number" min="0" max="60" step="1" required>
             </label>
           </div>
@@ -222,6 +223,6 @@
     </dialog>
 
     <div id="toast" class="toast" role="status" hidden></div>
-    <script src="app.js?v=1.4.1" defer></script>
+    <script src="app.js?v=1.5.0" defer></script>
   </body>
 </html>

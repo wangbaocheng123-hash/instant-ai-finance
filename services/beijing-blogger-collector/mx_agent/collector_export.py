@@ -29,12 +29,6 @@ if TYPE_CHECKING:
 
 
 CHINA_TZ = timezone(timedelta(hours=8))
-VALID_COMMENT_KINDS = {
-    "user_comment",
-    "user_reply",
-    "author_comment",
-    "author_reply",
-}
 VALID_COMMENT_SECTIONS = {"fan_comment", "author_interaction"}
 MEDIA_ROLES = {
     "video": "video",
@@ -201,13 +195,15 @@ def _normalize_comments(
         reply_to_id = str(raw.get("reply_to_comment_id") or "").strip()
         author = _bounded_text(row.get("author"), 160)
         stored_kind = str(raw.get("kind") or "").strip()
-        is_creator = bool(raw.get("is_creator")) or stored_kind.startswith("author_")
-        if creator_name and author.casefold() == creator_name.casefold():
-            is_creator = True
-        is_reply = bool(parent_id)
+        is_creator = _optional_bool(raw.get("is_creator"))
+        if is_creator is None:
+            is_creator = stored_kind.startswith("author_") or bool(
+                creator_name and author.casefold() == creator_name.casefold()
+            )
+        is_reply = bool(parent_id or stored_kind in {"user_reply", "author_reply"})
         if is_creator:
             kind = "author_reply" if is_reply else "author_comment"
-        elif stored_kind in VALID_COMMENT_KINDS:
+        elif stored_kind in {"user_comment", "user_reply"}:
             kind = stored_kind
         else:
             kind = "user_reply" if is_reply else "user_comment"

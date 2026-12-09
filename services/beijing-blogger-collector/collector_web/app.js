@@ -127,6 +127,7 @@ function pendingTransfers(counts) {
 function renderSummary() {
   const dashboard = state.dashboard || {};
   const status = dashboard.status || {};
+  $("#modeBadge").textContent = status.automatic_collection ? "含自动跟踪" : "仅手动采集";
   $("#serviceState").textContent = status.service === "running" ? "正常待命" : "已停止";
   $("#worksCount").textContent = Number(dashboard.counts?.works || 0).toLocaleString("zh-CN");
   $("#commentsCount").textContent = Number(dashboard.counts?.comments || 0).toLocaleString("zh-CN");
@@ -177,6 +178,17 @@ function renderCreatorHeadline() {
 function renderSyncStatus() {
   const creator = currentCreator();
   const line = $("#syncStatus");
+  const trackingLine = $("#trackingStatus");
+  const tracking = creator?.tracking;
+  trackingLine.hidden = !tracking?.enabled;
+  if (tracking?.enabled) {
+    const windowText = creator.comments_enabled
+      ? `发布后 ${tracking.comment_window_hours} 小时内追评，前 24 小时每 ${tracking.young_comment_minutes} 分钟，之后每 ${tracking.mature_comment_minutes} 分钟`
+      : "自动评论已暂停";
+    const next = tracking.next_scan_at ? `。下次预计 ${formatDate(tracking.next_scan_at)}` : "";
+    const error = tracking.last_scan_error ? "。上次自动检查有异常，下轮继续" : "";
+    trackingLine.textContent = `每 ${tracking.video_interval_minutes} 分钟检查新作品。${windowText}${next}${error}。`;
+  }
   const button = $("#runButton");
   if (!creator) {
     line.textContent = "尚未配置博主。";
@@ -205,6 +217,8 @@ function renderSyncStatus() {
       : `上次采集完成 ${formatDate(sync.last_finished_at)}；发送结果见下方传输状态。`;
   } else if (sync.last_content_ready_at) {
     line.textContent = sync.message || "已交接发送队列，送达结果见下方传输状态。";
+  } else if (tracking?.enabled) {
+    line.textContent = "自动跟踪已启用。也可随时粘贴指定视频链接。";
   } else if (linkOnly || Number(creator.history_limit ?? 1) === 0) {
     line.textContent = "当前等待指定链接；不会扫描任何博主主页，也不会定时采集。";
   } else {
@@ -521,7 +535,9 @@ function openSettings({links = false} = {}) {
     : "同时抓取作品评论、作者点赞和作者回复";
   $("#settingsNote").textContent = linkOnly
     ? "识别不会开始采集；确认后按顺序处理填写的链接，沿用本次评论设置。"
-    : "指定视频沿用下方评论设置。保存设置不会开始采集；抓取前会再次确认。";
+    : creator.tracking?.enabled
+      ? "这里的数量、条数上限和时长用于手动采集。自动跟踪按作品库上方的周期运行，也受评论开关控制。"
+      : "指定视频沿用下方评论设置。保存设置不会开始采集；抓取前会再次确认。";
   $("#saveSettingsButton").textContent = linkOnly ? "保存评论设置" : "保存设置";
   $("#settingsVideoUrl").value = "";
   form.saved = settingsPayload(form);
@@ -794,7 +810,9 @@ async function openWork(workId) {
       const row = element("article", "comment");
       const top = element("div", "comment-topline");
       top.append(element("strong", "", comment.author || "匿名用户"));
-      if (comment.kind === "creator_reply") top.append(element("span", "state-chip good", "作者回复"));
+      if (["creator_reply", "author_reply", "author_comment"].includes(comment.kind)) {
+        top.append(element("span", "state-chip good", comment.kind === "author_comment" ? "作者评论" : "作者回复"));
+      }
       if (comment.author_liked) top.append(element("span", "state-chip warn", "作者点赞"));
       if (comment.risk_level && comment.risk_level !== "normal") top.append(element("span", "state-chip bad", comment.risk_level));
       row.append(top, element("p", "", comment.text), element("small", "", `赞 ${comment.like_count || 0} · 回复 ${comment.reply_count || 0} · ${formatDate(comment.published_at || comment.captured_at)}`));

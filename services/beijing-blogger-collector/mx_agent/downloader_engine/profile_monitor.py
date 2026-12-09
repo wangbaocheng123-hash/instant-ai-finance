@@ -211,6 +211,8 @@ class ProfileScanner:
         profile_url: str,
         timeout: float = 90,
         limit: int = 500,
+        *,
+        expected_profile_uid: str = "",
     ) -> tuple[str, list[ProfileVideo]]:
         self._start()
         assert self.cdp
@@ -256,6 +258,11 @@ class ProfileScanner:
 
             body_text = last_snapshot.get("text", "")
             cards = last_snapshot.get("cards", [])
+            if expected_profile_uid:
+                landed = urlparse(str(last_snapshot.get("url") or ""))
+                if (landed.hostname not in {"www.douyin.com", "douyin.com"}
+                        or landed.path.rstrip("/") != f"/user/{expected_profile_uid}"):
+                    continue
             if "服务异常，重新刷新拉取数据" in body_text:
                 if not reloaded and time.monotonic() + 8 < deadline:
                     reloaded = True

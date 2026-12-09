@@ -68,6 +68,7 @@ CREATOR_INPUT_FIELDS = {
     "comment_tracking_hours",
     "comment_tracking_minutes",
     "comment_collect_minutes",
+    "automatic_tracking",
 }
 
 
@@ -383,9 +384,10 @@ class CollectorRuntime:
 
     def status(self) -> dict[str, Any]:
         try:
-            creator_count = len(self.registry.list())
+            creators = self.registry.list()
         except Exception:
-            creator_count = 0
+            creators = []
+        tracked_count = sum(creator.get("automatic_tracking") is True for creator in creators)
         try:
             raw_rotation = self.sync_manager.rotation_status()
         except Exception:
@@ -414,9 +416,9 @@ class CollectorRuntime:
             "version": self.configuration.collector_version,
             "service": "running" if running else "stopped",
             "listen_scope": "loopback",
-            "collection_mode": "manual_only",
-            "automatic_collection": False,
-            "creator_count": creator_count,
+            "collection_mode": "manual_and_tracking" if tracked_count else "manual_only",
+            "automatic_collection": tracked_count > 0,
+            "creator_count": len(creators),
             "scheduler": rotation,
             "transfer": transfer,
             "model_downloader_bridge": (
@@ -481,6 +483,7 @@ class CollectorRuntime:
 
     @staticmethod
     def _creator_settings_payload(creator: Mapping[str, Any]) -> dict[str, Any]:
+        tracking_enabled = creator.get("automatic_tracking") is True
         return {
             "id": _safe_text(creator.get("id"), 80),
             "name": _safe_text(creator.get("name"), 120),
@@ -492,7 +495,8 @@ class CollectorRuntime:
             ),
             "link_only": str(creator.get("collection_kind") or "") == "link_only",
             "profile_url": _safe_text(creator.get("profile_url"), 1000),
-            "collection_mode": "manual_only",
+            "collection_mode": "manual_and_tracking" if tracking_enabled else "manual_only",
+            "automatic_tracking": tracking_enabled,
             "history_limit": max(
                 0, min(1000, int(creator.get("creator_sync_history_limit", 1)))
             ),
@@ -519,6 +523,8 @@ class CollectorRuntime:
             result["creator_sync_history_limit"] = payload.get("history_limit")
         if "comments_enabled" in payload:
             result["creator_comments_enabled"] = payload.get("comments_enabled")
+        if "automatic_tracking" in payload:
+            result["automatic_tracking"] = payload["automatic_tracking"]
         if "comment_limit" in payload:
             result["creator_comment_limit"] = payload.get("comment_limit")
         if "comment_collect_minutes" in payload:
@@ -599,6 +605,7 @@ class CollectorRuntime:
             except Exception:
                 sync = {}
             busy = bool(sync.get("busy"))
+            tracking_status = sync.get("automatic_tracking") or {"enabled": False}
             queued_count = waiting.get(creator_id, 0)
             queued = bool(sync.get("queued")) or queued_count > 0
             pending_export = max(0, int(sync.get("content_ready_pending") or 0))
@@ -619,7 +626,11 @@ class CollectorRuntime:
             elif busy and sync.get("phase") == "cached_source":
                 safe_message = "正在复用已下载文件，无需重新下载。"
             elif busy and sync.get("phase") == "comments":
-                safe_message = f"正在采集公开评论，最多 {int(sync.get('comment_budget_seconds') or 0) // 60} 分钟，到时保存已采到内容。"
+                seconds = int(sync.get("comment_budget_seconds") or 0)
+                budget = f"{seconds // 60} 分钟" if seconds >= 60 else f"{seconds} 秒"
+                safe_message = f"正在采集公开评论，最多 {budget}，到时保存已采到内容。" if seconds else "正在准备采集公开评论。"
+            elif busy and sync.get("phase") == "tracking_profile":
+                safe_message = "正在自动检查新作品。"
             elif busy:
                 safe_message = "采集任务正在运行。"
             elif queued:
@@ -654,6 +665,7 @@ class CollectorRuntime:
                         0, int(creator.get("creator_sync_history_limit", 1))
                     ),
                     "comments_enabled": bool(creator.get("creator_comments_enabled")),
+                    "tracking": tracking_status,
                     "comment_limit": max(20, min(50000, int(creator.get("creator_comment_limit") or 5000))),
                     "comment_collect_minutes": comment_collect_minutes(creator),
                     "sync": {
@@ -914,6 +926,7 @@ def build_collector_runtime(
         execution_lock=threading.Lock(),
         on_content_ready=adapter,
         automatic_rotation=False,
+        profile_tracking=True,
     )
 
     transfer_issues = config.transfer_configuration_issues()
@@ -1269,9 +1282,9 @@ class CollectorRequestHandler(BaseHTTPRequestHandler):
         elif any(
             field in payload and not isinstance(payload[field], str)
             for field in ("name", "profile_url")
-        ) or (
-            "comments_enabled" in payload
-            and not isinstance(payload["comments_enabled"], bool)
+        ) or any(
+            field in payload and not isinstance(payload[field], bool)
+            for field in ("comments_enabled", "automatic_tracking")
         ) or any(
             field in payload
             and (
@@ -1300,7 +1313,7 @@ class CollectorRequestHandler(BaseHTTPRequestHandler):
             self._json(result, HTTPStatus.ACCEPTED)
             return
         if path == "/api/collector/creators":
-            if not {"name", "profile_url"} <= set(payload):
+            if not {"name", "profile_url"} <= set(payload) or "automatic_tracking" in payload:
                 self._json({"error": "invalid_request"}, HTTPStatus.BAD_REQUEST)
                 return
             try:

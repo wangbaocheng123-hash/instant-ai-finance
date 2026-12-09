@@ -118,7 +118,7 @@ class BeijingDeploymentContractTests(unittest.TestCase):
             self.assertIn(url, collector_html)
             self.assertIn(url, service_worker)
         self.assertIn("self.registration.scope", service_worker)
-        self.assertIn("north-pole-collector-shell-v11", service_worker)
+        self.assertIn("north-pole-collector-shell-v12", service_worker)
 
     def test_unified_domain_reuses_model_login_and_keeps_both_backends_loopback(self) -> None:
         caddy = self.read("collector.Caddyfile.example")

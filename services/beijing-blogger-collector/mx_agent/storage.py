@@ -1036,6 +1036,64 @@ class Storage:
             refresh_video_knowledge(conn, int(comment["video_id"]))
             return comment_id, True
 
+    def merge_web_comment_changes(
+        self, video_id: int, drafts: list[dict[str, Any]],
+    ) -> tuple[int, int]:
+        """Merge a scheduled sample without rewriting unchanged rows or dropping older pages."""
+        fields = ("author", "text", "like_count", "reply_count", "sentiment", "risk_level", "published_at")
+        observed_fields = {
+            "kind", "is_creator", "section", "reply_depth", "parent_source_comment_id",
+            "root_source_comment_id", "author_liked", "ip_label", "low_value", "public_label",
+            "actual_reply_user", "reply_to_comment_id", "remote_total",
+        }
+        with self.connect() as conn:
+            existing = {
+                row["source_comment_id"]: row
+                for row in conn.execute(
+                    "SELECT * FROM comments WHERE video_id=? AND source='douyin-web'", (video_id,)
+                )
+            }
+            writes = []
+            created = 0
+            for draft in drafts:
+                source_id = draft["source_comment_id"]
+                old = existing.get(source_id)
+                raw = dict(draft["raw_json"])
+                if old is not None:
+                    previous = from_json(old["raw_json"], {})
+                    if not isinstance(previous, dict):
+                        previous = {}
+                    if raw["author_liked"] is None:
+                        known_like = previous.get("author_like_status", previous.get("author_liked"))
+                        if isinstance(known_like, bool):
+                            raw.update(author_liked=known_like, author_like_status=known_like)
+                    if "display_order" in previous:
+                        raw["display_order"] = previous["display_order"]
+                    if (all(draft[field] == old[field] for field in fields)
+                            and all(raw.get(key) == previous.get(key) for key in observed_fields)):
+                        continue
+                else:
+                    created += 1
+                values = tuple(draft[field] for field in fields)
+                writes.append((video_id, source_id, *values, draft["captured_at"], to_json(raw)))
+            if writes:
+                conn.executemany(
+                    """
+                    INSERT INTO comments (
+                        video_id, source, source_comment_id, author, text, like_count, reply_count,
+                        sentiment, risk_level, published_at, captured_at, raw_json
+                    )
+                    VALUES (?, 'douyin-web', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (video_id, source, source_comment_id) DO UPDATE SET
+                        author=excluded.author, text=excluded.text, like_count=excluded.like_count,
+                        reply_count=excluded.reply_count, sentiment=excluded.sentiment, risk_level=excluded.risk_level,
+                        published_at=excluded.published_at, captured_at=excluded.captured_at, raw_json=excluded.raw_json
+                    """,
+                    writes,
+                )
+                refresh_video_knowledge(conn, video_id)
+        return created, len(writes) - created
+
     def list_comments(
         self,
         video_id: int,

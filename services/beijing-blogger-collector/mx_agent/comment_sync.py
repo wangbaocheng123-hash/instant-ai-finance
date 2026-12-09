@@ -535,7 +535,8 @@ def classify_comment_sections(
         return str(current.get("source_comment_id") or "")
 
     for item in comments:
-        if str(item.get("author") or "") == account_author:
+        is_creator = item.get("is_creator")
+        if is_creator is True or (is_creator is None and str(item.get("author") or "") == account_author):
             interaction_roots.add(root_id(item))
 
     result: list[dict[str, Any]] = []

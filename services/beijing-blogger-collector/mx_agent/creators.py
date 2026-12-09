@@ -12,6 +12,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .creator_sync import CreatorSyncService
+from .creator_tracking import profile_uid as tracking_profile_uid
 from .settings import CONFIG_DIR, Settings, comment_tracking_minutes, comment_collect_minutes
 from .storage import Storage
 
@@ -209,6 +210,11 @@ class CreatorRegistry:
             "sec_uid": derived_sec_uid or _clean(raw.get("sec_uid"), 240),
             "creator_sync_mode": mode,
             "creator_sync_enabled": mode == "realtime",
+            "automatic_tracking": (
+                raw.get("automatic_tracking") is True
+                and collection_kind == PROFILE_COLLECTION_KIND
+                and bool(tracking_profile_uid(profile_url))
+            ),
             "creator_comments_enabled": bool(raw.get("creator_comments_enabled", True)),
         }
         defaults = self._legacy_creator()
@@ -325,6 +331,16 @@ class CreatorRegistry:
                 raw.pop("creator_comment_tracking_minutes", None)
                 raw["creator_comment_tracking_hours"] = payload["creator_comment_tracking_hours"]
             updated = self._normalize(raw, fallback_id=creator_id)
+            if "automatic_tracking" in payload:
+                if payload["automatic_tracking"] and (
+                    updated["collection_kind"] != PROFILE_COLLECTION_KIND
+                    or not tracking_profile_uid(updated["profile_url"])
+                ):
+                    raise ValueError("自动跟踪需要一个有效的抖音博主主页。")
+                updated["automatic_tracking"] = bool(payload["automatic_tracking"])
+            elif tracking_profile_uid(current["profile_url"]) != tracking_profile_uid(updated["profile_url"]):
+                # Opt-in belongs to the configured account, even if its tab is later reused.
+                updated["automatic_tracking"] = False
             if updated["creator_sync_mode"] == "realtime" and not updated["profile_url"]:
                 raise ValueError("选择实时更新前，请先填写抖音博主主页链接。")
             old_name = current["name"]
@@ -360,6 +376,7 @@ class CreatorSyncManager:
         execution_lock: Any | None = None,
         on_content_ready: Callable[[int, str], Any] | None = None,
         automatic_rotation: bool = True,
+        profile_tracking: bool = False,
     ) -> None:
         self.registry = registry
         self.storage = storage
@@ -369,6 +386,7 @@ class CreatorSyncManager:
         )
         self._on_content_ready = on_content_ready
         self._automatic_rotation = bool(automatic_rotation)
+        self._profile_tracking = bool(profile_tracking)
         self._services: dict[str, CreatorSyncService] = {}
         self._rotation_stop = threading.Event()
         self._rotation_wake = threading.Event()
@@ -414,6 +432,7 @@ class CreatorSyncManager:
             service = self._services.get(creator_id)
             settings = self.registry.settings_for(creator_id)
             link_only = creator.get("collection_kind") == LINK_ONLY_COLLECTION_KIND
+            tracking = self._profile_tracking and creator.get("automatic_tracking") is True
             if service is None:
                 service = CreatorSyncService(
                     settings,
@@ -423,12 +442,14 @@ class CreatorSyncManager:
                     execution_lock=self._execution_lock,
                     managed_schedule=True,
                     on_content_ready=self._on_content_ready,
+                    automatic_tracking=tracking,
                 )
                 self._services[creator_id] = service
                 service.start()
             else:
                 service.settings = settings
                 service.link_only = link_only
+                service.automatic_tracking = tracking
                 service.wake()
             return service
 
