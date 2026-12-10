@@ -52,6 +52,11 @@ def main():
             page.goto(f"http://127.0.0.1:{server.server_port}/collector/")
             page.locator("#runButton").click()
             assert page.locator("#settingsCommentMinutes").input_value() == "5"
+            image_link = "https://www.iesdouyin.com/share/note/7716811877876165350/"
+            page.locator("#settingsVideoUrl").fill(f"{URLS[0]}\n{image_link}")
+            page.get_by_text("已识别 2 条作品链接", exact=False).wait_for()
+            assert page.locator("#runSingleVideoButton").is_enabled()
+            assert runtime.jobs.snapshot()["jobs"] == []
             page.locator("#settingsVideoUrl").fill(URLS[0]+"\nhttps://localhost/private")
             page.locator('#singleVideoPreview[data-error="true"]').wait_for()
             assert page.locator("#runSingleVideoButton").is_disabled()

@@ -165,7 +165,7 @@ function renderCreatorHeadline() {
   $("#libraryTitle").textContent = creator ? `${creator.name}作品库` : "尚未新增博主";
   $("#creatorDescription").textContent = creator
     ? (linkOnly
-      ? "不绑定任何博主主页；可粘贴多条抖音视频链接排队，作品统一归入大杂烩。"
+      ? "可粘贴多个抖音视频或图文链接，作品统一归入大杂烩。"
       : `${creator.name}已采集作品展示；查看不会打开抖音浏览器。`)
     : "点击加号新增第一个博主。";
   $("#settingsButton").disabled = !creator;
@@ -288,11 +288,15 @@ function renderWorks() {
     if (/^\d{15,22}$/.test(work.source_work_id || "")) {
       const retry = element("button", "text-button", "重试采集");
       retry.type = "button";
-      retry.dataset.retryUrl = `https://www.douyin.com/video/${work.source_work_id}`;
-      const redownload = element("button", "text-button", "重新下载视频");
-      redownload.type = "button";
-      redownload.dataset.redownloadUrl = retry.dataset.retryUrl;
-      actions.append(retry, redownload);
+      const imageWork = work.primary_asset?.type === "image";
+      retry.dataset.retryUrl = work.source_url || `https://www.douyin.com/${imageWork ? "note" : "video"}/${work.source_work_id}`;
+      actions.append(retry);
+      if (!imageWork) {
+        const redownload = element("button", "text-button", "重新下载视频");
+        redownload.type = "button";
+        redownload.dataset.redownloadUrl = retry.dataset.retryUrl;
+        actions.append(redownload);
+      }
     }
     body.append(stats, actions);
     card.append(openMedia, body);
@@ -308,14 +312,14 @@ function renderJobs() {
   const waiting = jobs.filter((job) => job.state === "queued").length;
   const running = jobs.filter((job) => job.state === "running").length;
   $("#queueCount").textContent = `${waiting} 条等待 · ${running} 条处理中`;
-  const labels = {queued: "排队等待", running: "处理中", succeeded: "采集完成", partial: "视频已保存，部分步骤失败", failed: "采集失败", cancelled: "已取消"};
+  const labels = {queued: "排队等待", running: "处理中", succeeded: "采集完成", partial: "作品已保存，部分步骤失败", failed: "采集失败", cancelled: "已取消"};
   if (!jobs.length) list.append(element("div", "empty", "当前作品库还没有链接任务。可在上方粘贴多条链接加入队列。"));
   for (const job of jobs) {
     const row = element("article", "job-row");
     const work = state.works.find((item) => item.source_work_id === job.source_work_id);
-    row.append(element("strong", "job-title", work?.title || (job.source_work_id ? `视频 ${job.source_work_id}` : job.video_url)));
+    row.append(element("strong", "job-title", work?.title || (job.source_work_id ? `作品 ${job.source_work_id}` : job.video_url)));
     row.append(element("div", `job-status ${["failed", "partial"].includes(job.state) ? "transfer-error" : ""}`, labels[job.state] || job.state));
-    row.append(element("small", "", `${formatDate(job.queued_at)} · ${job.videos_only ? "只下载视频" : `评论最多 ${job.comment_collect_minutes} 分钟`} · 已执行 ${job.attempts} 次`));
+    row.append(element("small", "", `${formatDate(job.queued_at)} · ${job.videos_only ? "只下载媒体" : `评论最多 ${job.comment_collect_minutes} 分钟`} · 已执行 ${job.attempts} 次`));
     if (job.message) row.append(element("p", "job-message", job.message));
     if (job.failure_code) row.append(element("small", "", `诊断代码：${job.failure_code}（已隐藏敏感信息）`));
     const actions = element("div", "work-actions");
@@ -333,10 +337,11 @@ function renderJobs() {
       cancel.dataset.jobAction = "cancel";
       actions.append(cancel);
     }
-    if (["succeeded", "failed", "partial"].includes(job.state)) {
+    const imageWork = work?.primary_asset?.type === "image" || /^https:\/\/www\.douyin\.com\/(note|article)\//.test(job.video_url);
+    if (!imageWork && ["succeeded", "failed", "partial"].includes(job.state)) {
       const download = element("button", "compact", "重新下载视频");
       download.type = "button";
-      download.dataset.redownloadUrl = job.source_work_id ? `https://www.douyin.com/video/${job.source_work_id}` : job.video_url;
+      download.dataset.redownloadUrl = work?.source_url || job.video_url;
       actions.append(download);
     }
     row.append(actions);
@@ -525,11 +530,11 @@ function openSettings({links = false} = {}) {
   $("#profileSettingsStatus").textContent = "正在读取博主主页和数量设置…";
   $("#settingsEyebrow").textContent = linkOnly ? "固定链接作品库" : "当前博主独立配置";
   $("#settingsTitle").textContent = form.linksOnly ? `${creator.name} · 粘贴链接` : "采集设置";
-  $("#singleVideoTitle").textContent = "指定视频链接 · 支持批量";
+  $("#singleVideoTitle").textContent = "粘贴视频或图文链接";
   $("#singleVideoHelp").textContent = linkOnly
     ? "链接可以来自任何博主；每批最多20条，下载后统一传到即时 AI 的“大杂烩”。"
-    : "粘贴一条或多条抖音视频链接/分享文案，每批最多20条，逐条加入当前博主的队列。";
-  $("#singleVideoLabel").textContent = linkOnly ? "任意博主的视频链接（可多条）" : "这位博主的视频链接（可多条）";
+    : "粘贴抖音链接或分享文案，每批最多20条，逐条加入当前博主的队列。";
+  $("#singleVideoLabel").textContent = linkOnly ? "任意博主的作品链接（可多条）" : "这位博主的作品链接（可多条）";
   $("#commentsOptionLabel").textContent = linkOnly
     ? "同时抓取公开评论（不绑定主页，不把评论者误判为固定博主）"
     : "同时抓取作品评论、作者点赞和作者回复";
@@ -537,7 +542,7 @@ function openSettings({links = false} = {}) {
     ? "识别不会开始采集；确认后按顺序处理填写的链接，沿用本次评论设置。"
     : creator.tracking?.enabled
       ? "这里的数量、条数上限和时长用于手动采集。自动跟踪按作品库上方的周期运行，也受评论开关控制。"
-      : "指定视频沿用下方评论设置。保存设置不会开始采集；抓取前会再次确认。";
+      : "指定作品沿用评论设置。抓取前会再次确认。";
   $("#saveSettingsButton").textContent = linkOnly ? "保存评论设置" : "保存设置";
   $("#settingsVideoUrl").value = "";
   form.saved = settingsPayload(form);
@@ -634,17 +639,17 @@ function updateSingleVideoControls() {
   $("#runSingleVideoButton").disabled = sending || !total;
   $("#saveAndRunButton").disabled = sending || !canCollect;
   $("#saveAndRunButton").textContent = isLinkOnly(form.creator) ? "加入大杂烩队列"
-    : hasInput ? (total > 1 ? `保存并排队 ${total} 条视频` : "保存并抓取这条视频") : "保存并抓取";
+    : hasInput ? (total > 1 ? `保存并排队 ${total} 条作品` : "保存并抓取这条作品") : "保存并抓取";
   if (sending) $("#saveAndRunButton").textContent = "处理中…";
-  $("#runSingleVideoButton").textContent = sending ? "处理中…" : (total > 1 ? `加入队列（${total} 条）` : "抓取这条视频");
+  $("#runSingleVideoButton").textContent = sending ? "处理中…" : (total > 1 ? `加入队列（${total} 条）` : "抓取这条作品");
   $("#forceCommentsButton").disabled = sending || !canCollect || !commentsEnabled || Number($("#settingsCommentMinutes").value) === 0;
-  $("#forceCommentsButton").textContent = hasInput ? "补抓这条视频评论" : "补抓当前可见评论";
+  $("#forceCommentsButton").textContent = hasInput ? "补抓这条作品的评论" : "补抓当前可见评论";
   for (const button of $("#settingsDialog").querySelectorAll("[data-close-dialog]")) button.disabled = sending;
 }
 
 function linkCount(input) {
   const links = input.replace(/\\_/g, "_").match(/https?:\/\/[^\s<>"，。！？（）()\[\]{}]+/g) || [];
-  if (!links.length) throw new Error("未找到抖音视频链接，请重新复制。");
+  if (!links.length) throw new Error("未找到抖音作品链接，请重新复制。");
   if (links.length > 20) throw new Error("每批最多20条链接，请分批加入。");
   const works = new Set();
   for (const [index, raw] of links.entries()) {
@@ -658,16 +663,21 @@ function linkCount(input) {
         works.add(`short:${path}`);
         continue;
       }
+      let workKind = "video";
       let workId;
       if (host === "douyin.com" || host === "www.douyin.com") {
-        workId = path.match(/^\/video\/(\d{15,22})$/)?.[1] || url.searchParams.get("modal_id");
+        const match = path.match(/^\/(video|note|article)\/(\d{15,22})$/);
+        workKind = match?.[1] || workKind;
+        workId = match?.[2] || url.searchParams.get("modal_id");
       } else if (host === "www.iesdouyin.com") {
-        workId = path.match(/^\/share\/video\/(\d{15,22})$/)?.[1];
+        const match = path.match(/^\/share\/(video|note|article)\/(\d{15,22})$/);
+        workKind = match?.[1] || workKind;
+        workId = match?.[2];
       }
       if (!/^\d{15,22}$/.test(workId || "")) throw new Error();
-      works.add(workId);
+      works.add(`${workKind}/${workId}`);
     } catch {
-      throw new Error(`第 ${index + 1} 个链接无效，请粘贴抖音视频链接或完整分享文案。`);
+      throw new Error(`第 ${index + 1} 个链接无效，请粘贴抖音视频或图文链接。`);
     }
   }
   return works.size;
@@ -685,7 +695,7 @@ function previewLinks() {
     try {
       const count = linkCount(input);
       form.target = {input, count};
-      preview.textContent = `已识别 ${count} 条视频链接，将归入“${form.creator.name}”。`;
+      preview.textContent = `已识别 ${count} 条作品链接，将归入“${form.creator.name}”。`;
     } catch (error) {
       preview.textContent = error.message;
       preview.dataset.error = "true";
@@ -728,7 +738,7 @@ async function submitSettings({collect = false, forceComments = false} = {}) {
   if (collect) {
     if ($("#settingsVideoUrl").value.trim() && !target) return;
     if (!target && (form.linksOnly || !form.profileReady || values.history_limit === 0)) return;
-    const action = target ? `将 ${target.count} 条视频加入“${creator.name}”队列`
+    const action = target ? `将 ${target.count} 条作品加入“${creator.name}”队列`
       : `${forceComments ? "补抓评论" : "采集作品"}：“${creator.name}”最近 ${values.history_limit} 条`;
     if (!window.confirm(`确认${action}？`)) return;
   }
@@ -836,7 +846,7 @@ async function enqueueExisting(url, redownload = false) {
   if (!creator || !url || state.actionPending) return;
   const message = redownload
     ? `确认重新下载这条视频并归入“${creator.name}”吗？\n会重新获取视频并使用已保存的评论设置；新文件验证成功前保留原文件。`
-    : `确认重试这条视频并归入“${creator.name}”吗？\n复用已保存的视频，使用已保存的评论设置继续处理。`;
+    : `确认重试这条作品并归入“${creator.name}”吗？\n复用已保存的媒体，使用已保存的评论设置继续处理。`;
   if (!window.confirm(message)) return;
   state.actionPending = true;
   renderSyncStatus();

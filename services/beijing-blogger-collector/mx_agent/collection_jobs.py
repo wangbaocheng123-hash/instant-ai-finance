@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .collection_errors import ERROR_MESSAGES, error_message, failure_code
-from .single_video import VideoLinkError
+from .single_video import WORK_PATH_PATTERN, VideoLinkError
 
 
 def now() -> str:
@@ -103,9 +103,9 @@ class CollectionJobs:
                 if active + len(added) >= 100:
                     raise VideoLinkError("队列最多等待100条，请等待部分任务完成后再添加；本批尚未加入。")
                 job_id, timestamp = uuid.uuid4().hex, now()
-                match = re.search(r"/video/(\d{15,22})$", url)
+                match = re.search(f"{WORK_PATH_PATTERN}$", url)
                 db.execute("INSERT INTO collection_jobs (id,creator_id,video_url,source_work_id,options,queued_at,updated_at) VALUES (?,?,?,?,?,?,?)",
-                    (job_id, creator_id, url, match.group(1) if match else "", json.dumps(options), timestamp, timestamp))
+                    (job_id, creator_id, url, match.group(2) if match else "", json.dumps(options), timestamp, timestamp))
                 added.append(job_id)
             receipt = {
                 "accepted": True, "creator_id": creator_id, "state": "queued",

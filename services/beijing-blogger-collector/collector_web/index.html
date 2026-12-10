@@ -12,7 +12,7 @@
     <link rel="manifest" href="/collector/manifest.webmanifest">
     <link rel="apple-touch-icon" sizes="180x180" href="/collector/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="/collector/favicon-32.png">
-    <link rel="stylesheet" href="styles.css?v=1.5.0">
+    <link rel="stylesheet" href="styles.css?v=1.5.1">
   </head>
   <body>
     <header class="topbar">
@@ -138,20 +138,20 @@
             <span>每次抓取最近多少条作品</span>
             <input id="settingsHistoryLimit" name="history_limit" type="number" min="0" max="1000" step="1" required>
           </label>
-          <p class="single-video-help">填 0 表示关闭按数量抓取，仅处理下方指定的视频链接；填写链接时，无论此处多少都只处理填写的链接。</p>
+          <p class="single-video-help">填 0 表示关闭按数量抓取。填写下方链接时，只抓取指定作品。</p>
         </section>
 
         <section class="setting-card single-video-card">
           <div>
-            <strong id="singleVideoTitle">指定视频链接</strong>
-            <p id="singleVideoHelp" class="single-video-help">可一次粘贴多条抖音视频链接或分享文案，逐条排队处理。</p>
+            <strong id="singleVideoTitle">粘贴视频或图文链接</strong>
+            <p id="singleVideoHelp" class="single-video-help">可一次粘贴多个抖音链接或分享文案，逐条排队处理。</p>
           </div>
           <label for="settingsVideoUrl">
-            <span id="singleVideoLabel">这位博主的视频链接</span>
-            <textarea id="settingsVideoUrl" rows="5" maxlength="16000" placeholder="每行一条视频链接，或粘贴多段分享文案；每批最多20条。"></textarea>
+            <span id="singleVideoLabel">这位博主的作品链接</span>
+            <textarea id="settingsVideoUrl" rows="5" maxlength="16000" placeholder="每行一条作品链接，或粘贴多段分享文案；每批最多20条。"></textarea>
           </label>
           <p id="singleVideoPreview" class="single-video-preview" role="status" aria-live="polite">请确认链接属于当前博主。识别链接不会启动采集。</p>
-          <button id="runSingleVideoButton" class="brown" type="button" disabled>只抓取这条视频</button>
+          <button id="runSingleVideoButton" class="brown" type="button" disabled>抓取这条作品</button>
           <p id="settingsFeedback" class="single-video-preview" role="status" hidden></p>
         </section>
 
@@ -172,8 +172,8 @@
           </div>
         </section>
 
-        <p class="single-video-help">0 表示不抓评论，只下载视频；5 表示进入评论阶段后最多采集 5 分钟，到时保存已采到的评论并结束。范围 0～60 分钟；抓完公开评论或达到数量上限可提前结束。保存和发送可能再需少量时间，不影响模型先生继续抓取视频。</p>
-        <div id="settingsNote" class="settings-note">指定视频沿用下方评论设置。保存设置不会开始采集；抓取前会再次确认。</div>
+        <p class="single-video-help">0 表示只下载媒体。5 表示评论阶段最多抓取 5 分钟，到时保存已采到的评论。可设 0～60 分钟。抓完公开评论或达到数量上限时会提前结束。</p>
+        <div id="settingsNote" class="settings-note">指定作品沿用评论设置。抓取前会再次确认。</div>
         <div class="dialog-actions split-actions">
           <button id="forceCommentsButton" type="button">补抓当前可见评论</button>
           <span class="action-spacer"></span>
@@ -223,6 +223,6 @@
     </dialog>
 
     <div id="toast" class="toast" role="status" hidden></div>
-    <script src="app.js?v=1.5.0" defer></script>
+    <script src="app.js?v=1.5.1" defer></script>
   </body>
 </html>

@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import queue
 import unittest
+from unittest.mock import MagicMock, patch
 
 from mx_agent.downloader_engine.douyin_core import (
+    DouyinResolver,
+    ImagePostRedirect,
     _find_aweme_with_images,
     _image_description_from_aweme,
     _image_title_from_aweme,
@@ -12,6 +16,24 @@ from mx_agent.downloader_engine.douyin_core import (
 
 
 class DouyinImageTests(unittest.TestCase):
+    def test_video_resolver_yields_only_to_matching_public_image_frame(self):
+        work_id = "7716811877876165350"
+        canonical = f"https://www.douyin.com/note/{work_id}"
+        resolver = DouyinResolver()
+        resolver.cdp = MagicMock()
+        resolver.cdp.events = queue.Queue()
+        for frame in (
+            {"url": canonical, "parentId": "embed"},
+            {"url": f"https://douyin.invalid/note/{work_id}"},
+            {"url": "https://www.douyin.com/note/7000000000000000001"},
+            {"url": canonical + "?from=share"},
+        ):
+            resolver.cdp.events.put({"method": "Page.frameNavigated", "params": {"frame": frame}})
+        with patch.object(resolver, "_start_chrome"), self.assertRaises(ImagePostRedirect) as redirected:
+            resolver.resolve(f"https://www.douyin.com/video/{work_id}", timeout=5)
+        self.assertEqual(redirected.exception.url, canonical)
+        self.assertTrue(resolver.cdp.events.empty())
+
     def test_finds_nested_image_work_and_keeps_one_original_url_per_image(self):
         work_id = "7000000000000000003"
         payload = {

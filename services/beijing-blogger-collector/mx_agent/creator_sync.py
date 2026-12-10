@@ -25,12 +25,14 @@ from .downloader_engine.comment_collector import (
 )
 from .downloader_engine.douyin_core import (
     DouyinResolver,
+    ImagePostRedirect,
     ParseError,
     download_images,
     download_video,
     inspect_mp4,
 )
 from .downloader_engine.profile_monitor import (
+    IMAGE_WORK_PATH_TYPES,
     ProfileScanner,
     ProfileVideo,
     launch_dedicated_login_browser,
@@ -856,7 +858,7 @@ class CreatorSyncService:
             if not video_url and (self.link_only or (sync_mode == "count" and count_target == 0)):
                 raise VideoLinkError("请先粘贴一条视频链接；当前设置不会扫描博主主页。")
             if video_url:
-                self._event("正在识别指定视频，只抓取这一条，不扫描博主主页。")
+                self._event("正在识别指定作品，只抓取这一条，不扫描博主主页。")
             elif start_date:
                 self._event(
                     f"正在扫描博主完整主页，只抓取 {start_date.isoformat()} 至今的视频和图文。"
@@ -881,10 +883,12 @@ class CreatorSyncService:
                 self._state["last_attempt"].update(video_url=target["video_url"], source_work_id=target["video_id"])
                 self._save_state()
                 creator = str(self.settings.source_account_name or "新博主")
+                is_image = target["video_url"].rsplit("/", 2)[1] in IMAGE_WORK_PATH_TYPES
                 videos = [ProfileVideo(
                     video_id=target["video_id"], url=target["video_url"],
-                    title=f"抖音作品_{target['video_id']}",
+                    title=f"抖音{'图文' if is_image else '作品'}_{target['video_id']}",
                     created_at=video_created_at(target["video_id"]),
+                    work_type="image" if is_image else "video",
                 )]
             else:
                 scanner = ProfileScanner(self.profile_dir, log=self._event)
@@ -1019,7 +1023,17 @@ class CreatorSyncService:
                 if should_download or video_url:
                     try:
                         download_options = {"force_redownload": True} if options.get("redownload") else {}
-                        local_video_id, was_downloaded = self._ensure_video(video, creator=creator, **download_options)
+                        try:
+                            local_video_id, was_downloaded = self._ensure_video(video, creator=creator, **download_options)
+                        except ImagePostRedirect as redirect:
+                            if not video_url:
+                                raise
+                            video = replace(
+                                video, url=redirect.url, work_type="image", title=f"抖音图文_{video.video_id}",
+                            )
+                            self._state["last_attempt"]["video_url"] = video.url
+                            self._save_state()
+                            local_video_id, was_downloaded = self._ensure_image_work(video, creator=creator)
                         if video_url:
                             self._state["last_attempt"]["local_video_id"] = local_video_id
                         if was_downloaded:

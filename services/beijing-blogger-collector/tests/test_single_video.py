@@ -12,14 +12,20 @@ from unittest.mock import MagicMock, patch
 import requests
 
 from mx_agent import creator_sync
+from mx_agent.collection_jobs import CollectionJobs
 from mx_agent.creator_sync import CreatorSyncService
-from mx_agent.single_video import VideoLinkError, normalize_video_link, resolve_video_link
+from mx_agent.downloader_engine.douyin_core import ImagePostRedirect
+from mx_agent.single_video import VideoLinkError, normalize_video_link, normalize_video_links, resolve_video_link
 from mx_agent.storage import Storage
 
 
 VIDEO_ID = "7678988051075051365"
 URL = f"https://www.douyin.com/video/{VIDEO_ID}"
 SHARE = "5.61 :4pm j@p.qE UyT:/ 06/06 35的紫金矿业包含了什么？ # 紫金矿业 https://v.douyin.com/l1Z_BDCPdMM/ 复制此链接，打开抖音搜索，直接观看视频！"
+IMAGE_ID = "7716811877876165350"
+IMAGE_URL = f"https://www.douyin.com/note/{IMAGE_ID}"
+IMAGE_SHORT_URL = "https://v.douyin.com/h0JINZ9F_jQ/"
+IMAGE_SHARE_URL = f"https://www.iesdouyin.com/share/note/{IMAGE_ID}/"
 
 
 class SingleVideoLinkTests(unittest.TestCase):
@@ -34,11 +40,26 @@ class SingleVideoLinkTests(unittest.TestCase):
 
     def test_rejects_unsupported_and_ambiguous_input(self):
         for value in ("", None, 123, "x" * 4097, "https://www.douyin.com/user/test",
-                      f"https://www.douyin.com/note/{VIDEO_ID}", "https://localhost/",
+                      "https://www.douyin.com/note/invalid-id", "https://localhost/",
                       "https://v.douyin.com.evil.invalid/link", "https://v.douyin.com:1234/abc",
                       "https://user@v.douyin.com/abc", URL + " https://v.douyin.com/abc/"):
             with self.subTest(value=str(value)[:70]), self.assertRaises(VideoLinkError):
                 normalize_video_link(value)
+
+    def test_photo_share_redirect_stays_a_photo_link(self):
+        self.assertEqual(normalize_video_links(f"{URL}\n{IMAGE_URL}\n{IMAGE_SHARE_URL}"), [URL, IMAGE_URL])
+        self.assertEqual(
+            normalize_video_link(f"https://www.iesdouyin.com/share/article/{IMAGE_ID}"),
+            f"https://www.douyin.com/article/{IMAGE_ID}",
+        )
+        response = MagicMock(status_code=302, headers={"Location": IMAGE_SHARE_URL + "?from=share"})
+        response.__enter__.return_value = response
+        with patch("mx_agent.single_video.requests.get", return_value=response) as get:
+            self.assertEqual(
+                resolve_video_link(f"投研社的图文作品 定义波段的核心 {IMAGE_SHORT_URL}"),
+                {"video_url": IMAGE_URL, "video_id": IMAGE_ID},
+            )
+        get.assert_called_once()
 
     def test_expands_share_redirect_without_loading_browser_or_body(self):
         response = MagicMock()
@@ -351,6 +372,48 @@ class SingleVideoCollectionTests(unittest.TestCase):
                 service._perform_cycle(manual=True, force_comments=False, video_url=URL, videos_only=True)
             comments.assert_not_called()
             callback.assert_called_once_with(7, service.runtime_key)
+
+    def test_photo_links_and_old_video_aliases_save_the_same_images(self):
+        old_video_url = f"https://www.douyin.com/video/{IMAGE_ID}"
+        for url in (IMAGE_URL, old_video_url):
+            with self.subTest(url=url), self.service(link_only=True) as (service, callback):
+                def execute(job):
+                    with service._execution_lock:
+                        service._perform_cycle_unlocked(
+                            manual=True, force_comments=False, video_url=job["video_url"],
+                            job_options=job["options"],
+                        )
+                    return service.status()["last_attempt"]
+
+                def download_images(_result, directory, prefix):
+                    output = directory / (prefix + "_001.jpg")
+                    output.write_bytes(b"fixture image" * 100)
+                    return [output]
+
+                jobs = CollectionJobs(service.runtime_dir / "jobs.sqlite3", execute)
+                jobs.enqueue(service.runtime_key, [url], {"comment_collect_minutes": 5})
+                self.assertEqual(jobs.snapshot()["jobs"][0]["source_work_id"], IMAGE_ID)
+                with patch.object(creator_sync, "ProfileScanner") as scanner, \
+                     patch.object(creator_sync, "DouyinResolver") as resolver, \
+                     patch.object(creator_sync, "download_images", side_effect=download_images), \
+                     patch.object(creator_sync, "download_video") as mp4, \
+                     patch.object(service, "_collect_and_merge_comments", return_value={"seen": 0, "created": 0, "updated": 0}) as comments:
+                    resolver.return_value.resolve.side_effect = ImagePostRedirect(IMAGE_URL)
+                    resolver.return_value.resolve_images.return_value = SimpleNamespace(title="定义波段的核心", description="测试图文")
+                    self.assertTrue(jobs.run_one())
+
+                self.assertEqual(resolver.return_value.resolve.call_count, int(url == old_video_url))
+                resolver.return_value.resolve_images.assert_called_once_with(IMAGE_URL, timeout=45)
+                scanner.assert_not_called()
+                mp4.assert_not_called()
+                self.assertEqual(comments.call_args.args[1].url, IMAGE_URL)
+                job = jobs.snapshot()["jobs"][0]
+                self.assertEqual(job["state"], "succeeded")
+                work = service.storage.get_video(job["local_video_id"])
+                self.assertEqual((work["source"], work["url"]), ("douyin-link-bucket-image", IMAGE_URL))
+                asset = service.storage.list_assets(job["local_video_id"])[0]
+                self.assertEqual(asset["asset_type"], "image")
+                callback.assert_called_once_with(job["local_video_id"], service.runtime_key)
 
 
 if __name__ == "__main__":

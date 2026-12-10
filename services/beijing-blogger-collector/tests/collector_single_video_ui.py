@@ -71,7 +71,7 @@ def main():
             page.locator("#settingsVideoUrl").fill(SHARE)
             page.locator("#singleVideoPreview").filter(has_text="已识别 1 条").wait_for()
             assert manager.run_requests == [], "Pasting a link must not collect"
-            assert page.locator("#saveAndRunButton").inner_text() == "保存并抓取这条视频"
+            assert page.locator("#saveAndRunButton").inner_text() == "保存并抓取这条作品"
             assert page.locator("#runSingleVideoButton").is_enabled()
             page.screenshot(path=str(preview / "desktop.png"), full_page=True)
 

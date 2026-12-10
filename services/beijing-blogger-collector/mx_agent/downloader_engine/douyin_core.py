@@ -89,6 +89,16 @@ class ParseError(RuntimeError):
     pass
 
 
+class ImagePostRedirect(ParseError):
+    def __init__(self, url: str):
+        super().__init__("抖音将该作品打开为图文。")
+        self.url = url
+
+
+class ImagePostParseTimeout(ParseError):
+    public_code = "image_parse_timeout"
+
+
 class VideoConversionError(ParseError):
     public_code = "video_conversion_failed"
 
@@ -669,6 +679,7 @@ class DouyinResolver:
         self.cdp.call("Page.navigate", {"url": navigation_url})
         self.log("正在打开公开作品页并监听媒体请求…")
 
+        expected_work = VIDEO_ID_RE.search(urlparse(navigation_url).path)
         candidates: dict[str, VideoCandidate] = {}
         request_urls: dict[str, str] = {}
         rejected = 0
@@ -738,6 +749,11 @@ class DouyinResolver:
                 frame = params.get("frame", {})
                 if not frame.get("parentId") and frame.get("url", "").startswith("http"):
                     final_url = frame["url"]
+                    landed = urlparse(final_url)
+                    image_post = re.fullmatch(r"/(?:note|article)/(\d{15,22})/?", landed.path)
+                    if (expected_work and image_post and image_post[1] == expected_work[1]
+                            and landed.scheme == "https" and landed.hostname in {"douyin.com", "www.douyin.com"}):
+                        raise ImagePostRedirect(f"https://www.douyin.com{landed.path.rstrip('/')}")
                     canonical, redirect_id = canonical_public_video_url(final_url)
                     if redirect_id and not canonical_redirect_done:
                         canonical_redirect_done = True
@@ -922,7 +938,7 @@ class DouyinResolver:
                     image_urls = _image_urls_from_aweme(aweme) or image_urls
 
         if not image_urls or (article_seen and not description):
-            raise ParseError("图文解析超时：没有取得作品正文和原图，请稍后重试。")
+            raise ImagePostParseTimeout("图文解析超时：没有取得作品正文和原图，请稍后重试。")
         cookie_rows = self.cdp.call("Network.getAllCookies").get("cookies", [])
         cookies = {row["name"]: row["value"] for row in cookie_rows if row.get("name")}
         user_agent = str(self._evaluate("navigator.userAgent") or "Mozilla/5.0")

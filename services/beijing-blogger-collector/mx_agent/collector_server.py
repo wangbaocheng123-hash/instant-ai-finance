@@ -564,10 +564,15 @@ class CollectorRuntime:
     def _work_summary(item: Mapping[str, Any]) -> dict[str, Any]:
         asset_id = max(0, int(item.get("primary_asset_id") or 0))
         asset_type = _safe_text(item.get("primary_asset_type"), 40)
+        try:
+            source_url = normalize_video_link(str(item.get("url") or ""))
+        except VideoLinkError:
+            source_url = ""
         return {
             "id": max(0, int(item.get("id") or 0)),
             "platform": _safe_text(item.get("source"), 40),
             "source_work_id": _safe_text(item.get("source_video_id"), 100),
+            "source_url": source_url,
             "creator": _safe_text(item.get("author"), 120),
             "title": _safe_text(item.get("active_title") or item.get("title"), 500),
             "description": _safe_text(item.get("description"), 2000),
