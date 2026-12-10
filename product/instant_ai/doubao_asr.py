@@ -9,6 +9,7 @@ import tempfile
 import time
 import uuid
 import wave
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
@@ -62,18 +63,55 @@ def transcribe_video(source: Path, work_id: int, *, scope: str = "model-mr", max
     return _transcription_result(result)
 
 
-def extract_recording(source: Path, audio_path: Path, *, max_duration_seconds: int | None) -> tuple[int, int]:
+def extract_recording(
+    source: Path,
+    audio_path: Path,
+    *,
+    max_duration_seconds: int | None,
+    allow_aac_padding: bool = False,
+) -> tuple[int, int]:
     source = source.resolve()
     if not source.is_file():
         raise DoubaoAsrUnavailable("这条作品没有可识别的本地视频。")
-    _extract_audio(_find_ffmpeg(), source, audio_path)
+    ffmpeg = _find_ffmpeg()
+    _extract_audio(ffmpeg, source, audio_path)
     with wave.open(str(audio_path), "rb") as audio:
         frames, rate = audio.getnframes(), audio.getframerate()
+    if (allow_aac_padding and max_duration_seconds is not None
+            and 0 < frames - max_duration_seconds * rate <= rate // 4
+            and _is_aac_padding_at_limit(source, frames, rate, max_duration_seconds)):
+        _extract_audio(ffmpeg, source, audio_path, duration_seconds=max_duration_seconds)
+        with wave.open(str(audio_path), "rb") as audio:
+            frames, rate = audio.getnframes(), audio.getframerate()
     if max_duration_seconds is not None and frames > max_duration_seconds * rate:
         raise DoubaoAsrUnavailable(f"视频超过{math.ceil(max_duration_seconds / 60)}分钟识别时长上限，未提交付费识别。", code="duration_limit", stage="extract")
     if frames <= 0 or audio_path.stat().st_size > 100 * 1024 * 1024:
         raise DoubaoAsrUnavailable("提取后的音频为空或超过100MB。", code="extract_failed", stage="extract")
     return frames, rate
+
+
+def _is_aac_padding_at_limit(source: Path, frames: int, rate: int, limit: int) -> bool:
+    """Confirm the extra samples fit one AAC packet past the declared track."""
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "a",
+             "-show_entries", "stream=codec_name,duration_ts,time_base,sample_rate:format=duration",
+             "-of", "json", str(source)],
+            capture_output=True, text=True, timeout=10, check=True,
+        )
+        media = json.loads(result.stdout)
+        streams = media["streams"]
+        if len(streams) != 1 or streams[0]["codec_name"] != "aac":
+            return False
+        track = streams[0]
+        duration = int(track["duration_ts"]) * Fraction(track["time_base"])
+        file_duration = Fraction(media["format"]["duration"])
+        padding = Fraction(frames, rate) - duration
+        # One sample allows for rounding when FFmpeg resamples the track.
+        packet = Fraction(1024, int(track["sample_rate"])) + Fraction(1, rate)
+        return 0 < file_duration <= limit and 0 < duration <= limit and 0 < padding <= packet
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, ZeroDivisionError):
+        return False
 
 
 def submit_recording(audio_path: Path, work_id: int, task_id: str, *, scope: str, ttl: int,
@@ -184,10 +222,14 @@ def _find_ffmpeg() -> str:
     return candidate
 
 
-def _extract_audio(ffmpeg: str, source: Path, output: Path) -> None:
+def _extract_audio(ffmpeg: str, source: Path, output: Path, *, duration_seconds: int | None = None) -> None:
+    command = [ffmpeg, "-y", "-i", str(source), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
+    if duration_seconds is not None:
+        command.extend(["-t", str(duration_seconds)])
+    command.append(str(output))
     try:
         result = subprocess.run(
-            [ffmpeg, "-y", "-i", str(source), "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(output)],
+            command,
             capture_output=True,
             text=True,
             encoding="utf-8",

@@ -50,7 +50,7 @@ async function main() {
         const phase = state === 'done' ? 'complete' : !asrMode && repairPhase === 'keywords' ? 'keywords' : 'asr';
         const speech = state === 'done' || phase === 'keywords'
           ? { state: 'done', message: '已完成或复用已有原文' }
-          : state === 'running' ? { state, message: '已完成 1/3 段 · 豆包识别中 2 段' } : { state: 'queued', message: '等待串行处理' };
+          : state === 'running' ? { state, message: '已完成 1/6 段 · 豆包识别中 5 段' } : { state: 'queued', message: '等待串行处理' };
         const keywords = asrMode
           ? { state: 'skipped', message: '本次只识别原文' }
           : phase === 'keywords' ? { state: 'running', message: '处理中' }
@@ -61,7 +61,7 @@ async function main() {
           steps: { asr: speech, keywords },
         }] : [];
         return { enabled, failures: 0, enabled_since: enabled ? 1 : 0, last_reconciled: enabled ? Math.floor(Date.now() / 1000) : 0,
-          worker_running: true, worker_last_seen: Math.floor(Date.now() / 1000), daily_call_limit: 20, max_video_minutes: 25,
+          worker_running: true, worker_last_seen: Math.floor(Date.now() / 1000), daily_call_limit: 20, max_video_minutes: 30,
           speech_configured: true, keywords_configured: true,
           summary: { queued: state === 'queued' ? 1 : 0, running: state === 'running' ? 1 : 0, done: state === 'done' ? 1 : 0, configuration: 0, review: 0, quota: 0, conflict: 0, total: item.length }, items: item };
       };
@@ -98,7 +98,7 @@ async function main() {
       await page.waitForFunction(() => window.ready);
       await page.locator('[data-blogger-action="open-creator"]').first().click();
       assert.match(await page.locator('.blogger-processing').innerText(), /自动处理已关闭/);
-      await page.getByText(/每条最多 25 分钟/).waitFor();
+      await page.getByText(/每条最多 30 分钟/).waitFor();
       await page.getByRole('button', { name: '手动开启' }).click();
       await page.getByText('自动处理已开启', { exact: true }).waitFor();
       assert.equal(processingPosts, 1);
@@ -109,7 +109,7 @@ async function main() {
       await page.getByRole('button', { name: '视频原文', exact: true }).click();
       await page.locator('#blogger-video-text').waitFor();
       repairPhase = 'recognizing';
-      await page.getByText('已完成 1/3 段 · 豆包识别中 2 段', { exact: true }).waitFor({ timeout: 7_000 });
+      await page.getByText('已完成 1/6 段 · 豆包识别中 5 段', { exact: true }).waitFor({ timeout: 7_000 });
       await page.locator('.blogger-processing').scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(output, `blogger-segments-${width}.png`), fullPage: true });
       repairPhase = 'keywords';

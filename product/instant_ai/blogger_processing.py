@@ -24,7 +24,7 @@ from .asr_audio import ASR_AUDIO_STORES
 
 
 DAILY_CALL_LIMIT = 20
-MAX_VIDEO_SECONDS = 25 * 60
+MAX_VIDEO_SECONDS = 30 * 60
 AUTO_POLICY_VERSION = 1
 MESSAGES = {
     "queued": "等待串行处理",

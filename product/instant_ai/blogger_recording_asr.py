@@ -35,7 +35,9 @@ def recognize(
     if batch is None or any(_needs_submission(part) for part in batch["parts"]):
         with tempfile.TemporaryDirectory(prefix="instant-ai-blogger-asr-") as temp:
             audio = Path(temp) / "recording.wav"
-            frames, rate = doubao_asr.extract_recording(source, audio, max_duration_seconds=max_duration_seconds)
+            frames, rate = doubao_asr.extract_recording(
+                source, audio, max_duration_seconds=max_duration_seconds, allow_aac_padding=True,
+            )
             if batch is None:
                 cap = SEGMENT_SECONDS * rate
                 count = (frames + cap - 1) // cap

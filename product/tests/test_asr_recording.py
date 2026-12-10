@@ -3,6 +3,8 @@ from __future__ import annotations
 import http.client
 import hashlib
 import json
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -117,10 +119,10 @@ class RecordingTests(unittest.TestCase):
         self.assertEqual(result["text"], "合成结果")
         self.assertTrue(all(call.args[0] == doubao_asr.ASR_QUERY_URL for call in post.call_args_list))
 
-    def test_blogger_limit_accepts_exactly_25_minutes_and_rejects_longer_audio(self):
+    def test_blogger_limit_accepts_exactly_30_minutes_and_rejects_longer_audio(self):
         output = self.root / "recording.wav"
         rate = 16000
-        exact = 25 * 60 * rate
+        exact = 30 * 60 * rate
         for extra_frames in (0, 1):
             with self.subTest(extra_frames=extra_frames):
                 frames = exact + extra_frames
@@ -133,6 +135,7 @@ class RecordingTests(unittest.TestCase):
                 def check_duration():
                     return doubao_asr.extract_recording(
                         self.wave, output, max_duration_seconds=blogger_processing.MAX_VIDEO_SECONDS,
+                        allow_aac_padding=True,
                     )
 
                 with patch.object(doubao_asr, "_find_ffmpeg", return_value="ffmpeg"), \
@@ -143,6 +146,27 @@ class RecordingTests(unittest.TestCase):
                         self.assertEqual(rejected.exception.code, "duration_limit")
                     else:
                         self.assertEqual(check_duration(), (exact, rate))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg/ffprobe unavailable")
+    def test_aac_tail_padding_is_accepted_only_at_declared_time_limit(self):
+        for duration in ("2", "2.005"):
+            with self.subTest(duration=duration):
+                source = self.root / f"aac-{duration}.mp4"
+                subprocess.run(
+                    ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+                     "-t", duration, "-c:a", "aac", str(source)],
+                    check=True, capture_output=True, timeout=15,
+                )
+                output = self.root / "decoded.wav"
+                if duration == "2":
+                    frames, rate = doubao_asr.extract_recording(source, output, max_duration_seconds=2, allow_aac_padding=True)
+                    self.assertEqual(frames, 2 * rate)
+                    with wave.open(str(output), "rb") as audio:
+                        self.assertEqual(audio.getnframes(), frames)
+                else:
+                    with self.assertRaises(doubao_asr.DoubaoAsrUnavailable) as rejected:
+                        doubao_asr.extract_recording(source, output, max_duration_seconds=2, allow_aac_padding=True)
+                    self.assertEqual(rejected.exception.code, "duration_limit")
 
 
 class BloggerAsrQueueTests(unittest.TestCase):
@@ -158,7 +182,7 @@ class BloggerAsrQueueTests(unittest.TestCase):
 
     @staticmethod
     def _synthetic_recording(seconds):
-        def extract(_source, output, *, max_duration_seconds):
+        def extract(_source, output, *, max_duration_seconds, allow_aac_padding=False):
             if seconds > max_duration_seconds:
                 raise AssertionError("unexpected fixture duration")
             with wave.open(str(output), "wb") as audio:
@@ -349,7 +373,12 @@ class BloggerAsrQueueTests(unittest.TestCase):
         self.assertEqual(self.library.saved_transcription(self.key)["text"], "1\n2\n3\n4")
 
     def test_retry_of_previously_too_long_video_saves_all_five_parts_in_order(self):
-        duration = 1284
+        self._check_duration_retry(duration=1284, previous_limit=20 * 60, expected_parts=5)
+
+    def test_retry_of_half_hour_video_saves_all_six_parts_in_order(self):
+        self._check_duration_retry(duration=30 * 60, previous_limit=25 * 60, expected_parts=6)
+
+    def _check_duration_retry(self, *, duration, previous_limit, expected_parts):
         job_id = self.processor.request_pipeline(self.key)["job_id"]
         segment_ids, frame_counts = [], []
         make_recording = self._synthetic_recording(duration)
@@ -370,23 +399,28 @@ class BloggerAsrQueueTests(unittest.TestCase):
                 patch.object(doubao_asr, "revoke_recording"), \
                 patch.object(blogger_processing.model_mr_keywords, "is_configured", return_value=False), \
                 patch.object(doubao_asr, "query_recording", side_effect=lambda task, **_: ("done", str(segment_ids.index(task) + 1))):
-            with patch.object(blogger_processing, "MAX_VIDEO_SECONDS", 20 * 60):
+            with patch.object(blogger_processing, "MAX_VIDEO_SECONDS", previous_limit):
                 self.assertTrue(self.processor.process_one())
             self.assertFalse(self.processor.process_one())
             submissions.assert_not_called()
             old = self.processor.work_status(self.key)
             self.assertEqual((old["state"], old["error_code"], old["has_remote_task"]), ("review", "duration_limit", False))
-            self.assertIn("当前每条最长 25 分钟", old["error_message"])
-            self.assertEqual(self.processor.status()["max_video_minutes"], 25)
+            self.assertIn("当前每条最长 30 分钟", old["error_message"])
+            self.assertEqual(self.processor.status()["max_video_minutes"], 30)
 
             self.processor.retry(job_id)
             self.assertTrue(self.processor.process_one())
 
-        self.assertEqual(len(segment_ids), 5)
+        self.assertEqual(len(segment_ids), expected_parts)
+        self.assertEqual(len(set(segment_ids)), expected_parts)
         self.assertEqual(sum(frame_counts), duration * 16000)
         self.assertLessEqual(max(frame_counts), 5 * 60 * 16000)
-        self.assertEqual(self.library.processing_detail(self.key)["video_text"]["text"], "1\n2\n3\n4\n5")
-        self.assertEqual(self.processor.work_status(self.key)["asr_progress"]["complete"], 5)
+        self.assertLessEqual(max(frame_counts) - min(frame_counts), 1)
+        expected_text = "\n".join(str(part) for part in range(1, expected_parts + 1))
+        self.assertEqual(self.library.processing_detail(self.key)["video_text"]["text"], expected_text)
+        self.assertEqual(self.processor.work_status(self.key)["asr_progress"]["complete"], expected_parts)
+        with self.processor.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM calls WHERE job_id=?", (job_id,)).fetchone()[0], expected_parts)
 
     def test_old_review_has_no_invented_cause_and_mcp_diagnostics_do_not_create_queue(self):
         from instant_ai.blogger_library import BloggerLibrary
