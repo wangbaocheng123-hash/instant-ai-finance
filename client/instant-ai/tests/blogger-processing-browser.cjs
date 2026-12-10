@@ -61,7 +61,7 @@ async function main() {
           steps: { asr: speech, keywords },
         }] : [];
         return { enabled, failures: 0, enabled_since: enabled ? 1 : 0, last_reconciled: enabled ? Math.floor(Date.now() / 1000) : 0,
-          worker_running: true, worker_last_seen: Math.floor(Date.now() / 1000), daily_call_limit: 20, max_video_minutes: 20,
+          worker_running: true, worker_last_seen: Math.floor(Date.now() / 1000), daily_call_limit: 20, max_video_minutes: 25,
           speech_configured: true, keywords_configured: true,
           summary: { queued: state === 'queued' ? 1 : 0, running: state === 'running' ? 1 : 0, done: state === 'done' ? 1 : 0, configuration: 0, review: 0, quota: 0, conflict: 0, total: item.length }, items: item };
       };
@@ -98,6 +98,7 @@ async function main() {
       await page.waitForFunction(() => window.ready);
       await page.locator('[data-blogger-action="open-creator"]').first().click();
       assert.match(await page.locator('.blogger-processing').innerText(), /自动处理已关闭/);
+      await page.getByText(/每条最多 25 分钟/).waitFor();
       await page.getByRole('button', { name: '手动开启' }).click();
       await page.getByText('自动处理已开启', { exact: true }).waitFor();
       assert.equal(processingPosts, 1);

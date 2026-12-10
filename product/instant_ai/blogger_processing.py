@@ -24,7 +24,7 @@ from .asr_audio import ASR_AUDIO_STORES
 
 
 DAILY_CALL_LIMIT = 20
-MAX_VIDEO_SECONDS = 1200
+MAX_VIDEO_SECONDS = 25 * 60
 AUTO_POLICY_VERSION = 1
 MESSAGES = {
     "queued": "等待串行处理",
@@ -296,7 +296,7 @@ class BloggerProcessor:
         value = value if isinstance(value, dict) else {}
         code = str(value.get("code") or "")
         labels = {
-            "duration_limit": "视频超过20分钟上限，未提交识别。",
+            "duration_limit": f"上次因时长超限停在音频提取。当前每条最长 {MAX_VIDEO_SECONDS // 60} 分钟。",
             "extract_failed": "音频提取失败或超时，未提交识别。",
             "request_timeout": "语音接口连接超时；任务保留，未自动重新提交。",
             "result_timeout": "识别等待超时；任务保留，核对后继续查询。",

@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import test_blogger_library as fixtures
-from instant_ai import blogger_recording_asr, doubao_asr
+from instant_ai import blogger_processing, blogger_recording_asr, doubao_asr
 from instant_ai.asr_audio import AsrAudioStore
 from instant_ai.blogger_processing import BloggerProcessor
 from instant_ai.server import InstantAIHandler
@@ -116,6 +116,33 @@ class RecordingTests(unittest.TestCase):
             result = doubao_asr.resume_transcription(str(uuid.uuid4()), 900)
         self.assertEqual(result["text"], "合成结果")
         self.assertTrue(all(call.args[0] == doubao_asr.ASR_QUERY_URL for call in post.call_args_list))
+
+    def test_blogger_limit_accepts_exactly_25_minutes_and_rejects_longer_audio(self):
+        output = self.root / "recording.wav"
+        rate = 16000
+        exact = 25 * 60 * rate
+        for extra_frames in (0, 1):
+            with self.subTest(extra_frames=extra_frames):
+                frames = exact + extra_frames
+
+                def extract(_ffmpeg, _video, path):
+                    with wave.open(str(path), "wb") as audio:
+                        audio.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+                        audio.writeframes(b"\0\0" * frames)
+
+                def check_duration():
+                    return doubao_asr.extract_recording(
+                        self.wave, output, max_duration_seconds=blogger_processing.MAX_VIDEO_SECONDS,
+                    )
+
+                with patch.object(doubao_asr, "_find_ffmpeg", return_value="ffmpeg"), \
+                        patch.object(doubao_asr, "_extract_audio", side_effect=extract):
+                    if extra_frames:
+                        with self.assertRaises(doubao_asr.DoubaoAsrUnavailable) as rejected:
+                            check_duration()
+                        self.assertEqual(rejected.exception.code, "duration_limit")
+                    else:
+                        self.assertEqual(check_duration(), (exact, rate))
 
 
 class BloggerAsrQueueTests(unittest.TestCase):
@@ -320,6 +347,46 @@ class BloggerAsrQueueTests(unittest.TestCase):
             self.assertTrue(self.processor.process_one())
         self.assertEqual(len(ids), 4)
         self.assertEqual(self.library.saved_transcription(self.key)["text"], "1\n2\n3\n4")
+
+    def test_retry_of_previously_too_long_video_saves_all_five_parts_in_order(self):
+        duration = 1284
+        job_id = self.processor.request_pipeline(self.key)["job_id"]
+        segment_ids, frame_counts = [], []
+        make_recording = self._synthetic_recording(duration)
+
+        def extract(_ffmpeg, source, path):
+            make_recording(source, path, max_duration_seconds=duration)
+
+        def submit(path, _work_id, task_id, *, checkpoint, **_):
+            checkpoint()
+            segment_ids.append(task_id)
+            with wave.open(str(path), "rb") as audio:
+                frame_counts.append(audio.getnframes())
+
+        with patch.object(doubao_asr, "is_configured", return_value=True), \
+                patch.object(doubao_asr, "_find_ffmpeg", return_value="ffmpeg"), \
+                patch.object(doubao_asr, "_extract_audio", side_effect=extract), \
+                patch.object(doubao_asr, "submit_recording", side_effect=submit) as submissions, \
+                patch.object(doubao_asr, "revoke_recording"), \
+                patch.object(blogger_processing.model_mr_keywords, "is_configured", return_value=False), \
+                patch.object(doubao_asr, "query_recording", side_effect=lambda task, **_: ("done", str(segment_ids.index(task) + 1))):
+            with patch.object(blogger_processing, "MAX_VIDEO_SECONDS", 20 * 60):
+                self.assertTrue(self.processor.process_one())
+            self.assertFalse(self.processor.process_one())
+            submissions.assert_not_called()
+            old = self.processor.work_status(self.key)
+            self.assertEqual((old["state"], old["error_code"], old["has_remote_task"]), ("review", "duration_limit", False))
+            self.assertIn("当前每条最长 25 分钟", old["error_message"])
+            self.assertEqual(self.processor.status()["max_video_minutes"], 25)
+
+            self.processor.retry(job_id)
+            self.assertTrue(self.processor.process_one())
+
+        self.assertEqual(len(segment_ids), 5)
+        self.assertEqual(sum(frame_counts), duration * 16000)
+        self.assertLessEqual(max(frame_counts), 5 * 60 * 16000)
+        self.assertEqual(self.library.processing_detail(self.key)["video_text"]["text"], "1\n2\n3\n4\n5")
+        self.assertEqual(self.processor.work_status(self.key)["asr_progress"]["complete"], 5)
 
     def test_old_review_has_no_invented_cause_and_mcp_diagnostics_do_not_create_queue(self):
         from instant_ai.blogger_library import BloggerLibrary
