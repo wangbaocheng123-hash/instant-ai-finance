@@ -1,18 +1,20 @@
 import type { ModelMrWork } from './types';
 /*! hls.js 1.7.4 — Apache-2.0; full license and notices: /hls-js-license.txt */
-type AudioWork = Pick<ModelMrWork, 'id' | 'title'> & Partial<Pick<ModelMrWork, 'published_at' | 'sequence_number'>>;
+type AudioWork = Pick<ModelMrWork, 'title'> & Partial<Pick<ModelMrWork, 'published_at' | 'sequence_number'>>
+  & { id: number | string; artist?: string };
 type QueueTrack = AudioWork & { start: number; end: number; intro_seconds: number; body_offset: number };
 type Playback = {
   audio: HTMLAudioElement; hls: import('hls.js').default | null; token: string | null;
   work: AudioWork; track: QueueTrack | null; next: boolean; minutes: number; limit: number; offset: number;
   reading: boolean; readAt: number; disposed: boolean; heard: number; lastTime: number;
 };
-type Transition = { target: Playback; origin: Playback; workId: number; heard: number; attempts: number;
+type Transition = { target: Playback; origin: Playback; workId: AudioWork['id']; heard: number; attempts: number;
   playRequested: boolean; readyPlaying: boolean; wasPaused: boolean; timeout: ReturnType<typeof setTimeout> };
 
 /** List refreshes preserve the player. Settings prepare a muted successor while
  * the audible recording continues, then align it before handing over. */
 export class ModelMrAudioPlayer {
+  private static owner: ModelMrAudioPlayer | null = null;
   readonly element = document.createElement('section');
   private readonly title = document.createElement('strong');
   private readonly status = document.createElement('p');
@@ -24,7 +26,7 @@ export class ModelMrAudioPlayer {
   private transition: Transition | null = null;
   private ownsSession = false;
 
-  constructor() {
+  constructor(private readonly scope: 'model-mr' | 'blogger' = 'model-mr') {
     this.element.className = 'model-audio-player';
     this.element.hidden = true;
     this.element.setAttribute('aria-label', '作品音频播放器');
@@ -63,7 +65,7 @@ export class ModelMrAudioPlayer {
     hint.textContent = '点击哪条，就从哪条开头听；调整连播或定时会保持当前内容和暂停状态。下一条开始前报读日期和序号。定时按播放进度跨作品累计，暂停不计时，切换连播不重新计时。请保持联网。';
     this.element.append(heading, this.slot, settings, continuous, this.status, hint);
     document.addEventListener('play', event => {
-      if (event.target instanceof HTMLVideoElement && this.ownsSession) this.pauseForVideo();
+      if (event.target instanceof HTMLVideoElement && ModelMrAudioPlayer.owner === this) this.pauseForVideo();
     }, true);
   }
 
@@ -137,7 +139,7 @@ export class ModelMrAudioPlayer {
   private load(context: Playback): void {
     const { audio, token } = context;
     if (!token) {
-      audio.src = `/media/model-mr/works/${context.work.id}/audio`;
+      audio.src = `/media/${this.scope}/works/${context.work.id}/audio`;
       this.prepareOrStart(context);
       return;
     }
@@ -146,7 +148,7 @@ export class ModelMrAudioPlayer {
     const query = new URLSearchParams({ start: String(context.work.id), minutes: String(context.minutes),
       offset: context.offset.toFixed(3), seconds: context.limit.toFixed(3), codec: native || aac ? 'aac' : 'mp3',
       next: context.next ? '1' : '0', intro: '0' });
-    const url = `/media/model-mr/audio-queues/${token}/index.m3u8?${query}`;
+    const url = `/media/${this.scope}/audio-queues/${token}/index.m3u8?${query}`;
     if (native) {
       audio.src = url;
       this.prepareOrStart(context);
@@ -348,12 +350,12 @@ export class ModelMrAudioPlayer {
     context.readAt = Date.now();
     try {
       const position = context.audio.currentTime;
-      const response = await fetch(`/api/model-mr/audio-queues/${context.token}/state?position=${position.toFixed(3)}`,
+      const response = await fetch(`/api/${this.scope}/audio-queues/${context.token}/state?position=${position.toFixed(3)}`,
         { credentials: 'same-origin', cache: 'no-store' });
       if (!response.ok) return;
       const state = await response.json() as { current: QueueTrack | null; skipped: number };
       if (context !== this.active || !state.current || Math.abs(position - context.audio.currentTime) > 1) return;
-      context.work = state.current;
+      context.work = { ...state.current, artist: context.work.artist };
       context.track = state.current;
       this.renderTitle(context);
       this.tryHandoff();
@@ -363,11 +365,17 @@ export class ModelMrAudioPlayer {
 
   private setMediaSession(): void {
     const context = this.active;
-    if (!context || !('mediaSession' in navigator)) return;
+    if (!context) return;
+    if (ModelMrAudioPlayer.owner !== this) {
+      ModelMrAudioPlayer.owner?.pauseForVideo();
+      ModelMrAudioPlayer.owner = this;
+    }
+    if (!('mediaSession' in navigator)) return;
     try {
+      const artist = context.work.artist || '模型先生';
       if (typeof MediaMetadata !== 'undefined') navigator.mediaSession.metadata = new MediaMetadata({
-        title: context.next ? '模型先生 · 顺序收听（每条语音报读日期和序号）' : context.work.title,
-        artist: '模型先生', album: '即时 AI · 作品音频',
+        title: context.next ? `${artist} · 顺序收听（每条语音报读日期和序号）` : context.work.title,
+        artist, album: '即时 AI · 作品音频',
       });
       const handlers: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
         play: () => { if (this.active) this.start(this.active); },
@@ -403,6 +411,7 @@ export class ModelMrAudioPlayer {
   }
 
   private releaseMediaSession(): void {
+    if (ModelMrAudioPlayer.owner === this) ModelMrAudioPlayer.owner = null;
     if (!this.ownsSession) return;
     try {
       for (const action of ['play', 'pause', 'stop', 'seekbackward', 'seekforward', 'seekto'] as MediaSessionAction[]) {

@@ -43,6 +43,14 @@ export const instantApi = {
   bloggerWork: (workKey: string) => request<BloggerWorkDetail>(
     `/api/blogger-library/works/${encodeURIComponent(workKey)}`,
   ),
+  bloggerLearning: (creatorId: string) => request<ModelMrLearningState<string>>(
+    `/api/blogger-library/creators/${encodeURIComponent(creatorId)}/learning`,
+  ),
+  saveBloggerLearned: (creatorId: string, workKey: string, learned: boolean, revision: number) =>
+    request<ModelMrLearningState<string>>(
+      `/api/blogger-library/creators/${encodeURIComponent(creatorId)}/works/${encodeURIComponent(workKey)}/learned`,
+      { method: 'POST', body: JSON.stringify({ learned, expected_revision: revision }) },
+    ),
   saveBloggerTitle: (workKey: string, title: string) => request<{ ok: boolean; title: string; saved: boolean; mode: string }>(`/api/blogger-library/works/${encodeURIComponent(workKey)}/title`, {
     method: 'POST',
     body: JSON.stringify({ title }),

@@ -424,7 +424,9 @@ img { display: block; }
 .blogger-panel { --panel-accent: #0f8a7b; }
 .blogger-header { border-top-color: #0f8a7b; }
 .blogger-body { background: #f5f9f8; }
+.blogger-view-host { min-height: 100%; }
 .blogger-view { min-height: 100%; padding: 12px; }
+.blogger-view > .model-learning-toolbar { margin-bottom: 10px; border: 1px solid #dce8df; border-radius: 9px; }
 .blogger-view > .blogger-processing { margin-top: 12px; }
 .blogger-creator-switch { display: flex; gap: 7px; margin-bottom: 10px; overflow-x: auto; padding: 2px 1px 6px; scrollbar-width: thin; }
 .blogger-creator-switch button, .blogger-add-creator { flex: 0 0 auto; min-height: 38px; display: inline-flex; align-items: center; justify-content: center; padding: 8px 11px; border: 1px solid #cfe0dc; border-radius: 8px; background: #fff; color: #176e63; cursor: pointer; font-size: 11px; font-weight: 700; text-decoration: none; white-space: nowrap; }
@@ -441,6 +443,10 @@ img { display: block; }
 .blogger-card-list { display: grid; grid-template-columns: 1fr; gap: 8px; }
 .blogger-card { width: 100%; min-width: 0; min-height: 76px; display: grid; grid-template-columns: minmax(0, 1fr) auto 22px; align-items: center; gap: 10px; padding: 12px 11px; border: 1px solid #dce6e4; border-left: 3px solid #55a79c; border-radius: 9px; background: #fff; cursor: pointer; text-align: left; }
 .blogger-card:hover { border-color: #9bc7c1; background: #f9fcfb; }
+.blogger-work-item { min-width: 0; padding: 0; }
+.blogger-work-item > .blogger-card { border: 0; }
+.blogger-work-item > .blogger-work-actions { margin: 0; padding: 0 11px 10px; }
+.blogger-work-item .model-work-actions button, .blogger-work-detail .model-work-actions button { min-height: 44px; }
 .blogger-card-main { min-width: 0; }
 .blogger-card h3 { margin: 0; overflow: hidden; color: #1e302e; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.45; }
 .blogger-card p { margin: 5px 0 0; overflow: hidden; color: #75827f; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }

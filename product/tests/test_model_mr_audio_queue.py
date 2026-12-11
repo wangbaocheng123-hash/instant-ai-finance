@@ -20,7 +20,7 @@ from unittest.mock import patch
 from instant_ai.auth import OwnerAuth, configure_owner
 from instant_ai.model_mr import ModelMrClient, ModelMrUnavailable
 from instant_ai.model_mr_audio import ModelMrAudioUnavailable
-from instant_ai.model_mr_audio_queue import ModelMrAudioQueues
+from instant_ai.model_mr_audio_queue import ModelMrAudioQueues, prepare_queue_work
 from instant_ai.model_mr_speech import (
     ModelMrSpeechUnavailable, announcement_text, chinese_number, ensure_speech_engine,
 )
@@ -159,6 +159,21 @@ class AudioQueueTests(unittest.TestCase):
         self.assertAlmostEqual(session.elapsed, 900, delta=.1)
         self.assertEqual(session.tracks[0]['body_offset'], 12.5)
         self.assertEqual(len(session.tracks), 1)
+
+    def test_companion_mp3_is_segmented_from_offset_without_preparing_the_full_track(self):
+        source = self.root / 'companion.mp3'
+        subprocess.run(
+            ['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=5', '-c:a', 'libmp3lame', str(source)],
+            check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        work = {"source": source, "published_at": "2026-12-11", "sequence_number": 1}
+        with patch('instant_ai.model_mr_audio_queue.prepare_model_mr_audio', side_effect=AssertionError("full encode")):
+            for codec in ('aac', 'mp3'):
+                with self.subTest(codec=codec):
+                    directory, manifest = prepare_queue_work(work, self.root, codec, 2.5, 1, False)
+                    self.assertEqual(manifest["body_offset"], 2.5)
+                    self.assertAlmostEqual(manifest["duration"], 1, delta=.1)
+                    self.assertEqual((directory / manifest["segments"][0]["filename"]).read_bytes()[0], 0x47)
 
     def test_voice_failure_does_not_silently_drop_announcement_or_advance(self):
         with patch('instant_ai.model_mr_audio_queue.synthesize_announcement', side_effect=ModelMrSpeechUnavailable('synthetic failure')):

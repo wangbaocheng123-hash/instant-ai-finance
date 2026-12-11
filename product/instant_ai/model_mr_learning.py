@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -16,12 +17,18 @@ class ModelMrLearningConflict(ValueError):
 
 
 class ModelMrLearningStore:
+    _WORK_ID_COLUMN = "INTEGER PRIMARY KEY CHECK (work_id > 0)"
+
     def __init__(self, path: Path) -> None:
         self.path = path
 
     @staticmethod
-    def validate(work_id: object, learned: object, expected_revision: object) -> None:
-        if type(work_id) is not int or not 0 < work_id <= MAX_SAFE_INTEGER:
+    def _valid_work_id(work_id: object) -> bool:
+        return type(work_id) is int and 0 < work_id <= MAX_SAFE_INTEGER
+
+    @classmethod
+    def validate(cls, work_id: object, learned: object, expected_revision: object) -> None:
+        if not cls._valid_work_id(work_id):
             raise ValueError("作品编号无效。")
         if type(learned) is not bool:
             raise ValueError("已学标记必须为布尔值。")
@@ -44,7 +51,7 @@ class ModelMrLearningStore:
                 connection.execute("BEGIN")
                 return self._state(connection)
 
-    def set_learned(self, work_id: int, learned: bool, expected_revision: int) -> dict[str, Any]:
+    def set_learned(self, work_id: int | str, learned: bool, expected_revision: int) -> dict[str, Any]:
         self.validate(work_id, learned, expected_revision)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path, timeout=10)) as connection:
@@ -54,7 +61,10 @@ class ModelMrLearningStore:
                 connection.execute("BEGIN IMMEDIATE")
                 connection.execute("CREATE TABLE IF NOT EXISTS learning_state (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL CHECK (revision >= 0))")
                 connection.execute("INSERT OR IGNORE INTO learning_state (id, revision) VALUES (1, 0)")
-                connection.execute("CREATE TABLE IF NOT EXISTS learned_works (work_id INTEGER PRIMARY KEY CHECK (work_id > 0), marked_revision INTEGER NOT NULL UNIQUE CHECK (marked_revision > 0))")
+                connection.execute(
+                    f"CREATE TABLE IF NOT EXISTS learned_works (work_id {self._WORK_ID_COLUMN}, "
+                    "marked_revision INTEGER NOT NULL UNIQUE CHECK (marked_revision > 0))"
+                )
                 connection.commit()
                 connection.execute("BEGIN IMMEDIATE")
                 state = self._state(connection)
@@ -72,3 +82,11 @@ class ModelMrLearningStore:
                     connection.execute("DELETE FROM learned_works WHERE work_id = ?", (work_id,))
                 connection.execute("UPDATE learning_state SET revision = ? WHERE id = 1", (revision,))
                 return self._state(connection)
+
+
+class BloggerLearningStore(ModelMrLearningStore):
+    _WORK_ID_COLUMN = "TEXT PRIMARY KEY NOT NULL CHECK (length(work_id) = 64)"
+
+    @staticmethod
+    def _valid_work_id(work_id: object) -> bool:
+        return isinstance(work_id, str) and re.fullmatch(r"[0-9a-f]{64}", work_id) is not None

@@ -70,9 +70,10 @@ async function main() {
         const pathname = new URL(route.request().url()).pathname;
         const json = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify(data) });
         if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/styles.css"><div id="root"></div><script type="module">import {BloggerPanel} from "/BloggerPanel.js";const panel=new BloggerPanel();document.querySelector("#root").append(panel.element);panel.element.hidden=false;await panel.refresh();window.ready=true;</script>' });
-        if (['/BloggerPanel.js', '/ModelMrComments.js', '/api.js', '/styles.css'].includes(pathname)) return route.fulfill({ contentType: pathname.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.join(compiled, pathname.slice(1)), 'utf8') });
+        if (['/BloggerPanel.js', '/ModelMrAudioPlayer.js', '/ModelMrComments.js', '/api.js', '/styles.css'].includes(pathname)) return route.fulfill({ contentType: pathname.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.join(compiled, pathname.slice(1)), 'utf8') });
         if (pathname === '/api/blogger-library/status') return json({ available: true, module: 'blogger-library', mode: 'owner-mobile-library', message: 'ok', counts: { creators: 1, works: 1, transferring: 0, awaiting_asr_approval: 1, ready: 0, failed: 0 } });
         if (pathname === '/api/blogger-library/creators') return json({ items: [creator], count: 1 });
+        if (pathname.endsWith('/learning')) return json({ revision: 0, learned_work_ids: [], last_work_id: null });
         if (pathname.endsWith('/works') && pathname.includes('/creators/')) return json({ creator, items: [{ ...work, has_video_text: originalReady(), keywords: !asrMode && repairPhase === 'done' ? ['黄金'] : [] }], count: 1 });
         if (pathname === `/api/blogger-library/works/${work.work_key}`) return json(detail());
         if (pathname === '/api/blogger-library/processing') {

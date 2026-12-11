@@ -106,6 +106,10 @@ class ModelMrClient:
     def details_root(self) -> Path:
         return self.snapshot_path.parent / "details"
 
+    @property
+    def audio_queue_root(self) -> Path:
+        return self.snapshot_path.parent
+
     def status(self) -> dict[str, Any]:
         try:
             source = self._json("/api/status", timeout=3)

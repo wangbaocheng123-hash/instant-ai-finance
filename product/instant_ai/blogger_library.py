@@ -15,8 +15,17 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
-from .blogger_ingest import DEFAULT_BLOGGER_AGENT_ROOT, STORE_SCHEMA_VERSION, opaque_work_key
+from .blogger_ingest import (
+    DEFAULT_BLOGGER_AGENT_ROOT,
+    MAX_WORK_AUDIO_BYTES,
+    MODEL_MR_TRANSFER_CREATOR_ID,
+    STORE_SCHEMA_VERSION,
+    WORK_AUDIO_MIME_TYPE,
+    opaque_work_key,
+    work_audio_file,
+)
 from . import doubao_asr
+from .model_mr_learning import BloggerLearningStore
 from .model_mr_metadata import KEYWORD_CATEGORIES, clean_keyword_info, clean_words, keyword_revision
 from .model_mr_titles import (
     clean_generated_title,
@@ -31,7 +40,6 @@ MAX_CURRENT_ROWS = 10_000
 MAX_PUBLIC_COMMENTS = 10_000
 MAX_VIDEO_TEXT_LENGTH = 200_000
 MCP_RECORD_PREFIX = "cloud-video:"
-MODEL_MR_TRANSFER_CREATOR_ID = "732ceafb-2bb3-5042-b303-967bdcf4312d"
 _REQUIRED_TABLES = {"schema_meta", "transfers", "artifacts", "processing_queue"}
 _PROCESSING_STATUSES = {
     "awaiting_transfer",
@@ -262,8 +270,37 @@ class BloggerLibrary:
         if not works:
             return None
         creator = self._creator_items(works)[0]
-        items = [self._public_work(work) for work in self._sort_works(works)]
+        items = [
+            {**self._public_work(work), "sequence_number": len(works) - index}
+            for index, work in enumerate(self._sort_works(works))
+        ]
         return {"creator": creator, "items": items, "count": len(items)}
+
+    def learning(self, creator_id: str) -> dict[str, Any] | None:
+        canonical_id = _canonical_creator_id(creator_id)
+        if canonical_id is None or canonical_id == MODEL_MR_TRANSFER_CREATOR_ID:
+            return None
+        try:
+            store = BloggerLearningStore(self.database_path.parent / f"learning-{canonical_id}.sqlite3")
+            return store.read()
+        except (OSError, sqlite3.Error) as error:
+            raise BloggerLibraryUnavailable("学习标记暂时无法读取，请稍后重试。") from error
+
+    def save_learned(
+        self, creator_id: str, work_key: str, learned: bool, expected_revision: int
+    ) -> dict[str, Any] | None:
+        canonical_id = _canonical_creator_id(creator_id)
+        if canonical_id is None:
+            return None
+        store = BloggerLearningStore(self.database_path.parent / f"learning-{canonical_id}.sqlite3")
+        store.validate(work_key, learned, expected_revision)
+        with self._connect() as connection:
+            if not self._current_works(connection, creator_id=canonical_id, work_key=work_key):
+                return None
+        try:
+            return store.set_learned(work_key, learned, expected_revision)
+        except (OSError, sqlite3.Error) as error:
+            raise BloggerLibraryUnavailable("学习标记未能保存，请稍后重试。") from error
 
     def work_detail(self, work_key: str) -> dict[str, Any] | None:
         if not self._valid_work_key(work_key):
@@ -292,6 +329,8 @@ class BloggerLibrary:
         detail["video_available"] = media is not None
         detail["media_available"] = bool(media or detail.get("image_count"))
         detail["video_url"] = f"/media/blogger/works/{work_key}/video" if media else ""
+        if self._companion_audio(work) is None and media is None:
+            detail["audio_url"] = ""
         transcripts = []
         if transcript_text:
             transcripts.append(
@@ -510,6 +549,7 @@ class BloggerLibrary:
                 "media": {
                     "video_available": bool(public.get("video_available")),
                     "image_count": _integer(public.get("image_count")),
+                    "audio_available": bool(public["audio_url"]),
                 },
             },
             "video_original": {
@@ -1075,6 +1115,73 @@ class BloggerLibrary:
         asset = self.video_asset(work_key)
         return (asset[0], asset[1]) if asset else None
 
+    @property
+    def audio_queue_root(self) -> Path:
+        return self.root
+
+    def _companion_audio(self, work: Mapping[str, Any]) -> Path | None:
+        if (
+            work.get("transport_status") != "transport_completed"
+            or not _integer(work.get("image_received"))
+            or self._work_manifest(work)["work"].get("work_type") not in {"image", "gallery"}
+        ):
+            return None
+        try:
+            target = work_audio_file(self.root, _text(work.get("work_key")))
+            if target is not None and target.is_file() and 0 < target.stat().st_size <= MAX_WORK_AUDIO_BYTES:
+                return target
+        except OSError:
+            return None
+        return None
+
+    def audio_source(self, work_key: str) -> tuple[Path, str] | None:
+        if not self._valid_work_key(work_key):
+            return None
+        with self._connect() as connection:
+            works = self._current_works(connection, work_key=work_key)
+            if not works:
+                return None
+            return self._audio_source_for(connection, works[0])
+
+    def _audio_source_for(self, connection: sqlite3.Connection, work: Mapping[str, Any]) -> tuple[Path, str] | None:
+        companion = self._companion_audio(work)
+        if companion is not None:
+            return companion, WORK_AUDIO_MIME_TYPE
+        if not _integer(work.get("video_received")):
+            return None
+        descriptor = self._artifact_descriptor(connection, work, "media")
+        video = self._safe_artifact_path(descriptor) if descriptor else None
+        return (video, "video/mp4") if video is not None else None
+
+    def audio_queue(self, start_id: str) -> list[dict[str, Any]]:
+        if not self._valid_work_key(start_id):
+            raise ValueError("作品编号无效。")
+        with self._connect() as connection:
+            selected = self._current_works(connection, work_key=start_id)
+            if not selected:
+                raise BloggerLibraryUnavailable("这条作品暂时不在资料库中。")
+            works = self._sort_works(self._current_works(connection, creator_id=selected[0]["creator_id"]))
+            start = next((index for index, work in enumerate(works) if work["work_key"] == start_id), None)
+            if start is None:
+                raise BloggerLibraryUnavailable("这条作品暂时不在资料库中。")
+            result = []
+            for index in range(start, -1, -1):
+                work = works[index]
+                source = self._audio_source_for(connection, work)
+                if source is None:
+                    if index == start:
+                        raise BloggerLibraryUnavailable("这条作品暂没有可播放的音轨。")
+                    continue
+                public = self._public_work(work)
+                result.append({
+                    "id": work["work_key"],
+                    "title": public["title"] or "未命名作品",
+                    "published_at": public["published_at"],
+                    "sequence_number": len(works) - index,
+                    "source": source[0],
+                })
+            return result
+
     def video_asset(self, work_key: str) -> tuple[Path, str, str] | None:
         """Resolve the path and digest from the same verified artifact."""
         if not self._valid_work_key(work_key):
@@ -1403,6 +1510,7 @@ class BloggerLibrary:
             "media_available": media_available,
             "video_available": video_available,
             "video_url": f"/media/blogger/works/{work_key}/video" if video_available else "",
+            "audio_url": f"/media/blogger/works/{work_key}/audio" if video_available or self._companion_audio(value) else "",
             "image_count": image_count,
             "image_urls": [
                 f"/media/blogger/works/{work_key}/images/{index}"

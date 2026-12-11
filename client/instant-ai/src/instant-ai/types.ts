@@ -175,6 +175,8 @@ export interface BloggerWork {
   media_available: boolean;
   video_available: boolean;
   video_url: string;
+  audio_url: string;
+  sequence_number?: number;
   image_count: number;
   image_urls: string[];
   has_video_text: boolean;
@@ -305,10 +307,10 @@ export interface ModelMrWork {
   keyword_revision?: string;
 }
 
-export interface ModelMrLearningState {
+export interface ModelMrLearningState<WorkId extends number | string = number> {
   revision: number;
-  learned_work_ids: number[];
-  last_work_id: number | null;
+  learned_work_ids: WorkId[];
+  last_work_id: WorkId | null;
 }
 
 export interface ModelMrWorksPage {

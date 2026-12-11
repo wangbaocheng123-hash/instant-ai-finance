@@ -1,4 +1,4 @@
-"""On-demand, private audio derivatives of the owner's existing local videos.
+"""On-demand, private audio derivatives of the owner's existing local media.
 
 Finite repeats put the stop point in the media itself: screen-off playback does
 not depend on a JavaScript timeout firing. No speech recognition or download.
@@ -45,7 +45,7 @@ def _probe(source: Path) -> dict:
     try:
         data = json.loads(_run([
             "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
-            "-format_whitelist", "mov,matroska,webm", "-select_streams", "a:0",
+            "-format_whitelist", "mov,matroska,webm,mp3", "-select_streams", "a:0",
             "-show_entries", "stream=codec_name,duration,bit_rate:format=duration",
             "-of", "json", str(source),
         ], 10))
@@ -109,7 +109,7 @@ def _encode(source: Path, target: Path, *, copy: bool, seconds: int = 0) -> None
 def prepare_model_mr_audio(source: Path, library_root: Path, minutes: int = 0) -> Path:
     """Return an owner-private M4A; minutes=0 is the original, otherwise finite repeats.
 
-    The caller must authenticate and resolve the work's approved local video
+    The caller must authenticate and resolve the work's approved local media
     before calling. Cache identity changes with the source, including HD repairs.
     """
     if type(minutes) is not int or minutes not in AUDIO_MINUTES:

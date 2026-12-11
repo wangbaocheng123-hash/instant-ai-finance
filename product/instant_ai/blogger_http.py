@@ -31,12 +31,16 @@ from .blogger_ingest import (
     HEADER_SIGNATURE,
     HEADER_TIMESTAMP,
     MAX_MANIFEST_BYTES,
+    MAX_WORK_AUDIO_BYTES,
+    MODEL_MR_TRANSFER_CREATOR_ID,
     ManifestAuthentication,
     V1_COMMENT_ITEM_FIELDS,
     V1_COMMENT_KINDS,
     V1_COMMENT_SECTIONS,
     V1_MEDIA_MIME_TYPES,
     VerifiedRequest,
+    WORK_AUDIO_MIME_TYPE,
+    work_audio_file,
 )
 
 
@@ -60,6 +64,9 @@ _COMMENTS_PATH = re.compile(
 )
 _COMPLETE_PATH = re.compile(
     rf"{re.escape(DEFAULT_MANIFEST_PATH)}/(?P<transfer>{_TRANSFER_ID})/complete"
+)
+_WORK_AUDIO_PATH = re.compile(
+    rf"{re.escape(DEFAULT_MANIFEST_PATH)}/(?P<transfer>{_TRANSFER_ID})/audio"
 )
 _CONTENT_LENGTH = re.compile(r"0|[1-9][0-9]*")
 _SAFE_COMMENT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
@@ -377,6 +384,9 @@ class BloggerTransferHTTP:
                     artifact_kind="comment_bundle",
                     encoded_artifact_id=comments.group("artifact"),
                 )
+            audio = _WORK_AUDIO_PATH.fullmatch(target)
+            if normalized_method == "PUT" and audio:
+                return self._attach_work_audio(headers, stream, path=target, transfer_id=audio.group("transfer"))
             complete = _COMPLETE_PATH.fullmatch(target)
             if normalized_method == "POST" and complete:
                 return self._complete(
@@ -483,30 +493,8 @@ class BloggerTransferHTTP:
             raise BloggerIngestError("unsupported_content_type", "artifact MIME 与清单不一致。")
 
         stage = self._new_stage_path()
-        actual_sha256 = ""
-        prefix = b""
-        tail = b""
         try:
-            digest = hashlib.sha256()
-            remaining = expected_length
-            with stage.open("wb") as output:
-                while remaining:
-                    chunk = stream.read(min(STREAM_CHUNK_BYTES, remaining))
-                    if not chunk:
-                        raise BloggerIngestError("incomplete_body", "artifact 上传提前中断。")
-                    if not isinstance(chunk, bytes):
-                        chunk = bytes(chunk)
-                    if len(chunk) > remaining:
-                        raise BloggerIngestError("invalid_content_length", "artifact 正文长度无效。")
-                    if len(prefix) < 32:
-                        prefix += chunk[: 32 - len(prefix)]
-                    tail = (tail + chunk)[-32:]
-                    output.write(chunk)
-                    digest.update(chunk)
-                    remaining -= len(chunk)
-                output.flush()
-                os.fsync(output.fileno())
-            actual_sha256 = digest.hexdigest()
+            actual_sha256, prefix, tail = self._stage_body(stage, stream, expected_length)
             if not hmac.compare_digest(actual_sha256, expected_sha256):
                 raise BloggerIngestError("artifact_hash_mismatch", "artifact 正文摘要不一致。")
             if artifact_kind == "media":
@@ -546,6 +534,106 @@ class BloggerTransferHTTP:
                 stage.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    def _attach_work_audio(
+        self, headers: Mapping[str, str], stream: BinaryIO, *, path: str, transfer_id: str
+    ) -> BloggerHTTPResponse:
+        length = _content_length(headers)
+        if not 0 < length <= MAX_WORK_AUDIO_BYTES:
+            raise BloggerIngestError("request_too_large", "音频文件长度超出允许范围。")
+        if _content_type(headers) != WORK_AUDIO_MIME_TYPE:
+            raise BloggerIngestError("unsupported_content_type", "配套音频必须是 MP3。")
+        verified = self.receiver.verifier.verify_declared(
+            _authentication(headers), method="PUT", path=path, now=int(self.clock())
+        )
+        transfer = self.store.get_transfer(transfer_id)
+        if transfer is None:
+            raise BloggerIngestError("transfer_not_found", "transfer 不存在。")
+        self._require_transfer_identity(transfer, verified)
+        manifest = transfer["manifest"]
+        if (
+            not transfer["is_current"]
+            or transfer["transport_status"] != "transport_completed"
+            or transfer["creator_id"] == MODEL_MR_TRANSFER_CREATOR_ID
+            or manifest["work"]["work_type"] not in {"image", "gallery"}
+            or not any(item["role"] == "image" for item in manifest["media"])
+        ):
+            raise BloggerIngestError("transfer_conflict", "只能为当前已送达的普通图文附加音频。")
+        work_key = transfer["opaque_work_key"]
+        destination = work_audio_file(self.store.root, work_key)
+        if destination is None:
+            raise BloggerIngestError("artifact_storage_error", "音频保存位置无效。")
+
+        stage = self._new_stage_path()
+        try:
+            digest, _, _ = self._stage_body(stage, stream, length)
+            if not hmac.compare_digest(digest, verified.content_sha256):
+                raise BloggerIngestError("artifact_hash_mismatch", "音频正文摘要不一致。")
+            self._validate_mp3(stage)
+            self._consume_nonce(verified)
+            destination.parent.mkdir(mode=0o750, exist_ok=True)
+            try:
+                os.link(stage, destination)
+            except FileExistsError:
+                self._require_existing_matches(destination, size_bytes=length, sha256=digest)
+                status, result = 200, "duplicate"
+            else:
+                self._fsync_directory(destination.parent)
+                status, result = 201, "verified"
+            return BloggerHTTPResponse(status=status, payload={
+                "status": result, "work_key": work_key, "size_bytes": length, "sha256": digest,
+            })
+        finally:
+            try:
+                stage.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _stage_body(stage: Path, stream: BinaryIO, length: int) -> tuple[str, bytes, bytes]:
+        digest = hashlib.sha256()
+        prefix = b""
+        tail = b""
+        remaining = length
+        with stage.open("wb") as output:
+            while remaining:
+                chunk = stream.read(min(STREAM_CHUNK_BYTES, remaining))
+                if not chunk:
+                    raise BloggerIngestError("incomplete_body", "artifact 上传提前中断。")
+                if not isinstance(chunk, bytes):
+                    chunk = bytes(chunk)
+                if len(chunk) > remaining:
+                    raise BloggerIngestError("invalid_content_length", "artifact 正文长度无效。")
+                if len(prefix) < 32:
+                    prefix += chunk[: 32 - len(prefix)]
+                tail = (tail + chunk)[-32:]
+                output.write(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+        return digest.hexdigest(), prefix, tail
+
+    @staticmethod
+    def _validate_mp3(stage: Path) -> None:
+        with stage.open("rb") as stream:
+            tag = stream.read(10)
+            if tag.startswith(b"ID3"):
+                if len(tag) != 10 or tag[3] not in (2, 3, 4) or any(byte & 0x80 for byte in tag[6:10]):
+                    raise BloggerIngestError("invalid_media_signature", "MP3 标签无效。")
+                # ID3 uses four 7-bit bytes instead of a 32-bit integer.
+                size = sum(byte << (7 * index) for index, byte in enumerate(reversed(tag[6:10])))
+                footer = 10 if tag[3] == 4 and tag[5] & 0x10 else 0
+                stream.seek(10 + size + footer)
+            else:
+                stream.seek(0)
+            frame = stream.read(5)
+        if (
+            len(frame) != 5 or frame[0] != 0xFF or frame[1] & 0xE6 != 0xE2
+            or frame[1] & 0x18 == 0x08 or not 0 < frame[2] >> 4 < 15
+            or frame[2] & 0x0C == 0x0C
+        ):
+            raise BloggerIngestError("invalid_media_signature", "未找到有效的 MP3 音频帧。")
 
     def _complete(
         self,

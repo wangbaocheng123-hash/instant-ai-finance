@@ -1,8 +1,9 @@
 import { instantApi } from './api';
+import { ModelMrAudioPlayer } from './ModelMrAudioPlayer';
 import { commentThreads, isAuthorComment, rankCommentThreads, threadHasAuthorInteraction, type ModelMrCommentThread } from './ModelMrComments';
 import type {
   BloggerCreator, BloggerLibraryStatus, BloggerProcessing, BloggerProcessingStatus, BloggerTransferStatus,
-  BloggerWork, BloggerWorkDetail, ModelMrComment,
+  BloggerWork, BloggerWorkDetail, ModelMrComment, ModelMrLearningState,
 } from './types';
 
 type DetailTab = 'video' | 'text' | 'comments' | 'keywords' | 'interpretation';
@@ -16,7 +17,9 @@ interface StatusPresentation {
 export class BloggerPanel {
   public readonly element: HTMLElement;
   private readonly body: HTMLElement;
+  private readonly scrollBody: HTMLElement;
   private readonly badge: HTMLElement;
+  private readonly audioPlayer = new ModelMrAudioPlayer('blogger');
   private status: BloggerLibraryStatus | null = null;
   private creators: BloggerCreator[] = [];
   private works: BloggerWork[] = [];
@@ -37,6 +40,11 @@ export class BloggerPanel {
   private processingMessage = '';
   private workMessage: { text: string; tone: string } | null = null;
   private requestSerial = 0;
+  private learning: ModelMrLearningState<string> | null = null;
+  private learningBusy = false;
+  private learningRequest = 0;
+  private learningError = '';
+  private learningTarget: string | null = null;
 
   constructor() {
     this.element = document.createElement('article');
@@ -48,8 +56,12 @@ export class BloggerPanel {
         <div class="panel-heading"><h2>博主资料</h2><span>视频、原文、评论、评股、关键词与解读</span></div>
         <span class="panel-count">连接中</span>
       </header>
-      <div class="panel-body blogger-body"><div class="panel-message">正在读取博主资料…</div></div>`;
-    this.body = this.required('.blogger-body');
+      <div class="panel-body blogger-body">
+        <div class="blogger-view-host"><div class="panel-message">正在读取博主资料…</div></div>
+      </div>`;
+    this.scrollBody = this.required('.blogger-body');
+    this.body = this.required('.blogger-view-host');
+    this.body.before(this.audioPlayer.element);
     this.badge = this.required('.panel-count');
     this.element.addEventListener('click', (event) => void this.handleClick(event));
     window.setInterval(() => void this.pollProcessing(), 4_000);
@@ -88,6 +100,7 @@ export class BloggerPanel {
     }
     this.badge.textContent = `${status.counts.creators} 位 · ${status.counts.works} 部`;
     this.renderBackgroundUpdate();
+    void this.refreshLearning();
   }
 
   setError(message: string): void {
@@ -120,6 +133,10 @@ export class BloggerPanel {
     }
     else if (command === 'open-creator' && action.dataset.creatorId) await this.openCreator(action.dataset.creatorId);
     else if (command === 'open-work' && action.dataset.workKey) await this.openWork(action.dataset.workKey);
+    else if (command === 'play-audio' && action.dataset.workKey) this.playAudio(action.dataset.workKey);
+    else if (command === 'toggle-learned' && action.dataset.workKey) await this.toggleLearned(action.dataset.workKey);
+    else if (command === 'learning-retry') await this.refreshLearning();
+    else if (command === 'learning-return') this.returnToLearning();
     else if (command === 'back-creators') { ++this.requestSerial; this.resetSelection(); this.renderCreators(); }
     else if (command === 'back-works') { ++this.requestSerial; this.selectedWorkKey = null; this.detail = null; this.renderWorks(); }
     else if (command === 'detail-tab' && action.dataset.detailTab) { this.detailTab = action.dataset.detailTab as DetailTab; this.renderDetail(); }
@@ -145,11 +162,13 @@ export class BloggerPanel {
   private async openCreator(creatorId: string): Promise<void> {
     const creator = this.creators.find((item) => item.creator_id === creatorId);
     if (!creator) return;
+    this.resetLearning();
     this.selectedCreatorId = creatorId;
     this.selectedWorkKey = null;
     this.detail = null;
     const requestId = ++this.requestSerial;
     this.renderLoading(`正在读取 ${creator.display_name} 的作品…`);
+    void this.refreshLearning();
     try {
       const response = await instantApi.bloggerCreatorWorks(creatorId);
       if (requestId !== this.requestSerial) return;
@@ -169,6 +188,7 @@ export class BloggerPanel {
     this.detailTab = 'video';
     this.commentTab = 'author';
     this.commentLimit = 60;
+    this.editingTitle = false;
     this.editingKeywords = false;
     this.workMessage = null;
     const requestId = ++this.requestSerial;
@@ -189,6 +209,142 @@ export class BloggerPanel {
     if (this.detail && this.selectedWorkKey) this.renderDetail();
     else if (this.selectedCreatorId) this.renderWorks();
     else this.renderCreators();
+  }
+
+  private resetLearning(): void {
+    ++this.learningRequest;
+    this.learning = null;
+    this.learningBusy = false;
+    this.learningError = '';
+    this.learningTarget = null;
+  }
+
+  private async refreshLearning(): Promise<void> {
+    const creatorId = this.selectedCreatorId;
+    if (!creatorId || this.learningBusy) return;
+    const request = ++this.learningRequest;
+    this.learningBusy = true;
+    this.updateLearningControls();
+    try {
+      const state = await instantApi.bloggerLearning(creatorId);
+      if (this.learningRequest !== request) return;
+      this.learning = state;
+      this.learningError = '';
+    } catch (error) {
+      if (this.learningRequest === request) this.learningError = `学习标记读取失败：${this.errorText(error)}`;
+    } finally {
+      if (this.learningRequest === request) {
+        this.learningBusy = false;
+        this.updateLearningControls();
+      }
+    }
+  }
+
+  private async toggleLearned(workKey: string): Promise<void> {
+    const creatorId = this.selectedCreatorId;
+    if (!creatorId || !this.learning || this.learningBusy || this.learningError) return;
+    const request = ++this.learningRequest;
+    const { revision, learned_work_ids: ids } = this.learning;
+    this.learningBusy = true;
+    this.updateLearningControls();
+    try {
+      const state = await instantApi.saveBloggerLearned(creatorId, workKey, !ids.includes(workKey), revision);
+      if (this.learningRequest === request) this.learning = state;
+    } catch (error) {
+      if (this.learningRequest === request) this.learningError = `学习标记保存未确认：${this.errorText(error)}`;
+    } finally {
+      if (this.learningRequest === request) {
+        this.learningBusy = false;
+        this.updateLearningControls();
+      }
+    }
+  }
+
+  private renderLearningToolbar(): HTMLElement {
+    const toolbar = document.createElement('section');
+    toolbar.className = 'model-learning-toolbar';
+    toolbar.setAttribute('aria-label', '学习标记');
+    const summary = document.createElement('div');
+    summary.className = 'model-learning-summary';
+    const title = document.createElement('strong');
+    title.textContent = this.learning ? `已学 ${this.learning.learned_work_ids.length} 条` : '学习标记';
+    const status = document.createElement('p');
+    status.className = `model-learning-status${this.learningError ? ' is-error' : ''}`;
+    status.setAttribute('aria-live', 'polite');
+    const last = this.works.find(work => work.work_key === this.learning?.last_work_id);
+    status.textContent = this.learningError || (this.learningBusy ? '正在同步云端学习标记…'
+      : last ? `上次学习 · ${last.title}` : '标为已学后，可以回到最近标记的作品。');
+    summary.append(title, status);
+    const actions = document.createElement('div');
+    actions.className = 'model-learning-actions';
+    const back = this.actionButton('回到上次学习', 'learning-return');
+    back.disabled = !this.learning?.last_work_id || this.learningBusy || Boolean(this.learningError);
+    actions.append(back);
+    if (this.learningError) {
+      const retry = this.actionButton('重新读取标记', 'learning-retry');
+      retry.disabled = this.learningBusy;
+      actions.append(retry);
+    }
+    toolbar.append(summary, actions);
+    return toolbar;
+  }
+
+  private learnedButton(workKey: string): HTMLButtonElement {
+    const button = this.actionButton('', 'toggle-learned');
+    button.className = 'model-learned-toggle';
+    button.dataset.workKey = workKey;
+    this.updateLearnedButton(button);
+    return button;
+  }
+
+  private updateLearnedButton(button: HTMLButtonElement): void {
+    const learned = this.learning?.learned_work_ids.includes(button.dataset.workKey || '') ?? false;
+    button.textContent = learned ? '✓ 已学' : '标为已学';
+    button.classList.toggle('is-learned', learned);
+    button.setAttribute('aria-pressed', String(learned));
+    button.disabled = !this.learning || this.learningBusy || Boolean(this.learningError);
+  }
+
+  private updateLearningControls(): void {
+    this.body.querySelector('.model-learning-toolbar')?.replaceWith(this.renderLearningToolbar());
+    this.body.querySelectorAll<HTMLButtonElement>('.model-learned-toggle').forEach(button => this.updateLearnedButton(button));
+  }
+
+  private returnToLearning(): void {
+    const workKey = this.learning?.last_work_id;
+    if (!workKey) return;
+    if (!this.works.some(work => work.work_key === workKey)) {
+      this.learningError = '上次学习对应的作品暂时不在资料库中。';
+      this.updateLearningControls();
+      return;
+    }
+    ++this.requestSerial;
+    this.learningTarget = workKey;
+    this.selectedWorkKey = null;
+    this.detail = null;
+    this.renderWorks();
+    const target = Array.from(this.body.querySelectorAll<HTMLElement>('.blogger-work-item'))
+      .find(card => card.dataset.workKey === workKey);
+    target?.querySelector('button')?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  private audioButton(work: BloggerWork, label = '播放音频'): HTMLButtonElement {
+    const button = this.actionButton(label, 'play-audio');
+    button.dataset.workKey = work.work_key;
+    return button;
+  }
+
+  private playAudio(workKey: string): void {
+    const listed = this.works.find(work => work.work_key === workKey);
+    const work = this.detail?.work_key === workKey ? this.detail : listed;
+    if (!work?.audio_url) return;
+    this.audioPlayer.play({
+      id: workKey, title: work.title || work.description || '未命名作品',
+      artist: this.selectedCreator()?.display_name,
+      sequence_number: listed?.sequence_number,
+    });
+    this.audioPlayer.element.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 
   private renderCreators(): void {
@@ -266,6 +422,7 @@ export class BloggerPanel {
     root.append(
       this.renderCreatorSwitch(),
       this.viewHeading(creator.display_name, `${this.works.length} 部作品 · 视频、原文、评论、关键词与解读`),
+      this.renderLearningToolbar(),
     );
     const list = document.createElement('div'); list.className = 'blogger-card-list';
     this.works.forEach((work) => list.append(this.renderWorkCard(work)));
@@ -439,13 +596,18 @@ export class BloggerPanel {
   }
 
   private renderWorkCard(work: BloggerWork): HTMLElement {
+    const card = document.createElement('article');
+    card.className = 'blogger-work-item model-work-card';
+    card.dataset.workKey = work.work_key;
+    card.classList.toggle('is-learning-target', this.learningTarget === work.work_key);
     const button = this.actionButton('', 'open-work');
     button.className = 'blogger-card blogger-work-card';
     button.dataset.workKey = work.work_key;
     const main = document.createElement('div'); main.className = 'blogger-card-main';
     const title = document.createElement('h3'); title.textContent = work.title || work.description || '未命名作品';
     const meta = document.createElement('p');
-    meta.textContent = `${this.formatDate(work.published_at || work.captured_at)} · ${this.mediaLabel(work)} · ${work.comment_count} 条评论`;
+    const number = work.sequence_number ? `第 ${work.sequence_number} 条 · ` : '';
+    meta.textContent = `${number}${this.formatDate(work.published_at || work.captured_at)} · ${this.mediaLabel(work)} · ${work.comment_count} 条评论`;
     main.append(title, meta);
     const keywordMeta = document.createElement('div'); keywordMeta.className = 'model-work-meta';
     if (work.has_video_text) keywordMeta.append(this.pill('有视频原文'));
@@ -458,14 +620,19 @@ export class BloggerPanel {
     statuses.append(this.statusPill(transfer.label, transfer.tone), this.statusPill(processing.label, processing.tone));
     const arrow = document.createElement('span'); arrow.className = 'blogger-card-arrow'; arrow.textContent = '›';
     button.append(main, statuses, arrow);
-    return button;
+    const actions = document.createElement('div');
+    actions.className = 'model-work-actions blogger-work-actions';
+    if (work.audio_url) actions.append(this.audioButton(work));
+    actions.append(this.learnedButton(work.work_key));
+    card.append(button, actions);
+    return card;
   }
 
   private renderDetail(): void {
     const detail = this.detail;
     if (!detail) { this.renderWorks(); return; }
     const root = document.createElement('div'); root.className = 'blogger-view blogger-detail-view';
-    root.append(this.renderCreatorSwitch(), this.backButton('返回作品', 'back-works'));
+    root.append(this.renderCreatorSwitch(), this.backButton('返回作品', 'back-works'), this.renderLearningToolbar());
     const article = document.createElement('article'); article.className = 'blogger-work-detail';
     const header = document.createElement('header'); header.className = 'blogger-workspace-header';
     const title = document.createElement('h3'); title.textContent = detail.title || detail.description || '未命名作品';
@@ -477,6 +644,11 @@ export class BloggerPanel {
     }
     header.append(title, headerActions);
     article.append(header);
+    const playbackActions = document.createElement('div');
+    playbackActions.className = 'model-work-actions';
+    if (detail.audio_url && !this.isImageWork(detail)) playbackActions.append(this.audioButton(detail));
+    playbackActions.append(this.learnedButton(detail.work_key));
+    article.append(playbackActions);
     const titleSource = document.createElement('p'); titleSource.className = 'model-text-source';
     titleSource.textContent = `标题来源：${this.titleSourceLabel(detail.title_source)}${detail.title_confidence !== null ? ` · 置信度 ${Math.round(detail.title_confidence * 100)}%` : ''}`;
     article.append(titleSource);
@@ -528,6 +700,11 @@ export class BloggerPanel {
       });
       const note = document.createElement('p'); note.textContent = `已保存 ${detail.image_count} 张北京推送原图；点击可查看原尺寸。`;
       panel.append(gallery, note);
+      if (detail.audio_url) {
+        const actions = document.createElement('div'); actions.className = 'model-work-actions';
+        actions.append(this.audioButton(detail, '播放配套原声'));
+        panel.append(actions);
+      }
     } else if (detail.video_available && detail.video_url) {
       const video = document.createElement('video');
       video.controls = true; video.playsInline = true; video.preload = 'metadata'; video.src = detail.video_url;
@@ -924,7 +1101,7 @@ export class BloggerPanel {
   private replaceCreator(creator: BloggerCreator): void {
     const index = this.creators.findIndex((item) => item.creator_id === creator.creator_id); if (index >= 0) this.creators[index] = creator;
   }
-  private resetSelection(): void { this.selectedCreatorId = null; this.selectedWorkKey = null; this.works = []; this.detail = null; this.workMessage = null; this.editingKeywords = false; }
+  private resetSelection(): void { this.selectedCreatorId = null; this.selectedWorkKey = null; this.works = []; this.detail = null; this.workMessage = null; this.editingKeywords = false; this.resetLearning(); }
   private selectedCreator(): BloggerCreator | null { return this.creators.find((creator) => creator.creator_id === this.selectedCreatorId) || null; }
   private isImageWork(work: BloggerWork): boolean { return work.work_type === 'image' || work.work_type === 'gallery'; }
   private mediaLabel(work: BloggerWork): string {
@@ -951,7 +1128,7 @@ export class BloggerPanel {
     catch { return null; }
   }
   private scrollPanelToTop(): void {
-    this.body.scrollTo({ top: 0, behavior: 'auto' });
+    this.scrollBody.scrollTo({ top: 0, behavior: 'auto' });
     if (window.matchMedia('(max-width: 820px)').matches) this.element.scrollIntoView({ block: 'start', behavior: 'auto' });
   }
   private errorText(error: unknown): string { return error instanceof Error ? error.message : '操作失败。'; }

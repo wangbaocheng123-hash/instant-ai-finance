@@ -19,7 +19,7 @@ from urllib.error import URLError
 from urllib.parse import quote
 
 from instant_ai.blogger_http import BloggerTransferHTTP
-from instant_ai.blogger_library import MODEL_MR_TRANSFER_CREATOR_ID
+from instant_ai.blogger_library import BloggerLibrary, MODEL_MR_TRANSFER_CREATOR_ID
 from instant_ai.blogger_ingest import (
     BloggerIngestError,
     DEFAULT_MANIFEST_PATH,
@@ -101,6 +101,7 @@ def manifest_for(
     comment_plain: bytes,
     *,
     media_mime: str = "video/mp4",
+    work_type: str = "video",
     creator_id: str = CREATOR_ID,
     creator_name: str = "测试博主",
     work_revision: int = 7,
@@ -129,18 +130,18 @@ def manifest_for(
             "platform": "douyin",
             "source_work_id": "7654321098765432100",
             "revision": work_revision,
-            "work_type": "video",
+            "work_type": work_type,
             "title": "测试作品",
             "description": "公开描述",
-            "source_url": "https://www.douyin.com/video/7654321098765432100",
+            "source_url": f"https://www.douyin.com/{'note' if work_type == 'image' else 'video'}/7654321098765432100",
             "cover_url": "",
             "published_at": "2026-08-30T10:00:00+08:00",
         },
         "media": [
             {
                 "media_id": f"asset:1:{media_sha[:24]}",
-                "role": "video",
-                "filename": "source-controlled-name.mp4",
+                "role": "image" if work_type == "image" else "video",
+                "filename": "source-controlled-name.png" if work_type == "image" else "source-controlled-name.mp4",
                 "mime_type": media_mime,
                 "size_bytes": len(media_body),
                 "sha256": media_sha,
@@ -264,6 +265,58 @@ class BloggerTransferHTTPTests(unittest.TestCase):
         self.assertEqual(media.status, 201, media.payload)
         comment = self.call("PUT", comments_path, comments, content_type="application/gzip")
         self.assertEqual(comment.status, 201, comment.payload)
+
+    def test_signed_image_audio_preserves_the_existing_completed_work(self) -> None:
+        image = b"\x89PNG\r\n\x1a\n" + b"gallery"
+        self.manifest = manifest_for(image, self.comment_plain, work_type="image", media_mime="image/png")
+        transfer_id = self.manifest["transfer_id"]
+        audio_path = f"{DEFAULT_MANIFEST_PATH}/{transfer_id}/audio"
+        audio = b"ID3\x04\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x64" + b"\x00" * 413
+        self.accept_manifest()
+        pending = self.call("PUT", audio_path, audio, content_type="audio/mpeg")
+        self.assertEqual(pending.status, 409, pending.payload)
+        media_path, comments_path, comments = self.artifact_paths()
+        self.assertEqual(self.call("PUT", media_path, image, content_type="image/png").status, 201)
+        self.assertEqual(self.call("PUT", comments_path, comments, content_type="application/gzip").status, 201)
+        complete = self.call(
+            "POST", f"{DEFAULT_MANIFEST_PATH}/{transfer_id}/complete",
+            canonical({"transfer_id": transfer_id}), content_type="application/json",
+        )
+        self.assertEqual(complete.status, 200, complete.payload)
+        before = self.application.store.get_transfer(transfer_id)
+        library = BloggerLibrary(self.root)
+        key = before["opaque_work_key"]
+        self.assertEqual(library.work_detail(key)["audio_url"], "")
+
+        bad_headers = self.headers(audio, method="PUT", path=audio_path, content_type="audio/mpeg")
+        bad_headers[HEADER_SIGNATURE] = "0" * 64
+        unread = ExplodingStream()
+        unauthorized = self.application.handle("PUT", audio_path, bad_headers, unread)
+        self.assertEqual(unauthorized.status, 401)
+        self.assertEqual(unread.read_calls, 0)
+        self.assertEqual(self.call("PUT", audio_path, b"not an mp3", content_type="audio/mpeg").status, 422)
+        changed = audio[:-1] + b"x"
+        response = self.application.handle(
+            "PUT", audio_path, self.headers(audio, method="PUT", path=audio_path, content_type="audio/mpeg"),
+            io.BytesIO(changed),
+        )
+        self.assertEqual(response.payload["error_code"], "artifact_hash_mismatch")
+        self.assertIsNone(library.audio_source(key))
+
+        saved = self.call("PUT", audio_path, audio, content_type="audio/mpeg")
+        self.assertEqual(saved.status, 201, saved.payload)
+        self.assertEqual(saved.payload["work_key"], key)
+        self.assertEqual(self.call("PUT", audio_path, audio, content_type="audio/mpeg").status, 200)
+        self.assertEqual(self.call("PUT", audio_path, changed, content_type="audio/mpeg").status, 409)
+        self.assertEqual(self.application.store.get_transfer(transfer_id), before)
+        self.assertEqual(library.audio_source(key)[0].read_bytes(), audio)
+        detail = library.work_detail(key)
+        self.assertEqual(detail["audio_url"], f"/media/blogger/works/{key}/audio")
+        self.assertEqual(detail["image_count"], 1)
+        self.assertFalse(detail["video_available"])
+        self.assertEqual(detail["processing_status"], "ready")
+        self.assertTrue(library.get_for_mcp(key)["work"]["media"]["audio_available"])
+        self.assertEqual([track["id"] for track in library.audio_queue(key)], [key])
 
     def upload_comment_case(self, plain: bytes, *, case_number: int):
         application = BloggerTransferHTTP(

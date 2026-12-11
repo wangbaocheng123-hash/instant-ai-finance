@@ -22,6 +22,9 @@ MANIFEST_SCHEMA_VERSION = "blogger-transfer/v1"
 COMMENT_BUNDLE_FORMAT = "blogger-comments/v1+ndjson"
 COMMENT_BUNDLE_ENCODING = "gzip"
 STORE_SCHEMA_VERSION = 3
+MODEL_MR_TRANSFER_CREATOR_ID = "732ceafb-2bb3-5042-b303-967bdcf4312d"
+WORK_AUDIO_MIME_TYPE = "audio/mpeg"
+MAX_WORK_AUDIO_BYTES = 64 * 1024 * 1024
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_CLOCK_SKEW_SECONDS = 5 * 60
@@ -222,6 +225,15 @@ def opaque_work_key(work_platform: str, creator_id: str, source_work_id: str) ->
         ("blogger-work/v1", str(work_platform), str(creator_id), str(source_work_id))
     ).encode("utf-8")
     return _body_digest(identity)
+
+
+def work_audio_file(root: Path, work_key: str) -> Path | None:
+    if not _HEX_64.fullmatch(work_key):
+        return None
+    artifacts = root / "artifacts"
+    folder = artifacts / "work-audio"
+    target = folder / f"{work_key}.mp3"
+    return None if any(path.is_symlink() for path in (root, artifacts, folder, target)) else target
 
 
 def canonical_request_bytes(

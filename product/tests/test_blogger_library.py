@@ -19,6 +19,7 @@ from instant_ai.blogger_library import BloggerLibrary, BloggerLibraryUnavailable
 from instant_ai.blogger_processing import BloggerProcessor
 from instant_ai import model_mr_keywords
 from instant_ai.model_mr_metadata import KEYWORD_CATEGORIES
+from instant_ai.model_mr_learning import ModelMrLearningConflict
 from instant_ai.model_mr_processing import PROVIDER_LOCK
 from instant_ai.server import InstantAIHandler
 
@@ -362,7 +363,7 @@ class BloggerLibraryTests(unittest.TestCase):
             "title", "title_source", "title_confidence", "title_updated_at",
             "description", "source_url", "published_at", "captured_at",
             "transfer", "processing_status", "media_available", "video_available",
-            "video_url", "image_count", "image_urls",
+            "video_url", "audio_url", "image_count", "image_urls", "sequence_number",
             "has_video_text", "has_interpretation", "keywords", "keyword_info",
             "keyword_revision", "comment_count",
         })
@@ -377,7 +378,7 @@ class BloggerLibraryTests(unittest.TestCase):
         detail = self.library.work_detail(current_key)
         self.assertIsNotNone(detail)
         assert detail is not None
-        self.assertEqual(set(detail), set(work) | {
+        self.assertEqual(set(detail), (set(work) - {"sequence_number"}) | {
             "comment_snapshot", "video_text", "transcripts", "comments",
             "interpretation", "stock_mentions", "comment_total", "capabilities",
         })
@@ -467,6 +468,23 @@ class BloggerLibraryTests(unittest.TestCase):
         self.assertIsNotNone(image)
         self.assertEqual(image[0].read_bytes(), image_bytes)
         self.assertEqual(image[1], "image/png")
+
+    def test_learning_is_per_creator_and_rejects_stale_or_cross_creator_marks(self) -> None:
+        _, first = self._insert_work("learn-first", source_work_id="first", revision=1)
+        _, second = self._insert_work("learn-second", source_work_id="second", revision=1)
+        other = "21111111-2222-4333-8444-555555555555"
+        empty = {"revision": 0, "learned_work_ids": [], "last_work_id": None}
+        self.assertEqual(self.library.learning(CREATOR_ID), empty)
+        self.assertEqual(list(self.root.glob("database/learning-*.sqlite3")), [])
+        self.assertIsNone(self.library.save_learned(other, first, True, 0))
+        self.assertEqual(self.library.save_learned(CREATOR_ID, second, True, 0)["last_work_id"], second)
+        with self.assertRaises(ModelMrLearningConflict):
+            self.library.save_learned(CREATOR_ID, first, True, 0)
+        marked = self.library.save_learned(CREATOR_ID, first, True, 1)
+        self.assertEqual(marked, {"revision": 2, "learned_work_ids": [first, second], "last_work_id": first})
+        self.assertEqual(BloggerLibrary(self.root).learning(CREATOR_ID), marked)
+        self.assertEqual(self.library.learning(other), empty)
+        self.assertEqual(self.library.save_learned(CREATOR_ID, first, False, 2)["last_work_id"], second)
 
     def test_owner_keywords_interpretation_auto_text_and_stock_report_are_preserved(self) -> None:
         transfer_id, work_key = self._insert_work(

@@ -50,12 +50,13 @@ from .calendar_notices import calendar_snapshot
 from .zijin_buybacks import collect_disclosures, dispatch_disclosures, buyback_snapshot
 from .model_mr import MODEL_MR, ModelMrUnavailable, ModelMrWorkNotFound
 from .model_mr_audio import ModelMrAudioUnavailable, prepare_model_mr_audio
-from .model_mr_audio_queue import MODEL_MR_AUDIO_QUEUES
+from .model_mr_audio_queue import BLOGGER_AUDIO_QUEUES, MODEL_MR_AUDIO_QUEUES
 from .model_mr_speech import ModelMrSpeechUnavailable
 from .model_mr_learning import ModelMrLearningConflict
 from .model_mr_transfer import MODEL_MR_TRANSFER_PROJECTOR
 from .model_mr_processing import MODEL_MR_PROCESSOR
 from .blogger_http import BloggerTransferHTTP
+from .blogger_ingest import WORK_AUDIO_MIME_TYPE
 from .blogger_library import BLOGGER_LIBRARY, BloggerLibraryUnavailable
 from .blogger_processing import BLOGGER_PROCESSOR
 from .blogger_mcp import GET_PATH as BLOGGER_MCP_GET_PATH
@@ -834,41 +835,67 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             return
         self._serve_private_file(*local)
 
+    def _serve_blogger_audio(self, work_key: str) -> None:
+        try:
+            source = BLOGGER_LIBRARY.audio_source(work_key)
+            if source is None:
+                self._not_found()
+                return
+            local, mime_type = source
+            if mime_type != WORK_AUDIO_MIME_TYPE:
+                local = prepare_model_mr_audio(local, BLOGGER_LIBRARY.audio_queue_root)
+                mime_type = "audio/mp4"
+        except (BloggerLibraryUnavailable, ModelMrAudioUnavailable) as error:
+            self._json({"error": str(error)}, HTTPStatus.SERVICE_UNAVAILABLE)
+            return
+        self._serve_private_file(local, mime_type, max_open_ended_range_bytes=MEDIA_OPEN_ENDED_RANGE_BYTES)
+
     def _serve_blogger_media_path(self, path: str) -> bool:
-        video_match = re.fullmatch(r"/media/blogger/works/([0-9a-f]{64})/video", path)
+        media_match = re.fullmatch(r"/media/blogger/works/([0-9a-f]{64})/(video|audio)", path)
         image_match = re.fullmatch(r"/media/blogger/works/([0-9a-f]{64})/images/(\d+)", path)
-        if video_match is None and image_match is None:
+        if media_match is None and image_match is None:
             return False
         if not self._require_auth():
             return True
-        if video_match is not None:
-            self._serve_blogger_video(video_match.group(1))
+        if media_match is not None:
+            work_key, kind = media_match.groups()
+            if kind == "audio":
+                self._serve_blogger_audio(work_key)
+            else:
+                self._serve_blogger_video(work_key)
         else:
             assert image_match is not None
             self._serve_blogger_image(image_match.group(1), int(image_match.group(2)))
         return True
 
-    def _serve_model_mr_queue_path(self, path: str) -> bool:
-        playlist = re.fullmatch(r"/media/model-mr/audio-queues/([0-9a-f]{32})/index\.m3u8", path)
-        segment = re.fullmatch(r"/media/model-mr/audio-queues/([0-9a-f]{32})/segments/(\d+)\.ts", path)
-        if playlist is None and segment is None:
+    def _serve_work_audio_queue(self, path: str) -> bool:
+        match = re.fullmatch(r"/media/(model-mr|blogger)/audio-queues/([0-9a-f]{32})/(index\.m3u8|segments/(\d+)\.ts)", path)
+        if match is None:
             return False
         if not self._require_auth():
             return True
+        scope, token, _, segment = match.groups()
+        queues = BLOGGER_AUDIO_QUEUES if scope == "blogger" else MODEL_MR_AUDIO_QUEUES
         try:
-            if playlist is not None:
+            if segment is None:
                 query = parse_qs(urlparse(self.path).query, keep_blank_values=True)
                 if any(len(values) != 1 for values in query.values()):
                     raise ValueError("顺序播放参数重复。")
                 if query.get("next", ["1"])[0] not in {"0", "1"} or query.get("intro", ["1"])[0] not in {"0", "1"}:
                     raise ValueError("播放设置无效。")
-                content = MODEL_MR_AUDIO_QUEUES.playlist(
-                    MODEL_MR, playlist.group(1), int(query.get("start", ["0"])[0]),
+                settings = (
                     int(query.get("minutes", ["0"])[0]), float(query.get("offset", ["0"])[0]),
                     query.get("codec", ["aac"])[0],
                     query.get("next", ["1"])[0] == "1", query.get("intro", ["1"])[0] == "1",
                     float(query.get("seconds", ["0"])[0]),
-                ).encode()
+                )
+                start = query.get("start", ["0"])[0]
+                if scope == "blogger":
+                    content = queues.playlist(
+                        BLOGGER_LIBRARY, token, start, *settings, speech_root=MODEL_MR.audio_queue_root
+                    ).encode()
+                else:
+                    content = queues.playlist(MODEL_MR, token, int(start), *settings).encode()
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "application/vnd.apple.mpegurl")
                 self.send_header("Content-Length", str(len(content)))
@@ -880,10 +907,9 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 if self.command != "HEAD":
                     self.wfile.write(content)
             else:
-                assert segment is not None
-                local = MODEL_MR_AUDIO_QUEUES.segment(segment.group(1), int(segment.group(2)))
+                local = queues.segment(token, int(segment))
                 self._serve_private_file(local, "video/mp2t", max_open_ended_range_bytes=MEDIA_OPEN_ENDED_RANGE_BYTES)
-        except (ModelMrAudioUnavailable, ModelMrUnavailable, ModelMrSpeechUnavailable):
+        except (ModelMrAudioUnavailable, ModelMrUnavailable, ModelMrSpeechUnavailable, BloggerLibraryUnavailable):
             self._json({"error": "顺序音频或中文报读准备失败，请稍后重试；仍可选择单曲收听。"}, HTTPStatus.SERVICE_UNAVAILABLE)
         except ValueError:
             self._json({"error": "顺序播放参数或音频分段无效。"}, HTTPStatus.BAD_REQUEST)
@@ -894,8 +920,6 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         return True
 
     def _serve_model_mr_media_path(self, path: str) -> bool:
-        if self._serve_model_mr_queue_path(path):
-            return True
         video_match = re.fullmatch(r"/media/model-mr/works/(\d+)/video", path)
         audio_match = re.fullmatch(r"/media/model-mr/works/(\d+)/audio", path)
         image_match = re.fullmatch(r"/media/model-mr/works/(\d+)/images/(\d+)", path)
@@ -955,7 +979,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             self._json({"ok": True, "version": __version__, "auth_required": AUTH.required})
         elif path == "/api/auth/status":
             self._json(AUTH.status(self.headers.get("Cookie", "")))
-        elif self._serve_model_mr_media_path(path) or self._serve_blogger_media_path(path):
+        elif self._serve_work_audio_queue(path) or self._serve_model_mr_media_path(path) or self._serve_blogger_media_path(path):
             return
         elif path.startswith("/api/") and not self._require_auth():
             return
@@ -1017,7 +1041,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             self._json({"ok": True, "version": __version__, "auth_required": AUTH.required})
         elif path == "/api/auth/status":
             self._json(AUTH.status(self.headers.get("Cookie", "")))
-        elif self._serve_model_mr_media_path(path) or self._serve_blogger_media_path(path):
+        elif self._serve_work_audio_queue(path) or self._serve_model_mr_media_path(path) or self._serve_blogger_media_path(path):
             return
         elif path.startswith("/api/") and not self._require_auth():
             return
@@ -1027,6 +1051,12 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             self._json(BLOGGER_PROCESSOR.status())
         elif path == "/api/blogger-library/creators":
             self._json(BLOGGER_LIBRARY.creators())
+        elif re.fullmatch(r"/api/blogger-library/creators/[0-9a-f-]{36}/learning", path):
+            try:
+                result = BLOGGER_LIBRARY.learning(path.split("/")[4])
+                self._json(result) if result is not None else self._not_found()
+            except BloggerLibraryUnavailable as error:
+                self._json({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
         elif re.fullmatch(r"/api/blogger-library/creators/[0-9a-f-]{36}/works", path):
             result = BLOGGER_LIBRARY.creator_works(path.split("/")[4])
             self._json(result) if result is not None else self._not_found()
@@ -1044,12 +1074,14 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 self._json(MODEL_MR.learning())
             except ModelMrUnavailable as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
-        elif re.fullmatch(r"/api/model-mr/audio-queues/[0-9a-f]{32}/state", path):
+        elif re.fullmatch(r"/api/(model-mr|blogger)/audio-queues/[0-9a-f]{32}/state", path):
             try:
                 position = float(query.get("position", ["0"])[0])
                 if not 0 <= position <= 1e9:
                     raise ValueError("position")
-                self._json(MODEL_MR_AUDIO_QUEUES.state(path.split("/")[4], position))
+                _, _, scope, _, token, _ = path.split("/")
+                queues = BLOGGER_AUDIO_QUEUES if scope == "blogger" else MODEL_MR_AUDIO_QUEUES
+                self._json(queues.state(token, position))
             except (ValueError, ModelMrAudioUnavailable):
                 self._json({"error": "顺序播放状态暂不可用，请重新开始收听。"}, HTTPStatus.BAD_REQUEST)
         elif path == "/api/model-mr/works":
@@ -1274,6 +1306,23 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             except ValueError as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
             except ModelMrUnavailable as error:
+                self._json({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
+            return
+
+        blogger_learned = re.fullmatch(r"/api/blogger-library/creators/([0-9a-f-]{36})/works/([0-9a-f]{64})/learned", path)
+        if blogger_learned:
+            try:
+                if not isinstance(payload, dict) or set(payload) != {"learned", "expected_revision"}:
+                    raise ValueError("请提交已学标记和当前版本。")
+                result = BLOGGER_LIBRARY.save_learned(
+                    *blogger_learned.groups(), payload["learned"], payload["expected_revision"]
+                )
+                self._json(result) if result is not None else self._not_found()
+            except ModelMrLearningConflict as error:
+                self._json({"error": str(error)}, HTTPStatus.CONFLICT)
+            except ValueError as error:
+                self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+            except BloggerLibraryUnavailable as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
             return
 

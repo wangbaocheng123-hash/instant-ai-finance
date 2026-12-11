@@ -16,9 +16,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TypeVar
 
-from .model_mr import ModelMrClient
 from .model_mr_audio import AUDIO_MINUTES, ModelMrAudioUnavailable, _probe, _run, prepare_model_mr_audio
 from .model_mr_speech import ANNOUNCEMENT_VERSION, announcement_text, synthesize_announcement
 
@@ -29,6 +28,16 @@ QUEUE_IDLE_SECONDS = 6 * 3600
 _ARTIFACT_LOCK = threading.Lock()
 _ARTIFACT_NAME = re.compile(r"[0-9a-f]{64}")
 _SEGMENT_NAME = re.compile(r"(?:intro|body)-[0-9]{5}\.ts|(?:intro|body)\.m3u8|manifest\.json")
+
+WorkId = TypeVar("WorkId", int, str)
+WorkIdIn = TypeVar("WorkIdIn", bound=int | str, contravariant=True)
+
+
+class AudioQueueLibrary(Protocol[WorkIdIn]):
+    @property
+    def audio_queue_root(self) -> Path: ...
+
+    def audio_queue(self, start_id: WorkIdIn) -> list[dict[str, Any]]: ...
 
 
 def _queue_cache(root: Path) -> Path:
@@ -68,22 +77,27 @@ def _prune(cache: Path, protected: Path, reserve: int = 0) -> None:
 
 
 def _segments(source: Path, directory: Path, prefix: str, codec: str, *, offset: float = 0, limit: float = 0) -> list[dict[str, Any]]:
+    source_is_mp3 = source.suffix.casefold() == ".mp3"
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-               "-protocol_whitelist", "file,pipe", "-format_whitelist", "mov,matroska,webm,wav"]
+               "-protocol_whitelist", "file,pipe", "-format_whitelist", "mov,matroska,webm,wav,mp3"]
     if offset:
         command += ["-ss", str(offset)]
     command += ["-i", str(source), "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1"]
     if limit:
         command += ["-t", str(limit)]
-    if codec == "mp3":
+    if codec == "mp3" and source_is_mp3:
+        command += ["-c:a", "copy"]
+    elif codec == "mp3":
         command += ["-c:a", "libmp3lame", "-b:a", "96k" if prefix == "intro" else "64k", "-ar", "48000", "-ac", "1"]
+    elif source_is_mp3:
+        command += ["-c:a", "aac", "-b:a", "64k", "-ar", "24000", "-ac", "1", "-aac_coder", "fast"]
     elif prefix == "intro":
         command += ["-c:a", "aac", "-b:a", "96k", "-ar", "48000", "-ac", "1"]
     else:
         command += ["-c:a", "copy"]
     command += ["-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod", "-hls_segment_filename",
                 str(directory / f"{prefix}-%05d.ts"), str(directory / f"{prefix}.m3u8")]
-    _run(command)
+    _run(command, timeout=90 if source_is_mp3 and codec == "aac" else 45)
     parsed = []
     duration = None
     for line in (directory / f"{prefix}.m3u8").read_text().splitlines():
@@ -102,9 +116,15 @@ def _segments(source: Path, directory: Path, prefix: str, codec: str, *, offset:
     return parsed
 
 
-def prepare_queue_work(work: dict[str, Any], library_root: Path, codec: str, offset: float, budget: float, announce: bool = True) -> tuple[Path, dict[str, Any]]:
+def prepare_queue_work(
+    work: dict[str, Any], library_root: Path, codec: str, offset: float, budget: float,
+    announce: bool = True, *, speech_root: Path | None = None,
+) -> tuple[Path, dict[str, Any]]:
     with _ARTIFACT_LOCK:
-        original = prepare_model_mr_audio(work["source"], library_root)
+        source = work["source"]
+        # Segment the original MP3 directly so a short timer doesn't require
+        # transcoding the full recording before the first segment is playable.
+        original = source if source.suffix.casefold() == ".mp3" else prepare_model_mr_audio(source, library_root)
         audio = _probe(original)
         offset = offset % audio["duration"]
         text = announcement_text(work["published_at"], work["sequence_number"])
@@ -139,7 +159,7 @@ def prepare_queue_work(work: dict[str, Any], library_root: Path, codec: str, off
             intro = []
             if announce:
                 speech = temporary / "announcement.wav"
-                synthesize_announcement(text, speech, library_root)
+                synthesize_announcement(text, speech, speech_root or library_root)
                 intro = _segments(speech, temporary, "intro", codec, limit=budget)
                 speech.unlink()
             intro_seconds = sum(item["duration"] for item in intro)
@@ -165,13 +185,14 @@ def prepare_queue_work(work: dict[str, Any], library_root: Path, codec: str, off
 class _Queue:
     root: Path
     works: list[dict[str, Any]]
-    start_id: int
+    start_id: int | str
     minutes: int
     offset: float
     codec: str
     continuous: bool = True
     first_intro: bool = True
     seconds: float = 0
+    speech_root: Path | None = None
     touched: float = field(default_factory=time.monotonic)
     cursor: int = 0
     requested: int = -1
@@ -184,7 +205,8 @@ class _Queue:
 
 
 class ModelMrAudioQueues:
-    def __init__(self):
+    def __init__(self, media_prefix: str = "/media/model-mr/audio-queues"):
+        self.media_prefix = media_prefix
         self._sessions: dict[str, _Queue] = {}
         self._lock = threading.Lock()
 
@@ -196,8 +218,11 @@ class ModelMrAudioQueues:
             session.touched = time.monotonic()
             return session
 
-    def playlist(self, client: ModelMrClient, token: str, start_id: int, minutes: int, offset: float, codec: str,
-                 continuous: bool = True, first_intro: bool = True, seconds: float = 0) -> str:
+    def playlist(
+        self, client: AudioQueueLibrary[WorkId], token: str, start_id: WorkId, minutes: int, offset: float,
+        codec: str, continuous: bool = True, first_intro: bool = True, seconds: float = 0,
+        *, speech_root: Path | None = None,
+    ) -> str:
         if not re.fullmatch(r"[0-9a-f]{32}", token) or type(minutes) is not int or minutes not in AUDIO_MINUTES or codec not in {"aac", "mp3"} or not math.isfinite(offset) or not 0 <= offset <= 21600:
             raise ValueError("顺序播放参数无效。")
         if type(continuous) is not bool or type(first_intro) is not bool or not math.isfinite(seconds) or seconds < 0 or seconds > minutes * 60:
@@ -213,8 +238,8 @@ class ModelMrAudioQueues:
                     oldest = min(self._sessions, key=lambda key: self._sessions[key].touched)
                     del self._sessions[oldest]
                 works = client.audio_queue(start_id)
-                session = _Queue(client.snapshot_path.parent, works if continuous else works[:1], start_id, minutes, offset, codec,
-                                 continuous=continuous, first_intro=first_intro, seconds=budget)
+                session = _Queue(client.audio_queue_root, works if continuous else works[:1], start_id, minutes, offset, codec,
+                                 continuous=continuous, first_intro=first_intro, seconds=budget, speech_root=speech_root)
                 self._sessions[token] = session
             elif (session.start_id, session.minutes, session.offset, session.codec, session.continuous, session.first_intro, session.seconds) != (start_id, minutes, offset, codec, continuous, first_intro, budget):
                 raise ValueError("本次顺序播放设置已改变，请重新开始。")
@@ -229,7 +254,7 @@ class ModelMrAudioQueues:
             for index, item in enumerate(session.segments):
                 if item["discontinuity"]:
                     lines.append("#EXT-X-DISCONTINUITY")
-                lines += [f"#EXTINF:{item['duration']:.6f},", f"/media/model-mr/audio-queues/{token}/segments/{index}.ts"]
+                lines += [f"#EXTINF:{item['duration']:.6f},", f"{self.media_prefix}/{token}/segments/{index}.ts"]
             if session.done:
                 lines.append("#EXT-X-ENDLIST")
             return "\n".join(lines) + "\n"
@@ -253,7 +278,9 @@ class ModelMrAudioQueues:
                 session.skipped += 1
                 continue
             announce = (session.cursor > 0 and session.continuous) or (session.cursor == 0 and session.first_intro)
-            directory, manifest = prepare_queue_work(work, session.root, session.codec, offset, remaining, announce)
+            directory, manifest = prepare_queue_work(
+                work, session.root, session.codec, offset, remaining, announce, speech_root=session.speech_root
+            )
             start = session.elapsed
             recipe = {"work": work, "offset": offset, "budget": remaining, "announce": announce}
             for item in manifest["segments"]:
@@ -282,7 +309,10 @@ class ModelMrAudioQueues:
                 raise ModelMrAudioUnavailable("音频分段不可用。")
             if not target.is_file():
                 recipe = item["recipe"]
-                directory, _ = prepare_queue_work(recipe["work"], session.root, session.codec, recipe["offset"], recipe["budget"], recipe["announce"])
+                directory, _ = prepare_queue_work(
+                    recipe["work"], session.root, session.codec, recipe["offset"], recipe["budget"],
+                    recipe["announce"], speech_root=session.speech_root,
+                )
                 target = directory / item["filename"]
             item["directory"].touch()
             return target
@@ -297,3 +327,4 @@ class ModelMrAudioQueues:
 
 
 MODEL_MR_AUDIO_QUEUES = ModelMrAudioQueues()
+BLOGGER_AUDIO_QUEUES = ModelMrAudioQueues("/media/blogger/audio-queues")
