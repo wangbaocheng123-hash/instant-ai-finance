@@ -5,6 +5,7 @@ callbacks enqueue local processing without polling for new source content.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import os
@@ -26,6 +27,9 @@ DAILY_CALL_LIMIT = 20
 MAX_VIDEO_SECONDS = 30 * 60
 AUTO_POLICY_VERSION = 1
 ASR_ONLY_KINDS = {"asr", "audio_asr"}
+# One owner-authorized continuation, bound to the exact reviewed attempt and audio digest.
+APPROVED_AUDIO_RETRY_DIGEST = "e52f5eb15b88bdbe2e2ee092292d7de42c2b42e4605f382664a79cf676d74964"
+APPROVED_AUDIO_RETRY_EXPIRES = 1797292800
 MESSAGES = {
     "queued": "等待串行处理",
     "running": "处理中",
@@ -498,6 +502,40 @@ class BloggerProcessor:
             )
         return {"ok": True, "message": "已按主人确认重新排队；已缓存的结果不会重复调用。"}
 
+    def resume_approved_audio_retry(self) -> bool:
+        """Consume the release's approval for one specific manual audio attempt."""
+        now = int(time.time())
+        if now >= APPROVED_AUDIO_RETRY_EXPIRES:
+            return False
+        with self.db() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute(
+                "SELECT id,updated,dedupe FROM jobs "
+                "WHERE kind='audio_asr' AND automatic=0 AND state='review' AND phase='asr'"
+            )
+            for job in rows:
+                identity = f"{job['id']}\n{job['updated']}\n{job['dedupe']}"
+                if hashlib.sha256(identity.encode()).hexdigest() != APPROVED_AUDIO_RETRY_DIGEST:
+                    continue
+                stored = connection.execute("SELECT result FROM jobs WHERE id=?", (job["id"],)).fetchone()
+                result = json.loads(stored["result"])
+                error = self._safe_error(result.get("last_error"))
+                if (
+                    error["error_stage"] != "query"
+                    or error["error_code"] != "recognition_rejected"
+                    or error["provider_code"] not in doubao_asr.TERMINAL_TIMEOUT_CODES
+                    or result.get("approved_audio_retry")
+                    or not result.get("asr_batch", {}).get("parts")
+                ):
+                    return False
+                result["approved_audio_retry"] = "pending"
+                connection.execute(
+                    "UPDATE jobs SET state='queued',result=?,updated=? WHERE id=?",
+                    (json.dumps(result, ensure_ascii=False), now, job["id"]),
+                )
+                return True
+        return False
+
     def resume_configured_jobs(self) -> int:
         """Resume only known pre-call automatic stops after provider recovery."""
         if not doubao_asr.is_configured():
@@ -788,9 +826,13 @@ class BloggerProcessor:
                 with self.db() as connection:
                     # An interrupted provider request may already have incurred a charge.
                     connection.execute("UPDATE jobs SET state='review' WHERE state='running'")
+                approval_checked = False
                 while not stop.is_set():
                     self._worker_last_seen = int(time.time())
                     try:
+                        if not approval_checked:
+                            self.resume_approved_audio_retry()
+                            approval_checked = True
                         self.resume_configured_jobs()
                         self.process_one()
                         for store in ASR_AUDIO_STORES.values():

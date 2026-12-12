@@ -344,6 +344,65 @@ class BloggerAsrQueueTests(unittest.TestCase):
         with self.processor.db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM calls WHERE job_id=?", (job["job_id"],)).fetchone()[0], 4)
 
+    def test_owner_approved_audio_recovery_preserves_results_and_shortens_confirmed_timeouts(self):
+        media_hash = hashlib.sha256(b"synthetic MP3").hexdigest()
+        dedupe = f"audio-asr:{self.key}:{media_hash}"
+        job_id = self.processor._enqueue(self.key, dedupe, "audio_asr", False, "")["job_id"]
+        old_tasks = [str(uuid.uuid4()) for _ in range(6)]
+        rate = 16000
+        parts = [{"end": index * 4 * rate, "task_id": task, "state": "recognizing"}
+                 for index, task in enumerate(old_tasks, 1)]
+        parts[0].update(state="done", text="一段")
+        parts[2].update(state="done", text="三段")
+        for index in (1, 3):
+            parts[index].update(state="failed", terminal_code="55001010")
+        self.processor._update(job_id, "review", result={
+            "asr_batch": {"media_hash": media_hash, "frames": 24 * rate, "rate": rate, "parts": parts},
+            "last_error": {"code": "recognition_rejected", "stage": "query", "provider_code": "55001010"},
+        })
+        self.assertFalse(self.processor.resume_approved_audio_retry())
+        updated = self.processor.work_status(self.key)["updated"]
+        fingerprint = hashlib.sha256(f"{job_id}\n{updated}\n{dedupe}".encode()).hexdigest()
+        submitted, queries = {}, []
+        replacement_text = ["二上", "二下", "四上", "四下", "五上", "五下"]
+        sampled_starts = []
+
+        def submit(path, _work_id, task_id, *, checkpoint, **_):
+            checkpoint()
+            with wave.open(str(path), "rb") as recording:
+                self.assertEqual(recording.getnframes(), 2 * rate)
+                sampled_starts.append(int.from_bytes(recording.readframes(1), "little"))
+            submitted[task_id] = replacement_text[len(submitted)]
+
+        def query(task_id, *, timeout):
+            queries.append(task_id)
+            if task_id == old_tasks[4]:
+                raise doubao_asr.DoubaoAsrUnavailable(
+                    "terminal", code="recognition_rejected", stage="query", provider_code="55001010",
+                )
+            if task_id == old_tasks[5]:
+                return "done", "六段"
+            return "done", submitted[task_id]
+
+        with patch.object(blogger_processing, "APPROVED_AUDIO_RETRY_DIGEST", fingerprint), \
+                patch.object(blogger_processing, "APPROVED_AUDIO_RETRY_EXPIRES", 2**62), \
+                patch.object(doubao_asr, "is_configured", return_value=True), \
+                patch.object(self.library, "companion_audio_asset", return_value=(self.fixture.root / "audio.mp3", media_hash)), \
+                patch.object(doubao_asr, "extract_recording", side_effect=self._synthetic_recording(24)), \
+                patch.object(doubao_asr, "submit_recording", side_effect=submit), \
+                patch.object(doubao_asr, "revoke_recording"), \
+                patch.object(doubao_asr, "query_recording", side_effect=query):
+            self.assertTrue(self.processor.resume_approved_audio_retry())
+            self.assertFalse(self.processor.resume_approved_audio_retry())
+            self.assertTrue(self.processor.process_one())
+            self.assertFalse(self.processor.resume_approved_audio_retry())
+        self.assertEqual(queries, old_tasks[4:] + list(submitted))
+        self.assertEqual(sampled_starts, [4, 6, 12, 14, 16, 18])
+        self.assertEqual(self.library.saved_transcription(self.key)["text"],
+                         "一段\n二上\n二下\n三段\n四上\n四下\n五上\n五下\n六段")
+        self.assertEqual(self.processor.work_status(self.key)["state"], "done")
+        self.assertFalse(self.processor.status()["enabled"])
+
     def test_segment_plan_finishes_paid_parts_before_pausing_for_daily_cap(self):
         job = self.processor.request_transcription(self.key)
         current_day = ["2026-12-08"]

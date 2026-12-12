@@ -30,6 +30,12 @@ def recognize(
     batch = cached.get("asr_batch")
     if batch and batch["media_hash"] != media_hash:
         raise DoubaoAsrUnavailable("视频文件已变化，已保留旧分段结果。", code="asr_media_changed", stage="extract")
+    if batch and cached.get("approved_audio_retry") == "pending":
+        # Refresh paid requests first. Resubmit only recordings the provider ended.
+        _collect_parts(batch["parts"], persist, query_once=True)
+        batch["parts"] = _shorten_timed_out_parts(batch["parts"])
+        cached["approved_audio_retry"] = "prepared"
+        persist()
 
     blocked, error = None, None
     if batch is None or any(_needs_submission(part) for part in batch["parts"]):
@@ -71,6 +77,22 @@ def recognize(
 
 def _needs_submission(part: dict[str, Any]) -> bool:
     return part.get("state") != "done" and not part.get("task_id")
+
+
+def _shorten_timed_out_parts(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    recovered = []
+    start = 0
+    for part in parts:
+        end = int(part["end"])
+        terminal = part.get("terminal_code")
+        if part.get("state") == "done" or terminal not in doubao_asr.TERMINAL_TIMEOUT_CODES:
+            recovered.append(part)
+        else:
+            if terminal == "55001010" and end - start > 1:
+                recovered.append({"end": start + (end - start) // 2})
+            recovered.append({"end": end})
+        start = end
+    return recovered
 
 
 def _submit_parts(
@@ -120,7 +142,12 @@ def _submit_parts(
     return None, None
 
 
-def _collect_parts(parts: list[dict[str, Any]], persist: Callable[[], None]) -> DoubaoAsrUnavailable | None:
+def _collect_parts(
+    parts: list[dict[str, Any]],
+    persist: Callable[[], None],
+    *,
+    query_once: bool = False,
+) -> DoubaoAsrUnavailable | None:
     pending = [part for part in parts if part.get("task_id") and part.get("state") != "done"]
     failure = None
     for part in pending[:]:
@@ -158,6 +185,8 @@ def _collect_parts(parts: list[dict[str, Any]], persist: Callable[[], None]) -> 
                 doubao_asr.revoke_recording(task_id, SCOPE)
             else:
                 _set_state(part, state, persist)
+        if query_once:
+            break
         if pending:
             time.sleep(min(4.0, max(0.0, deadline - time.monotonic())))
     if failure is None and pending:
