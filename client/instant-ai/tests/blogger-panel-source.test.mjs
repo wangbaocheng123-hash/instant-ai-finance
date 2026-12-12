@@ -24,9 +24,9 @@ test('blogger panel reuses the owner player and requires explicit paid ASR confi
   assert.deepEqual(
     [...new Set(apiCalls)].sort(),
     [
-      'bloggerCreatorWorks', 'bloggerCreators', 'bloggerLibraryStatus', 'bloggerProcessing',
+      'bloggerCreatorWorks', 'bloggerCreators', 'bloggerLearning', 'bloggerLibraryStatus', 'bloggerProcessing',
       'bloggerWork', 'extractBloggerKeywords', 'processBloggerWork', 'retryBloggerProcessing',
-      'saveBloggerInterpretation', 'saveBloggerKeywords', 'saveBloggerTitle',
+      'saveBloggerInterpretation', 'saveBloggerKeywords', 'saveBloggerLearned', 'saveBloggerTitle',
       'saveBloggerVideoText', 'setBloggerProcessing', 'startBloggerTranscription', 'transcribeBloggerWork',
     ],
   );
@@ -35,6 +35,8 @@ test('blogger panel reuses the owner player and requires explicit paid ASR confi
   assert.match(panel, /video\.playsInline = true/u);
   assert.match(panel, /视频原文/u);
   assert.match(panel, /豆包识别文字/u);
+  assert.match(panel, /if \(imageWork && detail\.audio_url\) detailTabs\.splice\(2, 0, \['audio-text', '音频原文'\]\)/u);
+  assert.match(panel, /actions\.append\(this\.audioButton\(detail, '播放配套原声'\), transcript\)/u);
   assert.match(panel, /engine === 'doubao' && !window\.confirm\('[^']*可能产生费用[^']*'\)/u);
   assert.match(panel, /一键补做原文 \+ 标题 \+ AI关键词/u);
   assert.match(panel, /window\.setInterval\(\(\) => void this\.pollProcessing\(\), 4_000\)/u);

@@ -290,11 +290,13 @@ class BloggerTransferHTTP:
         secrets: Mapping[tuple[str, str], bytes],
         clock: Callable[[], float] = time.time,
         on_complete: Callable[[str], None] | None = None,
+        on_audio_ready: Callable[[str, str], None] | None = None,
     ) -> None:
         self.receiver = BloggerManifestReceiver(root=root, secrets=secrets, clock=clock)
         self.store = self.receiver.store
         self.clock = clock
         self.on_complete = on_complete
+        self.on_audio_ready = on_audio_ready
         self._commit_lock = threading.Lock()
         self._ensure_artifact_layout()
         # This migration is crash-safe and idempotent.  It preserves every
@@ -310,6 +312,7 @@ class BloggerTransferHTTP:
         *,
         clock: Callable[[], float] = time.time,
         on_complete: Callable[[str], None] | None = None,
+        on_audio_ready: Callable[[str, str], None] | None = None,
     ) -> BloggerTransferHTTP | None:
         values = os.environ if environ is None else environ
         node_id = str(values.get("INSTANT_AI_BLOGGER_NODE_ID", "")).strip()
@@ -341,6 +344,7 @@ class BloggerTransferHTTP:
             secrets={(node_id, key_id): secret},
             clock=clock,
             on_complete=on_complete,
+            on_audio_ready=on_audio_ready,
         )
 
     @staticmethod
@@ -580,6 +584,9 @@ class BloggerTransferHTTP:
             else:
                 self._fsync_directory(destination.parent)
                 status, result = 201, "verified"
+            # An authenticated retry can recover an interrupted enqueue.
+            if self.on_audio_ready is not None:
+                self.on_audio_ready(work_key, digest)
             return BloggerHTTPResponse(status=status, payload={
                 "status": result, "work_key": work_key, "size_bytes": length, "sha256": digest,
             })

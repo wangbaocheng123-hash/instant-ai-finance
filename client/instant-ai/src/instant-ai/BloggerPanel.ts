@@ -6,7 +6,7 @@ import type {
   BloggerWork, BloggerWorkDetail, ModelMrComment, ModelMrLearningState,
 } from './types';
 
-type DetailTab = 'video' | 'text' | 'comments' | 'keywords' | 'interpretation';
+type DetailTab = 'video' | 'text' | 'audio-text' | 'comments' | 'keywords' | 'interpretation';
 type CommentTab = 'author' | 'ranking' | 'stocks';
 interface StatusPresentation {
   label: string;
@@ -445,8 +445,8 @@ export class BloggerPanel {
     switchTitle.textContent = status.enabled && status.failures < 3 ? '自动处理已开启' : status.failures >= 3 ? '连续异常，自动处理已暂停' : '自动处理已关闭';
     const switchNote = document.createElement('span');
     switchNote.textContent = status.enabled && status.failures < 3
-      ? '新视频传输完成后，系统会自动识别原文并提炼关键词。'
-      : '关闭期间到达的视频不会产生自动模型费用。';
+      ? '新视频传输完成后，系统会自动识别原文并提炼关键词。收到图文的配套原声后，也会自动识别文字。'
+      : '自动识别暂未提交新的视频或原声。';
     switchState.append(switchTitle, switchNote);
     const toggle = this.actionButton(
       status.enabled ? '手动关闭' : '手动开启',
@@ -472,7 +472,7 @@ export class BloggerPanel {
     monitor.textContent = `${status.worker_running ? '接收后处理器运行中' : '接收后处理器未运行'} · 北京推送触发 · 语音识别${status.speech_configured ? '已配置' : '未配置'} · 关键词模型${status.keywords_configured ? '已配置' : '未配置'}`;
     section.append(monitor);
     if (!compact) {
-      section.append(this.message(`每条最多 ${status.max_video_minutes} 分钟。超过 5 分钟会自动分段，单段计入每日 ${status.daily_call_limit} 次模型调用额度。历史漏项可打开作品后点“一键补做”。`));
+      section.append(this.message(`每条最多 ${status.max_video_minutes} 分钟。超过 5 分钟会自动分段，单段计入每日 ${status.daily_call_limit} 次模型调用额度。历史漏项可在作品的原文页点「豆包识别文字」。`));
       section.append(this.message('自动原文会标记为“尚未人工核对”。关闭自动处理后，已提交的识别仍会返回结果。'));
     }
     const visibleItems = compact && this.selectedWorkKey
@@ -488,7 +488,7 @@ export class BloggerPanel {
       rowHeading.append(identity, overall);
       const steps = document.createElement('div'); steps.className = 'blogger-processing-steps';
       steps.append(
-        this.processingStep('视频原文', item.steps.asr.state, item.steps.asr.message),
+        this.processingStep(item.kind === 'audio_asr' ? '音频原文' : '视频原文', item.steps.asr.state, item.steps.asr.message),
         this.processingStep('标题与 AI 关键词', item.steps.keywords.state, item.steps.keywords.message),
       );
       row.append(rowHeading, steps);
@@ -505,7 +505,7 @@ export class BloggerPanel {
   private async updateProcessing(action: string, jobId = 0): Promise<void> {
     if (this.processingBusy) return;
     const enable = action === 'resume-processing' || !this.processing?.enabled;
-    if ((action === 'resume-processing' || (action === 'toggle-processing' && enable)) && !window.confirm('开启后，新送达的普通博主视频将自动调用豆包识别并提炼关键词，可能产生费用。长视频按段识别。确认开启？')) return;
+    if ((action === 'resume-processing' || (action === 'toggle-processing' && enable)) && !window.confirm('开启后，新送达的视频会自动识别原文并提炼关键词，图文配套原声也会自动识别文字。超过 5 分钟会分段，可能产生费用。确认开启？')) return;
     if (action === 'retry-processing' && !window.confirm('请先核对豆包调用记录。已完成的段会复用，结果未确认的段继续查询，明确终止的段重新提交时可能产生费用。确认重试？')) return;
     this.processingBusy = true;
     try {
@@ -514,7 +514,7 @@ export class BloggerPanel {
       this.processing = await instantApi.bloggerProcessing();
       this.processingFingerprint = this.processingSignature(this.processing);
       this.processingMessage = action === 'toggle-processing' || action === 'resume-processing'
-        ? (this.processing.enabled ? '自动处理已开启，新视频到达后会自动排队。' : '自动处理已关闭。')
+        ? (this.processing.enabled ? '自动处理已开启，新视频或配套原声到达后会自动排队。' : '自动处理已关闭。')
         : '后台串行处理，页面会自动刷新进度。';
     } catch (error) {
       this.processingMessage = this.errorText(error);
@@ -610,7 +610,7 @@ export class BloggerPanel {
     meta.textContent = `${number}${this.formatDate(work.published_at || work.captured_at)} · ${this.mediaLabel(work)} · ${work.comment_count} 条评论`;
     main.append(title, meta);
     const keywordMeta = document.createElement('div'); keywordMeta.className = 'model-work-meta';
-    if (work.has_video_text) keywordMeta.append(this.pill('有视频原文'));
+    if (work.has_video_text) keywordMeta.append(this.pill(this.isImageWork(work) ? '有音频原文' : '有视频原文'));
     if (work.has_interpretation) keywordMeta.append(this.pill('有解读'));
     work.keywords.slice(0, 6).forEach((keyword) => keywordMeta.append(this.pill(keyword)));
     if (keywordMeta.childElementCount) main.append(keywordMeta);
@@ -657,19 +657,23 @@ export class BloggerPanel {
     meta.textContent = `${this.formatDate(detail.published_at || detail.captured_at)} · ${this.mediaLabel(detail)} · ${detail.comment_total} 条评论`;
     article.append(meta);
     const tabs = document.createElement('nav'); tabs.className = 'model-detail-tabs';
-    ([
-      ['video', this.isImageWork(detail) ? `原图 ${detail.image_count}` : '本地视频'],
-      ['text', this.isImageWork(detail) ? '图文正文' : '视频原文'],
+    const imageWork = this.isImageWork(detail);
+    const detailTabs: Array<[DetailTab, string]> = [
+      ['video', imageWork ? `原图 ${detail.image_count}` : '本地视频'],
+      ['text', imageWork ? '图文正文' : '视频原文'],
       ['comments', `评论 ${detail.comment_total}`],
       ['keywords', 'AI关键词'],
       ['interpretation', '解读感悟'],
-    ] as const).forEach(([key, label]) => {
+    ];
+    if (imageWork && detail.audio_url) detailTabs.splice(2, 0, ['audio-text', '音频原文']);
+    detailTabs.forEach(([key, label]) => {
       const button = this.actionButton(label, 'detail-tab');
       button.dataset.detailTab = key; button.classList.toggle('is-active', this.detailTab === key); tabs.append(button);
     });
     const content = document.createElement('div'); content.className = 'model-detail-content';
     if (this.detailTab === 'video') content.append(this.renderVideo(detail));
-    else if (this.detailTab === 'text') content.append(this.renderVideoText(detail));
+    else if (this.detailTab === 'text') content.append(imageWork ? this.renderImageText(detail) : this.renderTranscript(detail));
+    else if (this.detailTab === 'audio-text') content.append(this.renderTranscript(detail, true));
     else if (this.detailTab === 'comments') content.append(this.renderComments(detail));
     else if (this.detailTab === 'keywords') content.append(this.renderKeywords(detail));
     else content.append(this.renderInterpretation(detail));
@@ -702,7 +706,9 @@ export class BloggerPanel {
       panel.append(gallery, note);
       if (detail.audio_url) {
         const actions = document.createElement('div'); actions.className = 'model-work-actions';
-        actions.append(this.audioButton(detail, '播放配套原声'));
+        const transcript = this.actionButton('查看音频原文', 'detail-tab');
+        transcript.dataset.detailTab = 'audio-text';
+        actions.append(this.audioButton(detail, '播放配套原声'), transcript);
         panel.append(actions);
       }
     } else if (detail.video_available && detail.video_url) {
@@ -736,16 +742,25 @@ export class BloggerPanel {
     return panel;
   }
 
-  private renderVideoText(detail: BloggerWorkDetail): HTMLElement {
+  private renderImageText(detail: BloggerWorkDetail): HTMLElement {
     const panel = document.createElement('div'); panel.className = 'model-video-text-panel';
-    const isImagePost = this.isImageWork(detail);
-    const text = document.createElement('textarea'); text.id = 'blogger-video-text';
-    text.value = isImagePost ? detail.description : detail.video_text.text || detail.transcripts[0]?.text || '';
-    text.placeholder = isImagePost ? '这条图文尚未收到正文。' : '尚无视频原文，可读取现有识别结果或使用豆包识别。'; text.maxLength = 200000;
-    text.readOnly = isImagePost;
+    const text = document.createElement('textarea');
+    text.value = detail.description; text.placeholder = '这条图文尚未收到正文。'; text.readOnly = true;
     const source = document.createElement('p'); source.className = 'model-text-source';
-    source.textContent = isImagePost ? '当前来源：北京采集器推送的图文正文。' : detail.video_text.official ? `当前来源：${detail.video_text.source}（正式原文）` : '识别结果请核对后保存为正式原文。';
-    if (!isImagePost && detail.video_text.source === 'doubao-auto-unreviewed') source.textContent = '豆包已自动识别并保存，尚未人工核对；您可修改后保存确认。';
+    source.textContent = '当前来源：北京采集器推送的图文正文。';
+    panel.append(text, source);
+    return panel;
+  }
+
+  private renderTranscript(detail: BloggerWorkDetail, audio = false): HTMLElement {
+    const panel = document.createElement('div'); panel.className = 'model-video-text-panel';
+    const text = document.createElement('textarea'); text.id = 'blogger-video-text';
+    text.value = detail.video_text.text || detail.transcripts[0]?.text || '';
+    text.placeholder = audio ? '尚无音频原文，可使用豆包识别配套原声。' : '尚无视频原文，可读取现有识别结果或使用豆包识别。';
+    text.maxLength = 200000;
+    const source = document.createElement('p'); source.className = 'model-text-source';
+    source.textContent = detail.video_text.official ? `当前来源：${detail.video_text.source}（正式原文）` : '识别结果请核对后保存为正式原文。';
+    if (detail.video_text.source === 'doubao-auto-unreviewed') source.textContent = '豆包已自动识别并保存，尚未人工核对；您可修改后保存确认。';
     const actions = document.createElement('div'); actions.className = 'model-text-actions';
     const cached = this.actionButton('读取已有识别结果', 'transcribe');
     const doubao = this.actionButton('豆包识别文字', 'doubao', true);
@@ -753,10 +768,8 @@ export class BloggerPanel {
     cached.disabled = this.busy || !detail.capabilities.transcribe_video;
     doubao.disabled = this.busy || !detail.capabilities.doubao_asr;
     save.disabled = this.busy || !detail.capabilities.save_video_text;
-    if (!isImagePost) {
-      actions.append(cached, doubao, save);
-      panel.append(text, source, actions);
-    } else panel.append(text, source);
+    actions.append(cached, doubao, save);
+    panel.append(text, source, actions);
     return panel;
   }
 
@@ -895,11 +908,12 @@ export class BloggerPanel {
   private async saveVideoText(): Promise<void> {
     if (!this.detail || this.busy) return;
     const text = this.element.querySelector<HTMLTextAreaElement>('#blogger-video-text')?.value || '';
-    this.busy = true; this.setWorkMessage('正在保存视频原文…', '');
+    const label = this.detailTab === 'audio-text' ? '音频原文' : '视频原文';
+    this.busy = true; this.setWorkMessage(`正在保存${label}…`, '');
     try {
       const result = await instantApi.saveBloggerVideoText(this.detail.work_key, text);
       this.detail.video_text = { text: result.text, official: Boolean(result.text), source: '主人保存', updated_at: new Date().toISOString() };
-      this.detail.has_video_text = Boolean(result.text); this.workMessage = { text: '视频原文已保存。', tone: 'is-done' };
+      this.detail.has_video_text = Boolean(result.text); this.workMessage = { text: `${label}已保存。`, tone: 'is-done' };
     } catch (error) { this.workMessage = { text: this.errorText(error), tone: 'is-error' }; }
     finally { this.busy = false; this.renderBackgroundUpdate(); }
   }
@@ -917,7 +931,11 @@ export class BloggerPanel {
         } else {
           this.processing = await instantApi.bloggerProcessing();
           this.processingFingerprint = this.processingSignature(this.processing);
-          this.workMessage = { text: queued.state === 'review'
+          const job = this.processing.items.find((item) => item.id === queued.job_id);
+          if (job?.state === 'done') {
+            await this.refreshSelectedContent();
+          }
+          this.workMessage = { text: job?.state === 'done' ? '识别完成，请核对后保存正式原文。' : queued.state === 'review'
             ? '这条作品有待核对的任务，请在下方查看原因后重试。'
             : '原文识别已加入后台队列，完成后自动显示；本次不提炼关键词。', tone: '' };
         }

@@ -20,6 +20,7 @@ from urllib.parse import quote
 
 from instant_ai.blogger_http import BloggerTransferHTTP
 from instant_ai.blogger_library import BloggerLibrary, MODEL_MR_TRANSFER_CREATOR_ID
+from instant_ai.blogger_processing import BloggerProcessor, blogger_recording_asr, doubao_asr, model_mr_keywords
 from instant_ai.blogger_ingest import (
     BloggerIngestError,
     DEFAULT_MANIFEST_PATH,
@@ -286,7 +287,11 @@ class BloggerTransferHTTPTests(unittest.TestCase):
         before = self.application.store.get_transfer(transfer_id)
         library = BloggerLibrary(self.root)
         key = before["opaque_work_key"]
+        processor = BloggerProcessor(library)
+        self.application.on_audio_ready = processor.enqueue_audio
         self.assertEqual(library.work_detail(key)["audio_url"], "")
+        with self.assertRaisesRegex(ValueError, "没有已完成传输"):
+            processor.request_transcription(key)
 
         bad_headers = self.headers(audio, method="PUT", path=audio_path, content_type="audio/mpeg")
         bad_headers[HEADER_SIGNATURE] = "0" * 64
@@ -302,10 +307,14 @@ class BloggerTransferHTTPTests(unittest.TestCase):
         )
         self.assertEqual(response.payload["error_code"], "artifact_hash_mismatch")
         self.assertIsNone(library.audio_source(key))
+        self.assertEqual(processor.work_status(key)["state"], "not_requested")
 
         saved = self.call("PUT", audio_path, audio, content_type="audio/mpeg")
         self.assertEqual(saved.status, 201, saved.payload)
         self.assertEqual(saved.payload["work_key"], key)
+        job = processor.work_status(key)
+        self.assertEqual((job["kind"], job["state"]), ("audio_asr", "queued"))
+        self.assertTrue(processor.status()["items"][0]["automatic"])
         self.assertEqual(self.call("PUT", audio_path, audio, content_type="audio/mpeg").status, 200)
         self.assertEqual(self.call("PUT", audio_path, changed, content_type="audio/mpeg").status, 409)
         self.assertEqual(self.application.store.get_transfer(transfer_id), before)
@@ -317,6 +326,29 @@ class BloggerTransferHTTPTests(unittest.TestCase):
         self.assertEqual(detail["processing_status"], "ready")
         self.assertTrue(library.get_for_mcp(key)["work"]["media"]["audio_available"])
         self.assertEqual([track["id"] for track in library.audio_queue(key)], [key])
+        self.assertEqual(processor.status()["summary"]["total"], 1)
+
+        with patch.object(doubao_asr, "is_configured", return_value=False):
+            self.assertTrue(processor.process_one())
+        self.assertEqual(processor.work_status(key)["state"], "configuration")
+        with patch.object(doubao_asr, "is_configured", return_value=True), patch.object(
+            model_mr_keywords, "is_configured", return_value=False
+        ), patch.object(blogger_recording_asr, "recognize", return_value={"text": "合成识别结果"}) as recognize:
+            self.assertTrue(library.work_detail(key)["capabilities"]["doubao_asr"])
+            self.assertEqual(processor.resume_configured_jobs(), 1)
+            processor.set_enabled(False)
+            self.assertFalse(processor.process_one())
+            manual = processor.request_transcription(key)
+            self.assertEqual(manual["job_id"], job["id"])
+            self.assertTrue(processor.process_one())
+            self.assertFalse(processor.process_one())
+        recognize.assert_called_once()
+        self.assertEqual(recognize.call_args.args[0], library.audio_source(key)[0])
+        self.assertEqual(recognize.call_args.args[2], hashlib.sha256(audio).hexdigest())
+        self.assertEqual(processor.request_transcription(key)["text"], "合成识别结果")
+        self.assertEqual(library.work_detail(key)["description"], "公开描述")
+        self.assertFalse(library.work_detail(key)["video_text"]["official"])
+        self.assertEqual(processor.status()["items"][0]["steps"]["keywords"]["state"], "skipped")
 
     def upload_comment_case(self, plain: bytes, *, case_number: int):
         application = BloggerTransferHTTP(

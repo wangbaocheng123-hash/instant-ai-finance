@@ -329,7 +329,8 @@ class BloggerLibrary:
         detail["video_available"] = media is not None
         detail["media_available"] = bool(media or detail.get("image_count"))
         detail["video_url"] = f"/media/blogger/works/{work_key}/video" if media else ""
-        if self._companion_audio(work) is None and media is None:
+        companion = self._companion_audio(work)
+        if companion is None and media is None:
             detail["audio_url"] = ""
         transcripts = []
         if transcript_text:
@@ -363,7 +364,7 @@ class BloggerLibrary:
                     "save_title": True,
                     "save_video_text": True,
                     "transcribe_video": bool(transcript_text or video_text),
-                    "doubao_asr": media is not None and doubao_asr.is_configured(),
+                    "doubao_asr": (media is not None or companion is not None) and doubao_asr.is_configured(),
                     "comments": bool(comments),
                 },
             }
@@ -1070,7 +1071,7 @@ class BloggerLibrary:
         if not text.strip():
             return None
         return {"text": text, "engine": _text(owner.get("transcript_engine")) or "owner-saved",
-                "cached": True, "message": "已读取现有识别文字，请核对后保存为视频原文。"}
+                "cached": True, "message": "已读取现有识别文字，请核对后保存为正式原文。"}
 
     def store_transcription(self, work_key: str, result: dict[str, Any]) -> dict[str, Any]:
         with self._owner_lock:
@@ -1094,7 +1095,7 @@ class BloggerLibrary:
                 "text": cached,
                 "engine": _text(owner.get("transcript_engine")) or "owner-saved",
                 "cached": True,
-                "message": "已读取现有识别文字，请核对后保存为视频原文。",
+                "message": "已读取现有识别文字，请核对后保存为正式原文。",
             }
         media = self.video_path(work_key)
         if media is None:
@@ -1142,6 +1143,18 @@ class BloggerLibrary:
             if not works:
                 return None
             return self._audio_source_for(connection, works[0])
+
+    def companion_audio_asset(self, work_key: str) -> tuple[Path, str] | None:
+        """Resolve the attached original recording and its content digest."""
+        source = self.audio_source(work_key)
+        if source is None or source[1] != WORK_AUDIO_MIME_TYPE:
+            return None
+        path = source[0]
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return path, digest.hexdigest()
 
     def _audio_source_for(self, connection: sqlite3.Connection, work: Mapping[str, Any]) -> tuple[Path, str] | None:
         companion = self._companion_audio(work)

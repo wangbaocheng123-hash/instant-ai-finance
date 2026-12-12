@@ -1,8 +1,7 @@
 """Push-triggered post-processing for ordinary blogger transfers.
 
-Beijing remains the only collector.  A verified transfer-complete callback may
-enqueue local ASR/title/keyword work; this worker never polls Beijing, Douyin,
-or the Singapore ingest ledger for new source content.
+Beijing remains the only collector. Verified transfer and audio attachment
+callbacks enqueue local processing without polling for new source content.
 """
 from __future__ import annotations
 
@@ -26,6 +25,7 @@ from .asr_audio import ASR_AUDIO_STORES
 DAILY_CALL_LIMIT = 20
 MAX_VIDEO_SECONDS = 30 * 60
 AUTO_POLICY_VERSION = 1
+ASR_ONLY_KINDS = {"asr", "audio_asr"}
 MESSAGES = {
     "queued": "等待串行处理",
     "running": "处理中",
@@ -196,7 +196,7 @@ class BloggerProcessor:
             "quota": "waiting",
             "conflict": "review",
         }.get(state, "waiting")
-        if kind == "asr":
+        if kind in ASR_ONLY_KINDS:
             return {
                 "asr": {"state": "done" if state == "done" else current,
                         "message": "识别结果待核对保存" if state == "done" else BloggerProcessor._asr_step_message(job)},
@@ -291,6 +291,14 @@ class BloggerProcessor:
             "",
         )
 
+    def enqueue_audio(self, work_key: str, media_hash: str) -> None:
+        """Queue only the verified companion recording supplied by the receiver."""
+        with self.db() as connection:
+            if not connection.execute("SELECT enabled FROM settings WHERE id=1").fetchone()[0]:
+                return
+        if not self.library.saved_transcription(work_key):
+            self._enqueue(work_key, f"audio-asr:{work_key}:{media_hash}", "audio_asr", True, "")
+
     @staticmethod
     def _safe_error(value: Any) -> dict[str, str]:
         value = value if isinstance(value, dict) else {}
@@ -303,7 +311,7 @@ class BloggerProcessor:
             "submit_rejected": "识别提交被拒绝，请核对提供器权限或音频读取。",
             "submit_unconfirmed": "豆包未确认是否接受任务，核对后可继续查询原请求。",
             "recognition_rejected": "提供器识别失败，请核对任务记录。",
-            "asr_media_changed": "视频文件已变化，已保留旧分段结果。",
+            "asr_media_changed": "媒体文件已变化，已保留旧分段结果。",
             "no_speech": "音频中未识别到人声。",
             "asr_failed": "语音识别未完成，请核对任务；没有自动重试。",
             "keywords_failed": "关键词处理未完成；已有原文保留，没有自动重试。",
@@ -355,7 +363,13 @@ class BloggerProcessor:
             return {**saved, "state": "done"}
         candidate = self.library.processing_candidate(work_key)
         if candidate is None:
-            raise ValueError("这条作品没有已完成传输的可识别视频。")
+            audio = self.library.companion_audio_asset(work_key)
+            if audio is None:
+                raise ValueError("这条作品没有已完成传输的可识别音频或视频。")
+            return self._enqueue(
+                work_key, f"audio-asr:{work_key}:{audio[1]}", "audio_asr", False, "",
+                resume_configuration=doubao_asr.is_configured(), promote_manual=True,
+            )
         with self.db() as db:
             existing = db.execute("SELECT id,state FROM jobs WHERE work_key=? AND phase='asr' AND state IN ('queued','running','review','quota','configuration') AND (automatic=0 OR state IN ('running','review')) ORDER BY id DESC LIMIT 1", (work_key,)).fetchone()
         if existing:
@@ -486,7 +500,7 @@ class BloggerProcessor:
 
     def resume_configured_jobs(self) -> int:
         """Resume only known pre-call automatic stops after provider recovery."""
-        if not (doubao_asr.is_configured() and model_mr_keywords.is_configured()):
+        if not doubao_asr.is_configured():
             return 0
         with self.db() as connection:
             enabled = bool(connection.execute("SELECT enabled FROM settings WHERE id=1").fetchone()[0])
@@ -494,8 +508,9 @@ class BloggerProcessor:
                 return 0
             cursor = connection.execute(
                 "UPDATE jobs SET state='queued',updated=? WHERE automatic=1 AND state='configuration' "
+                "AND (kind='audio_asr' OR ?) "
                 "AND updated>=(SELECT enabled_since FROM settings WHERE id=1)",
-                (int(time.time()),),
+                (int(time.time()), model_mr_keywords.is_configured()),
             )
             return max(0, int(cursor.rowcount))
 
@@ -578,12 +593,12 @@ class BloggerProcessor:
             cached.pop("last_error", None)
             detail = self.library.processing_detail(work_key)
             text = str(detail.get("video_text", {}).get("text") or "").strip()
-            if job["kind"] == "asr":
+            if job["kind"] in ASR_ONLY_KINDS:
                 if not self.library.saved_transcription(work_key):
                     if not doubao_asr.is_configured():
                         self._update(job_id, "configuration", "asr")
                         return
-                    result = {"text": cached["asr_text"], "engine": "doubao-recording-asr-2.0"} if cached.get("asr_text") else self._transcribe(job_id, work_key, cached)
+                    result = {"text": cached["asr_text"], "engine": "doubao-recording-asr-2.0"} if cached.get("asr_text") else self._transcribe(job, cached)
                     if result is None:
                         return
                     self._cache_transcription(job_id, cached, result["text"])
@@ -606,7 +621,7 @@ class BloggerProcessor:
                         self._update(job_id, "configuration", "asr")
                         return
                     self._update(job_id, "running", "asr")
-                    result = self._transcribe(job_id, work_key, cached)
+                    result = self._transcribe(job, cached)
                     if result is None:
                         return
                     text = str(result.get("text") or "").strip()
@@ -712,13 +727,23 @@ class BloggerProcessor:
             with self.db() as connection:
                 connection.execute("UPDATE settings SET failures=failures+1 WHERE id=1")
 
-    def _transcribe(self, job_id: int, work_key: str, cached: dict[str, Any]) -> dict[str, Any] | None:
+    def _transcribe(self, job: dict[str, Any], cached: dict[str, Any]) -> dict[str, Any] | None:
+        job_id, work_key = int(job["id"]), str(job["work_key"])
         previous = cached.get("asr_task", {})
         if previous.get("task_id"):
             return doubao_asr.resume_transcription(previous["task_id"], float(previous.get("duration_seconds") or 0), scope="blogger")
-        local = self.library.video_asset(work_key)
-        if local is None or not local[2]:
-            raise ValueError("missing media")
+        if job["kind"] == "audio_asr":
+            audio = self.library.companion_audio_asset(work_key)
+            if audio is None:
+                raise doubao_asr.DoubaoAsrUnavailable("配套原声不可读取。", code="extract_failed", stage="extract")
+            source, digest = audio
+            if digest != job["dedupe"].rsplit(":", 1)[-1]:
+                raise doubao_asr.DoubaoAsrUnavailable("配套原声已变化。", code="asr_media_changed", stage="extract")
+        else:
+            video = self.library.video_asset(work_key)
+            if video is None or not video[2]:
+                raise ValueError("missing video")
+            source, _, digest = video
         cached["asr_started_at"] = int(time.time())
 
         def persist() -> None:
@@ -726,7 +751,7 @@ class BloggerProcessor:
 
         persist()
         result = blogger_recording_asr.recognize(
-            local[0], int(work_key[:12], 16), local[2], cached,
+            source, int(work_key[:12], 16), digest, cached,
             max_duration_seconds=MAX_VIDEO_SECONDS,
             reserve=lambda: self._reserve_or_wait(job_id, "asr"),
             persist=persist,

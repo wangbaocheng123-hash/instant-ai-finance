@@ -1358,7 +1358,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                     self._json(BLOGGER_PROCESSOR.request_pipeline(work_key))
                 elif action == "doubao-transcribe":
                     if payload.get("confirm_billing") is not True:
-                        raise ValueError("请刷新页面并确认视频原文识别费用。")
+                        raise ValueError("请刷新页面并确认语音识别费用。")
                     self._json(BLOGGER_PROCESSOR.request_transcription(work_key))
                 elif action == "interpretation":
                     self._json(BLOGGER_LIBRARY.save_interpretation(
@@ -1562,6 +1562,7 @@ def create_server() -> BoundedThreadingHTTPServer:
 
     server.blogger_transfer = BloggerTransferHTTP.from_environment(  # type: ignore[attr-defined]
         on_complete=complete_blogger_transfer,
+        on_audio_ready=BLOGGER_PROCESSOR.enqueue_audio,
     )
     if server.blogger_transfer is not None:  # type: ignore[attr-defined]
         print(
