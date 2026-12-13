@@ -48,6 +48,7 @@ from .monetary_policy import dispatch_policy_signals, policy_snapshot
 from .future_events import supply_future_events
 from .calendar_notices import calendar_snapshot
 from .zijin_buybacks import collect_disclosures, dispatch_disclosures, buyback_snapshot
+from . import china_gold
 from .model_mr import MODEL_MR, ModelMrUnavailable, ModelMrWorkNotFound
 from .model_mr_audio import ModelMrAudioUnavailable, prepare_model_mr_audio
 from .model_mr_audio_queue import BLOGGER_AUDIO_QUEUES, MODEL_MR_AUDIO_QUEUES
@@ -1011,7 +1012,17 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             return
         if self._handle_mcp_get(path):
             return
-        if path == LOCAL_OAUTH_DIAGNOSTICS_PATH:
+        if path == china_gold.FEED_PATH:
+            # Public statistical fields only. No browser, proxy or request-driven downloads.
+            if (not self._strictly_local_request() or parsed.query
+                    or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"
+                    or any(name.lower().startswith(("x-forwarded-", "sec-fetch-"))
+                           or name.lower() in {"forwarded", "origin", "referer", "x-real-ip", "via"}
+                           for name in self.headers)):
+                self._not_found()
+                return
+            self._json(china_gold.snapshot())
+        elif path == LOCAL_OAUTH_DIAGNOSTICS_PATH:
             if not self._strictly_local_request():
                 self._not_found()
                 return
@@ -1593,6 +1604,7 @@ def run_server(collect_on_start: bool = True) -> None:
         ).start()
     threading.Thread(target=_calendar_scheduler_loop, name="instant-ai-future-calendar", daemon=True).start()
     threading.Thread(target=_buyback_scheduler_loop, name="instant-ai-zijin-buybacks", daemon=True).start()
+    threading.Thread(target=china_gold.run_monitor, name="instant-ai-china-gold", daemon=True).start()
     threading.Thread(target=_scheduler_loop, name="instant-ai-scheduler", daemon=True).start()
     if collect_on_start:
         threading.Thread(target=_collect_in_background, name="instant-ai-initial-collector", daemon=True).start()

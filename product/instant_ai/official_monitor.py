@@ -62,12 +62,14 @@ def _host_allowed(hostname: str) -> bool:
     return any(host == suffix or host.endswith(f".{suffix}") for suffix in OFFICIAL_HOST_SUFFIXES)
 
 
-def validate_official_url(value: object, *, resolve_dns: bool = False) -> str:
+def validate_official_url(value: object, *, resolve_dns: bool = False,
+                          exact_hosts: frozenset[str] | None = None) -> str:
     candidate = str(value or "").strip()
     parsed = urlparse(candidate)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("官方监测渠道必须是无凭据的 HTTPS 地址")
-    if parsed.port not in {None, 443} or not _host_allowed(parsed.hostname):
+    allowed = _host_allowed(parsed.hostname) if exact_hosts is None else parsed.hostname in exact_hosts
+    if parsed.port not in {None, 443} or not allowed:
         raise ValueError("官方监测渠道域名不在核验白名单")
     if resolve_dns:
         addresses = {
@@ -80,8 +82,14 @@ def validate_official_url(value: object, *, resolve_dns: bool = False) -> str:
 
 
 class _SafeRedirectHandler(HTTPRedirectHandler):
+    def __init__(self, exact_hosts: frozenset[str] | None = None):
+        super().__init__()
+        self.exact_hosts = exact_hosts
+
     def redirect_request(self, request: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Request | None:
         target = urljoin(request.full_url, newurl)
+        if self.exact_hosts is not None:
+            return None
         validate_official_url(target, resolve_dns=True)
         return super().redirect_request(request, fp, code, msg, headers, target)
 
@@ -145,8 +153,9 @@ def signal_fingerprint(body: bytes, content_type: str, expected_terms: list[str]
     return str(evidence["fingerprint"]), bool(evidence["signal_found"])
 
 
-def _fetch_official_channel(url: str, *, etag: str = "", last_modified: str = "") -> dict[str, Any]:
-    validate_official_url(url, resolve_dns=True)
+def _fetch_official_channel(url: str, *, etag: str = "", last_modified: str = "",
+                            exact_hosts: frozenset[str] | None = None) -> dict[str, Any]:
+    validate_official_url(url, resolve_dns=True, exact_hosts=exact_hosts)
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5",
         "User-Agent": "Instant-AI-Official-Monitor/1.0 (+operator-owned event monitoring)",
@@ -156,7 +165,7 @@ def _fetch_official_channel(url: str, *, etag: str = "", last_modified: str = ""
     if last_modified:
         headers["If-Modified-Since"] = last_modified
     request = Request(url, headers=headers)
-    opener = build_opener(_SafeRedirectHandler())
+    opener = build_opener(_SafeRedirectHandler(exact_hosts))
     try:
         response = opener.open(request, timeout=10)  # noqa: S310 - URL is curated and DNS-validated
     except HTTPError as error:
@@ -164,7 +173,7 @@ def _fetch_official_channel(url: str, *, etag: str = "", last_modified: str = ""
             return {"status": 304, "not_modified": True, "body": b"", "content_type": "", "headers": dict(error.headers)}
         raise
     with response:
-        validate_official_url(response.geturl(), resolve_dns=True)
+        validate_official_url(response.geturl(), resolve_dns=True, exact_hosts=exact_hosts)
         content_length = int(response.headers.get("Content-Length", "0") or "0")
         if content_length > MAX_OFFICIAL_RESPONSE_BYTES:
             raise ValueError("官方监测页面超过大小限制")
