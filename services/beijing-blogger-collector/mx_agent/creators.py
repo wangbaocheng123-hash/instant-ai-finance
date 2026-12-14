@@ -12,6 +12,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from .creator_sync import CreatorSyncService
+from .creator_tracking import MAX_VIDEO_INTERVAL_MINUTES, MIN_VIDEO_INTERVAL_MINUTES, VIDEO_INTERVAL_MINUTES
 from .creator_tracking import profile_uid as tracking_profile_uid
 from .settings import CONFIG_DIR, Settings, comment_tracking_minutes, comment_collect_minutes
 from .storage import Storage
@@ -25,6 +26,7 @@ DOUYIN_PROFILE_RE = re.compile(
 DOUYIN_USER_PATH_RE = re.compile(r"/user/([^/?#]+)", re.IGNORECASE)
 INT_FIELDS = {
     "creator_sync_interval_minutes": (3, 1440),
+    "creator_automatic_video_interval_minutes": (MIN_VIDEO_INTERVAL_MINUTES, MAX_VIDEO_INTERVAL_MINUTES),
     "creator_sync_history_limit": (0, 1000),
     "creator_comment_limit": (20, 50000),
     "creator_comment_refresh_minutes": (30, 1440),
@@ -106,6 +108,7 @@ class CreatorRegistry:
             "creator_sync_mode": settings.creator_sync_mode,
             "creator_sync_enabled": bool(settings.creator_sync_enabled),
             "creator_sync_interval_minutes": int(settings.creator_sync_interval_minutes),
+            "creator_automatic_video_interval_minutes": VIDEO_INTERVAL_MINUTES,
             "creator_sync_history_limit": int(settings.creator_sync_history_limit),
             "creator_comments_enabled": bool(settings.creator_comments_enabled),
             "creator_comment_limit": int(settings.creator_comment_limit),
@@ -357,6 +360,7 @@ class CreatorRegistry:
             creator_sync_mode=creator["creator_sync_mode"],
             creator_sync_enabled=creator["creator_sync_enabled"],
             creator_sync_interval_minutes=creator["creator_sync_interval_minutes"],
+            creator_automatic_video_interval_minutes=creator["creator_automatic_video_interval_minutes"],
             creator_sync_history_limit=creator["creator_sync_history_limit"],
             creator_comments_enabled=creator["creator_comments_enabled"],
             creator_comment_limit=creator["creator_comment_limit"],

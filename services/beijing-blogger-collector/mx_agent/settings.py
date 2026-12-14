@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Mapping
 
+from .creator_tracking import VIDEO_INTERVAL_MINUTES
+
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
@@ -118,6 +120,7 @@ class Settings:
     doubao_vision_model: str | None
     creator_comment_tracking_minutes: int | None = None
     creator_comment_collect_minutes: int = DEFAULT_COMMENT_COLLECT_MINUTES
+    creator_automatic_video_interval_minutes: int = VIDEO_INTERVAL_MINUTES
 
 
 def load_settings() -> Settings:

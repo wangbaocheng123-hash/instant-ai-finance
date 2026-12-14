@@ -87,6 +87,7 @@ class CreatorSyncTests(unittest.TestCase):
             creator_sync_enabled=False,
             creator_profile_url="https://www.douyin.com/user/creator-uid",
             creator_sync_interval_minutes=10,
+            creator_automatic_video_interval_minutes=tracking.VIDEO_INTERVAL_MINUTES,
             creator_sync_history_limit=500,
             creator_comments_enabled=True,
             creator_comment_limit=5000,
@@ -120,13 +121,32 @@ class CreatorSyncTests(unittest.TestCase):
             registry = CreatorRegistry(settings, path=path)
             creator = registry.create({"name": "独立博主", "profile_url": settings.creator_profile_url})
             self.assertFalse(creator["automatic_tracking"])
-            registry.update(creator["id"], {"automatic_tracking": True})
+            registry.update(creator["id"], {
+                "automatic_tracking": True, "creator_automatic_video_interval_minutes": 3,
+            })
             registry = CreatorRegistry(settings, path=path)
             self.assertEqual([row["id"] for row in registry.list() if row["automatic_tracking"]], [creator["id"]])
+            self.assertEqual(registry.get(creator["id"])["creator_automatic_video_interval_minutes"], 3)
+            self.assertEqual(registry.get("primary")["creator_automatic_video_interval_minutes"], 10)
             registry.update(creator["id"], {"profile_url": "https://www.douyin.com/user/another-uid"})
             self.assertFalse(registry.get(creator["id"])["automatic_tracking"])
             with self.assertRaisesRegex(ValueError, "有效的抖音博主主页"):
                 registry.update(MISC_CREATOR_ID, {"automatic_tracking": True})
+
+    def test_authorized_profile_reader_validates_identity_and_source(self):
+        from mx_agent.profile_reader import _decode_works
+
+        work_id = "7000000000000000421"
+        url = f"https://www.douyin.com/article/{work_id}"
+        entry = {"id": work_id, "url": url, "title": "图文", "published_at": "2026-12-14T10:00:00+08:00"}
+        payload = {"profile_uid": "creator-uid", "works": [entry]}
+        result = _decode_works(payload, "creator-uid")
+        self.assertEqual((result[0].video_id, result[0].url, result[0].work_type), (work_id, url, "image"))
+        self.assertIsNone(_decode_works(payload, "another-creator"))
+        self.assertIsNone(_decode_works(
+            {"profile_uid": "creator-uid", "works": [{**entry, "url": f"https://example.test/video/{work_id}"}]},
+            "creator-uid",
+        ))
 
     def test_tracking_restarts_with_saved_scan_deadline_and_uses_idle_time_for_comments(self):
         now = datetime(2026, 12, 9, 20, tzinfo=tracking.BEIJING_TIME)
@@ -178,7 +198,14 @@ class CreatorSyncTests(unittest.TestCase):
                     self.assertNotIn("last_comment_sync_at", service._state["videos"][recent.video_id])
                     self.assertTrue(service._tracking_status()["last_comment_error"])
                     scanner.return_value.scan.assert_called_once()
-                    clock.return_value = now + timedelta(minutes=10)
+                    settings.creator_automatic_video_interval_minutes = 3
+                    self.assertEqual(service._tracking_status()["video_interval_minutes"], 3)
+                    deadline = now + timedelta(minutes=3)
+                    self.assertEqual(service._tracking_status()["next_scan_at"], deadline.isoformat())
+                    clock.return_value = deadline - timedelta(seconds=1)
+                    service._run_tracking_step()
+                    scanner.return_value.scan.assert_called_once()
+                    clock.return_value = deadline
                     service._run_tracking_step()
                     self.assertEqual(scanner.return_value.scan.call_count, 2)
                     collect.assert_called_once()

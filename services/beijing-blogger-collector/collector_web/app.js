@@ -499,6 +499,8 @@ function settingsPayload(form) {
     values.name = $("#settingsName").value.trim();
     values.profile_url = $("#settingsProfileUrl").value.trim();
     values.history_limit = Number($("#settingsHistoryLimit").value);
+    const interval = $("#settingsTrackingInterval");
+    if (!interval.disabled) values.automatic_video_interval_minutes = Number(interval.value);
   }
   return values;
 }
@@ -524,6 +526,8 @@ function openSettings({links = false} = {}) {
   $("#settingsCommentsEnabled").checked = Boolean(settings.comments_enabled);
   $("#settingsCommentLimit").value = String(settings.comment_limit || 5000);
   $("#settingsCommentMinutes").value = String(settings.comment_collect_minutes ?? 3);
+  $("#settingsTrackingInterval").disabled = true;
+  $("#settingsTrackingIntervalField").hidden = true;
   $("#profileSettingsFields").hidden = form.linksOnly;
   $("#bulkSettingsCard").hidden = form.linksOnly;
   $("#profileSettingsStatus").hidden = form.linksOnly;
@@ -562,8 +566,13 @@ async function loadProfileSettings(form) {
     $("#settingsName").value = settings.name || "";
     $("#settingsProfileUrl").value = settings.profile_url || "";
     $("#settingsHistoryLimit").value = String(settings.history_limit ?? 1);
+    const interval = $("#settingsTrackingInterval");
+    interval.disabled = !settings.automatic_tracking;
+    $("#settingsTrackingIntervalField").hidden = interval.disabled;
+    interval.value = String(settings.automatic_video_interval_minutes ?? 10);
     form.profileReady = true;
     form.saved = {...form.saved, name: settings.name, profile_url: settings.profile_url, history_limit: settings.history_limit};
+    if (!interval.disabled) form.saved.automatic_video_interval_minutes = Number(interval.value);
     $("#profileSettingsStatus").hidden = true;
   } catch (error) {
     if (state.form === form && !form.profileRequest.signal.aborted) {
@@ -588,6 +597,9 @@ async function saveChangedSettings(form, values) {
     const {name, history_limit, comments_enabled, comment_limit, comment_collect_minutes} = saved;
     Object.assign(creator, {name, history_limit, comments_enabled, comment_limit, comment_collect_minutes});
     creator.profile_configured = Boolean(saved.profile_url);
+    if (creator.tracking?.enabled && saved.automatic_video_interval_minutes !== undefined) {
+      creator.tracking.video_interval_minutes = saved.automatic_video_interval_minutes;
+    }
     renderCreators();
   }
 }

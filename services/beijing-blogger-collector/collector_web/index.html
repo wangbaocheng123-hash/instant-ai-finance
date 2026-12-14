@@ -12,7 +12,7 @@
     <link rel="manifest" href="/collector/manifest.webmanifest">
     <link rel="apple-touch-icon" sizes="180x180" href="/collector/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="/collector/favicon-32.png">
-    <link rel="stylesheet" href="styles.css?v=1.5.1">
+    <link rel="stylesheet" href="styles.css?v=1.5.2">
   </head>
   <body>
     <header class="topbar">
@@ -123,6 +123,10 @@
             <input id="settingsProfileUrl" name="profile_url" inputmode="url" required>
             <small>可以粘贴完整主页链接或抖音分享文案。</small>
           </label>
+          <label id="settingsTrackingIntervalField" hidden>
+            <span>自动查新间隔（分钟）</span>
+            <input id="settingsTrackingInterval" name="automatic_video_interval_minutes" type="number" min="3" max="1440" step="1" required disabled>
+          </label>
         </div>
         <p id="profileSettingsStatus" class="single-video-help" role="status" hidden></p>
 
@@ -223,6 +227,6 @@
     </dialog>
 
     <div id="toast" class="toast" role="status" hidden></div>
-    <script src="app.js?v=1.5.1" defer></script>
+    <script src="app.js?v=1.5.2" defer></script>
   </body>
 </html>

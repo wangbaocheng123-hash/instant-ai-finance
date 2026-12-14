@@ -1,0 +1,26 @@
+[Unit]
+Description=Beijing Collector Authorized Profile Reader
+After=network-online.target blogger-collector.service
+Wants=network-online.target
+PartOf=blogger-collector.service
+ConditionPathExists=/etc/blogger-profile-reader.json
+
+[Service]
+Type=simple
+User=modeldownloader
+Group=bloggeragent
+WorkingDirectory=/opt/model-downloader/current
+EnvironmentFile=-/etc/model-downloader.env
+Environment=BLOGGER_AGENT_ENV_FILE=/dev/null PYTHONPATH=/opt/blogger-agent/current PYTHONDONTWRITEBYTECODE=1
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+RuntimeDirectory=blogger-profile-reader
+RuntimeDirectoryMode=0750
+ExecStart=/opt/model-downloader/venv/bin/python -m mx_agent.profile_reader
+Restart=on-failure
+RestartSec=5
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

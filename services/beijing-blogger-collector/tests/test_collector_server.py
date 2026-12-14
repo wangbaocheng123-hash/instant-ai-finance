@@ -705,17 +705,21 @@ print(json.dumps(sorted(set(loaded))))
 
         try:
             status, saved = post("/collector/api/collector/creators/primary/settings", {
-                "history_limit": 0, "comment_tracking_minutes": 15,
+                "history_limit": 0, "comment_tracking_minutes": 15, "automatic_video_interval_minutes": 3,
             })
             self.assertEqual(status, 200)
             self.assertEqual(saved["history_limit"], 0)
             self.assertEqual(saved["comment_tracking_minutes"], 15)
             self.assertEqual(saved["comment_tracking_hours"], 0.25)
+            self.assertEqual(saved["automatic_video_interval_minutes"], 3)
             runtime.registry = CreatorRegistry(settings, path=registry_path)
             self.assertEqual(runtime.creator_settings("primary"), saved)
             self.assertEqual(runtime.creator_summaries()[0]["history_limit"], 0)
             for value in (False, "15", 1.5):
                 status, _ = post("/api/collector/creators/primary/settings", {"comment_tracking_minutes": value})
+                self.assertEqual(status, 400)
+            for value in (2, 1441, True, "3"):
+                status, _ = post("/api/collector/creators/primary/settings", {"automatic_video_interval_minutes": value})
                 self.assertEqual(status, 400)
             status, error = post("/api/collector/run-once", {"creator_id": "primary"})
             self.assertEqual(status, 400)

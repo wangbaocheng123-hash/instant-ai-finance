@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from .comment_sync import classify_comment_sections
 from .collection_errors import failure_code
 from . import creator_tracking as tracking
+from .profile_reader import read_works as read_authorized_profile_works
 from .creator_paths import CREATOR_DATA_ROOT, ensure_creator_directories
 from .douyin import comment_signal
 from .downloader_engine.comment_collector import (
@@ -596,18 +597,23 @@ class CreatorSyncService:
         uid = tracking.profile_uid(self.settings.creator_profile_url)
         if not self.automatic_tracking or self.link_only or not uid:
             return {"enabled": False}
+        interval_minutes = self.settings.creator_automatic_video_interval_minutes
         with self._lock:
             state = self._state.get("profile_tracking") or {}
             if state.get("profile_uid") != uid:
                 state = {}
             status = {key: state.get(key, "") for key in (
-                "last_scan_started_at", "last_scan_finished_at", "next_scan_at", "last_scan_error",
+                "last_scan_started_at", "last_scan_finished_at", "last_scan_error",
                 "last_comment_at", "last_comment_error",
             )}
+            next_scan = tracking.next_video_scan(
+                state.get("last_scan_started_at"), state.get("next_scan_at"), interval_minutes
+            )
+            status["next_scan_at"] = next_scan.isoformat() if next_scan is not None else ""
             status["recent_works"] = int(state.get("recent_works") or 0)
         return {
             "enabled": True,
-            "video_interval_minutes": tracking.VIDEO_INTERVAL_MINUTES,
+            "video_interval_minutes": interval_minutes,
             "comment_window_hours": tracking.COMMENT_WINDOW_HOURS,
             "young_comment_minutes": tracking.YOUNG_COMMENT_MINUTES,
             "mature_comment_minutes": tracking.MATURE_COMMENT_MINUTES,
@@ -626,7 +632,11 @@ class CreatorSyncService:
             if self._manual_requested:
                 return
         now = _china_now()
-        next_scan = tracking.stamp(state.get("next_scan_at"))
+        next_scan = tracking.next_video_scan(
+            state.get("last_scan_started_at"),
+            state.get("next_scan_at"),
+            self.settings.creator_automatic_video_interval_minutes,
+        )
         scan_due = next_scan is None or now >= next_scan
         candidate = None
         if not scan_due and self.settings.creator_comments_enabled:
@@ -660,18 +670,21 @@ class CreatorSyncService:
         with self._lock:
             state.update(
                 last_scan_started_at=started.isoformat(),
-                next_scan_at=(started + timedelta(minutes=tracking.VIDEO_INTERVAL_MINUTES)).isoformat(),
+                next_scan_at=(started + timedelta(minutes=self.settings.creator_automatic_video_interval_minutes)).isoformat(),
                 last_scan_error="",
             )
             self._runtime.update(busy=True, phase="tracking_profile", works_seen=0, new_downloads=0)
             self._save_state()
         self._event(f"{self.settings.source_account_name} 正在自动检查新作品。")
         try:
-            scanner = ProfileScanner(self.profile_dir, log=self._event, cancel_event=self._stop_event)
-            try:
-                _, videos = scanner.scan(profile_url, timeout=45, limit=REALTIME_SCAN_LIMIT, expected_profile_uid=uid)
-            finally:
-                scanner.close()
+            videos = read_authorized_profile_works(uid)
+            profile_reader_used = videos is not None
+            if videos is None:
+                scanner = ProfileScanner(self.profile_dir, log=self._event, cancel_event=self._stop_event)
+                try:
+                    _, videos = scanner.scan(profile_url, timeout=45, limit=REALTIME_SCAN_LIMIT, expected_profile_uid=uid)
+                finally:
+                    scanner.close()
             now = _china_now()
             recent = {
                 work_id: work
@@ -711,6 +724,8 @@ class CreatorSyncService:
                     self._event(f"自动发现的作品 {video.video_id} 尚未保存（{download_error}）。", level="warning")
             with self._lock:
                 state.update(works=recent, recent_works=len(recent), last_scan_error=download_error)
+                if profile_reader_used:
+                    self._event(f"{self.settings.source_account_name} 已通过北京的授权浏览器读取主页。")
                 self._runtime.update(works_seen=len(videos), new_downloads=new_downloads)
             self._event(
                 f"{self.settings.source_account_name} 自动检查完成，主页作品 {len(videos)} 条，"

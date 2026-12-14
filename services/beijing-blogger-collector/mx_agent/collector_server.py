@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 from .collector_export import CollectorContentReadyAdapter
 from .collection_jobs import CollectionJobs
 from .collection_errors import ERROR_MESSAGES, error_message, failure_code as classify_failure
+from .creator_tracking import MAX_VIDEO_INTERVAL_MINUTES, MIN_VIDEO_INTERVAL_MINUTES, VIDEO_INTERVAL_MINUTES
 from .creators import CreatorRegistry, CreatorSyncManager
 from .roles import ApplicationRole, require_role
 from .settings import CONFIG_DIR, DATA_DIR, ROOT_DIR, load_settings, comment_tracking_minutes, comment_collect_minutes
@@ -69,6 +70,7 @@ CREATOR_INPUT_FIELDS = {
     "comment_tracking_minutes",
     "comment_collect_minutes",
     "automatic_tracking",
+    "automatic_video_interval_minutes",
 }
 
 
@@ -497,6 +499,9 @@ class CollectorRuntime:
             "profile_url": _safe_text(creator.get("profile_url"), 1000),
             "collection_mode": "manual_and_tracking" if tracking_enabled else "manual_only",
             "automatic_tracking": tracking_enabled,
+            "automatic_video_interval_minutes": int(
+                creator.get("creator_automatic_video_interval_minutes", VIDEO_INTERVAL_MINUTES)
+            ),
             "history_limit": max(
                 0, min(1000, int(creator.get("creator_sync_history_limit", 1)))
             ),
@@ -525,6 +530,8 @@ class CollectorRuntime:
             result["creator_comments_enabled"] = payload.get("comments_enabled")
         if "automatic_tracking" in payload:
             result["automatic_tracking"] = payload["automatic_tracking"]
+        if "automatic_video_interval_minutes" in payload:
+            result["creator_automatic_video_interval_minutes"] = payload["automatic_video_interval_minutes"]
         if "comment_limit" in payload:
             result["creator_comment_limit"] = payload.get("comment_limit")
         if "comment_collect_minutes" in payload:
@@ -1302,12 +1309,18 @@ class CollectorRequestHandler(BaseHTTPRequestHandler):
                 "comment_tracking_hours",
                 "comment_tracking_minutes",
                 "comment_collect_minutes",
+                "automatic_video_interval_minutes",
             )
         ):
             self._json({"error": "invalid_request"}, HTTPStatus.BAD_REQUEST)
             return
         if "comment_collect_minutes" in payload and not 0 <= payload["comment_collect_minutes"] <= 60:
             self._json({"error": "评论采集时长必须为 0～60 分钟。"}, HTTPStatus.BAD_REQUEST)
+            return
+        if "automatic_video_interval_minutes" in payload and not (
+            MIN_VIDEO_INTERVAL_MINUTES <= payload["automatic_video_interval_minutes"] <= MAX_VIDEO_INTERVAL_MINUTES
+        ):
+            self._json({"error": "自动查新间隔必须为 3～1440 分钟。"}, HTTPStatus.BAD_REQUEST)
             return
         if path == "/api/collector/transfers/retry":
             try:

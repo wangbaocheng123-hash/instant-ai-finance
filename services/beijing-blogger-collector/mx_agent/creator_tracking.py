@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 
 BEIJING_TIME = ZoneInfo("Asia/Shanghai")
 VIDEO_INTERVAL_MINUTES = 10
+MIN_VIDEO_INTERVAL_MINUTES = 3
+MAX_VIDEO_INTERVAL_MINUTES = 1440
 COMMENT_WINDOW_HOURS = 48
 YOUNG_HOURS = 24
 YOUNG_COMMENT_MINUTES = 15
@@ -35,6 +37,13 @@ def stamp(value: object) -> datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=BEIJING_TIME)
+
+
+def next_video_scan(started_at: object, stored_deadline: object, interval_minutes: int) -> datetime | None:
+    started = stamp(started_at)
+    if started is None:
+        return stamp(stored_deadline)
+    return started + timedelta(minutes=interval_minutes)
 
 
 def comment_due_at(published: datetime, last_success: datetime | None, now: datetime) -> datetime | None:
