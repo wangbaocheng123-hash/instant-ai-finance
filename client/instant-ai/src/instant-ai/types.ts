@@ -224,6 +224,7 @@ export interface BloggerWorkDetail extends BloggerWork {
 
 export interface BloggerProcessing {
   enabled: boolean;
+  creator_automation?: Record<string, boolean>;
   failures: number;
   enabled_since: number;
   arrival_mode: 'push_callback_only';

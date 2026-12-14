@@ -997,6 +997,7 @@ class BloggerLibrary:
         return {
             "work_key": _text(transfer["opaque_work_key"]),
             "media_hash": _text(media["expected_sha256"]),
+            "creator_id": _text(transfer["creator_id"]),
         }
 
     def processing_candidate(self, work_key: str) -> dict[str, str] | None:

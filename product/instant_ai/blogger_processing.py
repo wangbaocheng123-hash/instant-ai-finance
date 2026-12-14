@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import blogger_recording_asr, doubao_asr, model_mr_keywords, model_mr_titles
-from .blogger_library import BLOGGER_LIBRARY, BloggerLibrary
+from .blogger_library import BLOGGER_LIBRARY, BloggerLibrary, _canonical_creator_id
 from .model_mr_metadata import clean_keyword_info, keyword_revision
 from .model_mr_processing import PROVIDER_LOCK
 from .asr_audio import ASR_AUDIO_STORES
@@ -30,6 +30,9 @@ ASR_ONLY_KINDS = {"asr", "audio_asr"}
 # One owner-authorized continuation, bound to the exact reviewed attempt and audio digest.
 APPROVED_AUDIO_RETRY_DIGEST = "e52f5eb15b88bdbe2e2ee092292d7de42c2b42e4605f382664a79cf676d74964"
 APPROVED_AUDIO_RETRY_EXPIRES = 1797292800
+# Owner-approved enrollment for one verified creator and test work.
+APPROVED_CREATOR_HANDOFF = "dd4e981a5cc658d403e89804a0707100d889162ba78979863ea1cab7a00b3e88"
+APPROVED_CREATOR_HANDOFF_EXPIRES = 1797436800
 MESSAGES = {
     "queued": "等待串行处理",
     "running": "处理中",
@@ -71,7 +74,12 @@ class BloggerProcessor:
                     work_key TEXT NOT NULL, kind TEXT NOT NULL,
                     automatic INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
                     phase TEXT NOT NULL DEFAULT 'asr', revision TEXT NOT NULL DEFAULT '',
-                    result TEXT NOT NULL DEFAULT '{}', updated INTEGER NOT NULL
+                    result TEXT NOT NULL DEFAULT '{}', updated INTEGER NOT NULL,
+                    creator_id TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS creator_automation(
+                    creator_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL,
+                    enabled_since INTEGER NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS calls(
                     id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL,
@@ -79,6 +87,9 @@ class BloggerProcessor:
                 );
                 """
             )
+            connection.execute("BEGIN IMMEDIATE")
+            if "creator_id" not in {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}:
+                connection.execute("ALTER TABLE jobs ADD COLUMN creator_id TEXT NOT NULL DEFAULT ''")
             setting_columns = {
                 str(row[1]) for row in connection.execute("PRAGMA table_info(settings)")
             }
@@ -123,6 +134,7 @@ class BloggerProcessor:
 
     def status(self) -> dict[str, Any]:
         # Merely opening the page must not create queue state.
+        creator_automation = {}
         if not self.path.exists():
             enabled, failures, enabled_since, items = True, 0, 0, []
             persisted_counts: dict[str, int] = {}
@@ -139,6 +151,13 @@ class BloggerProcessor:
                 setting = connection.execute(
                     f"SELECT {','.join(setting_fields)} FROM settings WHERE id=1"
                 ).fetchone()
+                if connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='creator_automation'"
+                ).fetchone():
+                    creator_automation = {
+                        row["creator_id"]: bool(row["enabled"])
+                        for row in connection.execute("SELECT creator_id,enabled FROM creator_automation")
+                    }
                 enabled, failures = bool(setting["enabled"]), int(setting["failures"])
                 enabled_since = int(setting["enabled_since"]) if "enabled_since" in setting.keys() else 0
                 rows = connection.execute(
@@ -175,6 +194,7 @@ class BloggerProcessor:
             "enabled": enabled,
             "failures": failures,
             "enabled_since": enabled_since,
+            "creator_automation": creator_automation,
             "arrival_mode": "push_callback_only",
             "worker_running": self._worker_active,
             "worker_last_seen": self._worker_last_seen,
@@ -260,9 +280,23 @@ class BloggerProcessor:
             message += f" · 已等 {minutes} 分钟"
         return message
 
-    def set_enabled(self, enabled: bool) -> dict[str, Any]:
+    def set_enabled(self, enabled: bool, creator_id: object = None) -> dict[str, Any]:
         if not isinstance(enabled, bool):
             raise ValueError("自动处理开关必须为布尔值。")
+        if creator_id is not None:
+            canonical = _canonical_creator_id(creator_id)
+            if canonical is None or self.library.creator_works(canonical) is None:
+                raise ValueError("博主不存在。")
+            with self.db() as connection:
+                connection.execute(
+                    "INSERT INTO creator_automation(creator_id,enabled,enabled_since) VALUES(?,?,?) "
+                    "ON CONFLICT(creator_id) DO UPDATE SET enabled=excluded.enabled, "
+                    "enabled_since=CASE WHEN enabled<>excluded.enabled THEN excluded.enabled_since ELSE enabled_since END",
+                    (canonical, int(enabled), int(time.time())),
+                )
+                if enabled:
+                    connection.execute("UPDATE settings SET failures=0 WHERE id=1")
+            return self.status()
         with self.db() as connection:
             current = bool(connection.execute("SELECT enabled FROM settings WHERE id=1").fetchone()[0])
             if enabled and not current:
@@ -278,21 +312,33 @@ class BloggerProcessor:
         return self.status()
 
     def enqueue_transfer(self, transfer_id: str) -> None:
-        # A real signed transfer callback initializes/migrates policy state.
-        # Merely opening the status page still performs no write.
-        with self.db() as connection:
-            if not bool(connection.execute("SELECT enabled FROM settings WHERE id=1").fetchone()[0]):
-                return
         arrival = self.library.processing_arrival(transfer_id)
         if not arrival:
             return
         work_key = arrival["work_key"]
+        creator_id = arrival["creator_id"]
+        approval = hashlib.sha256(f"blogger-arrival-handoff/v1\n{creator_id}\n{work_key}".encode()).hexdigest()
+        now = int(time.time())
+        with self.db() as connection:
+            if now <= APPROVED_CREATOR_HANDOFF_EXPIRES and approval == APPROVED_CREATOR_HANDOFF:
+                connection.execute(
+                    "INSERT OR IGNORE INTO creator_automation(creator_id,enabled,enabled_since) VALUES(?,1,?)",
+                    (creator_id, now),
+                )
+            enabled = connection.execute(
+                "SELECT COALESCE(c.enabled,s.enabled) FROM settings s "
+                "LEFT JOIN creator_automation c ON c.creator_id=? WHERE s.id=1",
+                (creator_id,),
+            ).fetchone()[0]
+            if not enabled:
+                return
         self._enqueue(
             work_key,
             f"arrival:{work_key}:{arrival['media_hash']}",
             "arrival",
             True,
             "",
+            creator_id=creator_id,
         )
 
     def enqueue_audio(self, work_key: str, media_hash: str) -> None:
@@ -443,15 +489,21 @@ class BloggerProcessor:
         *,
         resume_configuration: bool = False,
         promote_manual: bool = False,
+        creator_id: str = "",
     ) -> dict[str, Any]:
         self.library.processing_detail(work_key)
         phase = "keywords" if kind == "keywords" else "asr"
         with self.db() as connection:
             connection.execute(
-                "INSERT OR IGNORE INTO jobs(dedupe,work_key,kind,automatic,phase,revision,updated) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (dedupe, work_key, kind, int(automatic), phase, revision, int(time.time())),
+                "INSERT OR IGNORE INTO jobs(dedupe,work_key,kind,automatic,phase,revision,updated,creator_id) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (dedupe, work_key, kind, int(automatic), phase, revision, int(time.time()), creator_id),
             )
+            if creator_id:
+                connection.execute(
+                    "UPDATE jobs SET creator_id=? WHERE dedupe=? AND automatic=1 AND creator_id=''",
+                    (creator_id, dedupe),
+                )
             row = connection.execute(
                 "SELECT id,state,automatic FROM jobs WHERE dedupe=?", (dedupe,)
             ).fetchone()
@@ -541,13 +593,11 @@ class BloggerProcessor:
         if not doubao_asr.is_configured():
             return 0
         with self.db() as connection:
-            enabled = bool(connection.execute("SELECT enabled FROM settings WHERE id=1").fetchone()[0])
-            if not enabled:
-                return 0
             cursor = connection.execute(
                 "UPDATE jobs SET state='queued',updated=? WHERE automatic=1 AND state='configuration' "
                 "AND (kind='audio_asr' OR ?) "
-                "AND updated>=(SELECT enabled_since FROM settings WHERE id=1)",
+                "AND EXISTS (SELECT 1 FROM settings s LEFT JOIN creator_automation c ON c.creator_id=jobs.creator_id "
+                "WHERE s.id=1 AND COALESCE(c.enabled,s.enabled)=1 AND jobs.updated>=COALESCE(c.enabled_since,s.enabled_since))",
                 (int(time.time()), model_mr_keywords.is_configured()),
             )
             return max(0, int(cursor.rowcount))
@@ -576,8 +626,11 @@ class BloggerProcessor:
     def _reserve_or_wait(self, job_id: int, phase: str) -> str | None:
         with self.db() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            automatic = connection.execute("SELECT automatic FROM jobs WHERE id=?", (job_id,)).fetchone()[0]
-            enabled = connection.execute("SELECT enabled FROM settings WHERE id=1").fetchone()[0]
+            automatic, enabled = connection.execute(
+                "SELECT j.automatic,COALESCE(c.enabled,s.enabled) FROM jobs j CROSS JOIN settings s "
+                "LEFT JOIN creator_automation c ON c.creator_id=j.creator_id WHERE j.id=? AND s.id=1",
+                (job_id,),
+            ).fetchone()
             if automatic and not enabled:
                 return "queued"
             used = connection.execute("SELECT count(*) FROM calls WHERE day=?", (self._day(),)).fetchone()[0]
@@ -606,9 +659,10 @@ class BloggerProcessor:
                 if connection.execute("SELECT 1 FROM jobs WHERE state='running'").fetchone():
                     return False
                 row = connection.execute(
-                    "SELECT * FROM jobs WHERE (state='queued' OR (state='quota' AND NOT EXISTS "
+                    "SELECT j.* FROM jobs j LEFT JOIN creator_automation c ON c.creator_id=j.creator_id "
+                    "WHERE (j.state='queued' OR (j.state='quota' AND NOT EXISTS "
                     "(SELECT 1 FROM calls WHERE day=? GROUP BY day HAVING count(*)>=?))) "
-                    "AND (automatic=0 OR (?=1 AND ?<3)) ORDER BY id LIMIT 1",
+                    "AND (j.automatic=0 OR (COALESCE(c.enabled,?)=1 AND ?<3)) ORDER BY j.id LIMIT 1",
                     (self._day(), DAILY_CALL_LIMIT, enabled, failures),
                 ).fetchone()
                 if row is None:

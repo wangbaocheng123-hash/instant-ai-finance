@@ -67,8 +67,8 @@ export const instantApi = {
     method: 'POST', body: JSON.stringify({ confirm_billing: true }),
   }),
   bloggerProcessing: () => request<import('./types').BloggerProcessing>('/api/blogger-library/processing'),
-  setBloggerProcessing: (enabled: boolean) => request<import('./types').BloggerProcessing>('/api/blogger-library/processing', {
-    method: 'POST', body: JSON.stringify({ enabled, confirm_billing: true }),
+  setBloggerProcessing: (enabled: boolean, creatorId?: string) => request<import('./types').BloggerProcessing>('/api/blogger-library/processing', {
+    method: 'POST', body: JSON.stringify({ enabled, creator_id: creatorId, confirm_billing: true }),
   }),
   retryBloggerProcessing: (id: number) => request<{ message: string }>('/api/blogger-library/processing/retry', {
     method: 'POST', body: JSON.stringify({ job_id: id, confirm_billing: true }),

@@ -128,7 +128,7 @@ export class BloggerPanel {
     const action = (event.target as HTMLElement).closest<HTMLElement>('[data-blogger-action]');
     if (!action) return;
     const command = action.dataset.bloggerAction;
-    if (['processing', 'toggle-processing', 'resume-processing', 'retry-processing'].includes(command || '')) {
+    if (['processing', 'toggle-processing', 'toggle-creator-processing', 'resume-processing', 'retry-processing'].includes(command || '')) {
       await this.updateProcessing(command || '', Number(action.dataset.jobId || 0));
     }
     else if (command === 'open-creator' && action.dataset.creatorId) await this.openCreator(action.dataset.creatorId);
@@ -446,13 +446,27 @@ export class BloggerPanel {
     const switchNote = document.createElement('span');
     switchNote.textContent = status.enabled && status.failures < 3
       ? '新视频传输完成后，系统会自动识别原文并提炼关键词。收到图文的配套原声后，也会自动识别文字。'
-      : '自动识别暂未提交新的视频或原声。';
+      : '这里控制默认的自动识别。';
     switchState.append(switchTitle, switchNote);
     const toggle = this.actionButton(
       status.enabled ? '手动关闭' : '手动开启',
       'toggle-processing',
     );
     toggle.disabled = this.processingBusy; switchRow.append(switchState, toggle); section.append(switchRow);
+    const creator = this.selectedCreator();
+    if (creator) {
+      const creatorSwitch = document.createElement('div'); creatorSwitch.className = 'blogger-processing-switch';
+      const enabled = status.creator_automation?.[creator.creator_id] ?? status.enabled;
+      const label = document.createElement('b');
+      label.textContent = `${creator.display_name} · 视频自动识别${enabled ? '已开启' : '已关闭'}`;
+      const resumeCreator = enabled && status.failures >= 3;
+      const creatorToggle = this.actionButton(
+        resumeCreator ? '恢复该博主自动识别' : enabled ? '暂停此博主' : '为此博主开启',
+        'toggle-creator-processing',
+      );
+      creatorToggle.disabled = this.processingBusy;
+      creatorSwitch.append(label, creatorToggle); section.append(creatorSwitch);
+    }
     if (status.enabled && status.failures >= 3) {
       const resume = this.actionButton('核对异常后恢复自动处理', 'resume-processing');
       resume.disabled = this.processingBusy; section.append(resume);
@@ -504,16 +518,22 @@ export class BloggerPanel {
 
   private async updateProcessing(action: string, jobId = 0): Promise<void> {
     if (this.processingBusy) return;
-    const enable = action === 'resume-processing' || !this.processing?.enabled;
+    const creatorId = action === 'toggle-creator-processing' ? this.selectedCreatorId : null;
+    const currentCreatorEnabled = creatorId ? (this.processing?.creator_automation?.[creatorId] ?? this.processing?.enabled) : false;
+    const enable = creatorId ? !currentCreatorEnabled || (this.processing?.failures ?? 0) >= 3
+      : action === 'resume-processing' || !this.processing?.enabled;
+    if (creatorId && enable && !window.confirm('开启后，该博主新送达的视频会自动识别原文并提炼关键词，可能产生费用。确认开启？')) return;
     if ((action === 'resume-processing' || (action === 'toggle-processing' && enable)) && !window.confirm('开启后，新送达的视频会自动识别原文并提炼关键词，图文配套原声也会自动识别文字。超过 5 分钟会分段，可能产生费用。确认开启？')) return;
     if (action === 'retry-processing' && !window.confirm('请先核对豆包调用记录。已完成的段会复用，结果未确认的段继续查询，明确终止的段重新提交时可能产生费用。确认重试？')) return;
     this.processingBusy = true;
     try {
       if (action === 'toggle-processing' || action === 'resume-processing') await instantApi.setBloggerProcessing(enable);
+      if (creatorId) await instantApi.setBloggerProcessing(enable, creatorId);
       if (action === 'retry-processing') await instantApi.retryBloggerProcessing(jobId);
       this.processing = await instantApi.bloggerProcessing();
       this.processingFingerprint = this.processingSignature(this.processing);
-      this.processingMessage = action === 'toggle-processing' || action === 'resume-processing'
+      this.processingMessage = creatorId ? (enable ? '该博主的视频自动识别已开启。' : '该博主的视频自动识别已暂停。')
+        : action === 'toggle-processing' || action === 'resume-processing'
         ? (this.processing.enabled ? '自动处理已开启，新视频或配套原声到达后会自动排队。' : '自动处理已关闭。')
         : '后台串行处理，页面会自动刷新进度。';
     } catch (error) {
@@ -534,6 +554,7 @@ export class BloggerPanel {
   private processingSignature(status: BloggerProcessing): string {
     return JSON.stringify({
       enabled: status.enabled,
+      creatorAutomation: status.creator_automation,
       failures: status.failures,
       worker: status.worker_running,
       speech: status.speech_configured,

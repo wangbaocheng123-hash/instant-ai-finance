@@ -771,6 +771,50 @@ class BloggerLibraryTests(unittest.TestCase):
         processor.set_enabled(False)
         self.assertFalse(processor.process_one())
 
+    def test_owner_approved_creator_processing_respects_the_shared_pause_for_other_creators(self) -> None:
+        transfer_id, work_key = self._insert_work(
+            "approved-creator-arrival", source_work_id="approved-creator-work", revision=1,
+            transport_status="transport_completed", media_state="verified",
+        )
+        other_transfer, other_key = self._insert_work(
+            "unapproved-arrival", source_work_id="unapproved-work", revision=1,
+            transport_status="transport_completed", media_state="verified",
+        )
+        approval = _digest(f"blogger-arrival-handoff/v1\n{CREATOR_ID}\n{work_key}")
+        original_arrival = self.library.processing_arrival
+
+        def arrival_for(source_transfer: str):
+            item = original_arrival(source_transfer)
+            if item is not None and source_transfer == other_transfer:
+                item["creator_id"] = "21111111-2222-4333-8444-555555555555"
+            return item
+
+        processor = BloggerProcessor(self.library)
+        processor.set_enabled(False)
+        with patch.object(self.library, "processing_arrival", side_effect=arrival_for), patch(
+            "instant_ai.blogger_processing.APPROVED_CREATOR_HANDOFF", approval
+        ), patch("instant_ai.blogger_processing.APPROVED_CREATOR_HANDOFF_EXPIRES", 99_999_999_999):
+            processor.enqueue_transfer(other_transfer)
+            self.assertEqual(processor.work_status(other_key)["state"], "not_requested")
+            processor.enqueue_transfer(transfer_id)
+            processor.enqueue_transfer(transfer_id)
+            processor.enqueue_transfer(other_transfer)
+            status = processor.status()
+            self.assertFalse(status["enabled"])
+            self.assertTrue(status["creator_automation"][CREATOR_ID])
+            self.assertEqual([item["work_key"] for item in status["items"]], [work_key])
+            job_id = status["items"][0]["id"]
+            self.assertIsNone(processor._reserve_or_wait(job_id, "asr"))
+            processor.set_enabled(False, CREATOR_ID)
+            processor.enqueue_transfer(transfer_id)
+            self.assertFalse(processor.status()["creator_automation"][CREATOR_ID])
+            self.assertFalse(processor.process_one())
+            self.assertEqual(processor._reserve_or_wait(job_id, "asr"), "queued")
+            processor.set_enabled(True, CREATOR_ID)
+            with patch.object(processor, "_run") as execute:
+                self.assertTrue(processor.process_one())
+            self.assertEqual(execute.call_args.args[0]["id"], job_id)
+
     def test_blogger_worker_never_scans_ingest_ledger_for_arrivals(self) -> None:
         processor = BloggerProcessor(self.library)
         old_transfer, old_work_key = self._insert_work(

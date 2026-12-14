@@ -1396,7 +1396,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 self._json(
                     BLOGGER_PROCESSOR.retry(int(payload.get("job_id") or 0))
                     if path.endswith("/retry")
-                    else BLOGGER_PROCESSOR.set_enabled(payload.get("enabled"))
+                    else BLOGGER_PROCESSOR.set_enabled(payload.get("enabled"), payload.get("creator_id"))
                 )
             except (ValueError, TypeError) as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
