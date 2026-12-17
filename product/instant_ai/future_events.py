@@ -20,10 +20,16 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
 from .collectors import parse_feed
-from .database import connect, transaction
+from .database import DEFAULT_SOURCES, connect, transaction
+from .boj import parse_meetings, parse_releases, save_releases
 from .official_monitor import _fetch_official_channel, validate_official_url
 from .fed_calendar import MONTH_NAMES, SF_EVENTS_URL, parse_fed_month, parse_sf_event, sf_upcoming_links
 
+# BoJ dates on the official schedule are confirmed, with no designated
+# release clock. Other undated/tentative entries retain their existing gate.
+DELIVERABLE = """(json_extract(payload_json,'$.originalScheduledAt')<>''
+    OR (event_key LIKE 'boj:mpm:%' AND json_extract(payload_json,'$.status')='confirmed'
+        AND json_extract(payload_json,'$.date')<>''))"""
 SHANGHAI = ZoneInfo('Asia/Shanghai')
 MONTHS = {name.lower(): i for i, name in enumerate(['January','February','March','April','May','June','July','August','September','October','November','December'], 1)}
 NUMBERS = {'first':1,'second':2,'third':3,'fourth':4}
@@ -171,6 +177,11 @@ def _sources(now: datetime) -> list[dict[str,Any]]:
                         'url':f'https://www.federalreserve.gov/newsevents/{y}-{MONTH_NAMES[m-1]}.htm',
                         'parser':'fed-month','year':y,'month':m,'poll_seconds':900 if offset==0 else 3600})
     sources.append({'key':'sf-fed-events','name':'旧金山联储近期会议','url':SF_EVENTS_URL,'parser':'sf-index','poll_seconds':1800})
+    for row in DEFAULT_SOURCES:
+        if row['key'].startswith('boj-'):
+            sources.append({'key': row['key'], 'name': row['name'], 'url': row['url'],
+                            'parser': 'boj-calendar' if row['kind'] == 'official_calendar' else 'boj-feed',
+                            'poll_seconds': 300})
     return sources
 
 
@@ -253,6 +264,7 @@ class _FetchCache:
 def _read_source(source: dict[str, Any], *, fetcher: Callable, now: datetime):
     events = []
     warnings = []
+    releases = []
     try:
         body = fetcher(source['url'])['body']
         kind = source['parser']
@@ -265,6 +277,11 @@ def _read_source(source: dict[str, Any], *, fetcher: Callable, now: datetime):
             events = [('home', event) for event in parsed]
         elif kind == 'earnings':
             events = [('home', event) for event in parse_earnings_announcements(body, issuer=source['issuer'], name=source['name'], now=now)]
+        elif kind == 'boj-calendar':
+            events = [(scope, event) for event in parse_meetings(body, source['url'], now)
+                      for scope in ('home', 'zijin')]
+        elif kind == 'boj-feed':
+            releases = parse_releases(body, now)
         elif kind == 'bls':
             parsed = parse_bls_calendar(body, year=source['year'], month=source['month'], url=source['url'], now=now)
             if not parsed:
@@ -326,7 +343,7 @@ def _read_source(source: dict[str, Any], *, fetcher: Callable, now: datetime):
             raise ValueError('未配置官方日历适配器')
     except Exception as error:
         warnings.append(type(error).__name__ + ': ' + str(error)[:160])
-    return source, events, '; '.join(warnings)[:500]
+    return source, events, releases, '; '.join(warnings)[:500]
 
 
 def supply_future_events(*, path: object = None, now: datetime | None = None, fetcher: Callable = _fetch_official_channel,
@@ -359,6 +376,8 @@ def supply_future_events(*, path: object = None, now: datetime | None = None, fe
         fed = db.execute("SELECT enabled FROM sources WHERE key='federal-reserve-calendar'").fetchone()
         if fed is not None and not fed[0]:
             configured = [source for source in configured if source['parser'] not in {'fed-month', 'sf-index'}]
+        paused = {row[0] for row in db.execute("SELECT key FROM sources WHERE enabled=0")}
+        configured = [source for source in configured if source['key'] not in paused]
         for source in configured:
             old = db.execute('SELECT * FROM future_calendar_sources WHERE source_key=?', (source['key'],)).fetchone()
             seconds = source.get('poll_seconds', 21600)
@@ -369,14 +388,24 @@ def supply_future_events(*, path: object = None, now: datetime | None = None, fe
     cached_fetch = _FetchCache(fetcher)
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(pool.map(lambda source: _read_source(source, fetcher=cached_fetch, now=now), due))
-    conflicts = {key for _source, _events, error in results for key in re.findall(r'conflict\[(fed:[a-z0-9:-]+)\]', error)}
+    conflicts = {key for _source, _events, _releases, error in results for key in re.findall(r'conflict\[(fed:[a-z0-9:-]+)\]', error)}
     observations = {}
-    for source, events, error in results:
+    for source, events, releases, error in results:
         report['sources'] += 1
         with transaction(path) as db:
             db.execute('''INSERT INTO future_calendar_sources VALUES(?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
                     last_success_at=CASE WHEN excluded.last_error='' THEN excluded.last_success_at ELSE last_success_at END,last_error=excluded.last_error''',
                        (source['key'], at, '' if error else at, error))
+            if source['parser'] in {'boj-calendar', 'boj-feed'}:
+                row = db.execute("SELECT * FROM sources WHERE key=? AND enabled=1", (source['key'],)).fetchone()
+                if row is None:
+                    continue
+                if releases:
+                    save_releases(db, row, releases, at)
+                count = len(releases) if source['parser'] == 'boj-feed' else len(events) // 2
+                db.execute("""UPDATE sources SET last_attempt_at=?,last_success_at=CASE WHEN ?='' THEN ? ELSE last_success_at END,
+                    last_error=?,last_item_count=?,next_fetch_at=?,updated_at=? WHERE key=?""",
+                    (at, error, at, error or None, count, _iso(now + timedelta(seconds=source['poll_seconds'])), at, source['key']))
         for scope, event in events:
             if event['key'] in conflicts:
                 continue
@@ -398,7 +427,7 @@ def supply_future_events(*, path: object = None, now: datetime | None = None, fe
         for source in configured:
             if states.get(source['key'], {}).get('last_error'):
                 report['errors'].append(source['key'] + ': ' + states[source['key']]['last_error'])
-        rows = db.execute("SELECT * FROM future_calendar_events WHERE version>delivered_version AND json_extract(payload_json,'$.originalScheduledAt')<>'' AND (next_attempt_at='' OR next_attempt_at<=?) ORDER BY checked_at LIMIT 80", (at,)).fetchall() if receiver_ready else []
+        rows = db.execute(f"SELECT * FROM future_calendar_events WHERE version>delivered_version AND {DELIVERABLE} AND (next_attempt_at='' OR next_attempt_at<=?) ORDER BY checked_at LIMIT 80", (at,)).fetchall() if receiver_ready else []
     fed_states = [states.get(source['key'], {}) for source in configured if source['parser'] in {'fed-month', 'sf-index'}]
     if fed_states:
         latest_attempt = max((state.get('last_attempt_at', '') for state in fed_states), default='')
@@ -413,7 +442,8 @@ def supply_future_events(*, path: object = None, now: datetime | None = None, fe
         try:
             event = json.loads(row['payload_json'])
             receipt = sender(target_url, {'contractVersion': 1, 'sourceSystem': 'instant-ai', 'scope': row['scope'], 'deliveryToken': assignment['tokens'][row['scope']], 'event': event})
-            if receipt.get('version') != row['version']:
+            if (receipt.get('version') != row['version'] or
+                    (row['event_key'].startswith('boj:') and receipt.get('eventId') != f"{row['scope']}:{row['event_key']}")):
                 raise ValueError('罗盘回执版本不匹配')
             with transaction(path) as db:
                 db.execute("UPDATE future_calendar_events SET delivered_version=?,attempts=0,next_attempt_at='',last_error='',received_at=? WHERE scope=? AND event_key=? AND version=?", (row['version'], receipt.get('receivedAt') or at, row['scope'], row['event_key'], row['version']))
@@ -426,8 +456,8 @@ def supply_future_events(*, path: object = None, now: datetime | None = None, fe
     with transaction(path) as db:
         cutoff = (now.astimezone(SHANGHAI).date() - timedelta(days=7)).isoformat()
         db.execute("DELETE FROM future_calendar_events WHERE json_extract(payload_json,'$.date')<>'' AND json_extract(payload_json,'$.date')<?", (cutoff,))
-        report['queued'] = db.execute("SELECT COUNT(*) FROM future_calendar_events WHERE version>delivered_version AND json_extract(payload_json,'$.originalScheduledAt')<>''").fetchone()[0]
-        report['failed'] = db.execute("SELECT COUNT(*) FROM future_calendar_events WHERE version>delivered_version AND json_extract(payload_json,'$.originalScheduledAt')<>'' AND last_error<>''").fetchone()[0]
+        report['queued'] = db.execute(f"SELECT COUNT(*) FROM future_calendar_events WHERE version>delivered_version AND {DELIVERABLE}").fetchone()[0]
+        report['failed'] = db.execute(f"SELECT COUNT(*) FROM future_calendar_events WHERE version>delivered_version AND {DELIVERABLE} AND last_error<>''").fetchone()[0]
     if receiver_ready:
         try:
             public_report = {key: report[key] for key in ('checkedAt', 'sources', 'discovered', 'queued', 'delivered', 'failed', 'errors')}

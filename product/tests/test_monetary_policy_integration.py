@@ -79,6 +79,15 @@ class MonetaryPolicyHTTPTests(unittest.TestCase):
             with self.assertRaises(HTTPError) as error:
                 urlopen(request, timeout=5)
             self.assertEqual(error.exception.code, 403)
+            fixture.add(title='日本央行发布利率决议声明（合成测试）', summary='Statement on Monetary Policy',
+                        url='https://www.boj.or.jp/en/mopo/mpmdeci/mpr_2026/k261119a.pdf')
+            self.assertEqual(dispatch_policy_signals(**kwargs)['delivered'], 1)
+            self.assertEqual(dispatch_policy_signals(**kwargs)['delivered'], 0)
+            signals = get('/api/v1/integrations/instant-ai/event-signals', {'Origin': base})['signals']
+            jp = [s for s in signals if s.get('policyEvidence', {}).get('bank') == 'boj']
+            self.assertEqual(len(jp), 1)
+            self.assertEqual(jp[0]['eventKey'], 'home:monetary-policy:boj:decision:2026-11-19')
+            self.assertEqual(jp[0]['policyEvidence']['sourceRole'], 'official-original')
             self.assertEqual(get('/api/v1/state')['state'], before)
             self.assertEqual(get('/api/v1/ai-guidance')['guidance'], [])
         finally:

@@ -13,7 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import urlopen
 
-from instant_ai.database import initialize
+from instant_ai.database import initialize, seed_sources
+from tests import test_boj as boj
 from instant_ai.future_events import supply_future_events
 from tests.test_future_events import NOW, TSMC, RSS, BLS, SOURCES
 
@@ -65,6 +66,17 @@ class CompassCalendarIntegrationTests(unittest.TestCase):
                 for suffix in ['', '-wal', '-shm']:(data/('instant-ai-calendar.db'+suffix)).unlink(missing_ok=True)
                 start()
                 self.assertEqual(run()['delivered'],3,'Receiver inventory repairs an acknowledged outbox')
+                seed_sources(path)
+                with patch('instant_ai.future_events._sources', return_value=boj.CONFIG[:1]):
+                    delivery = supply_future_events(path=path, now=NOW,
+                        assignment_fetcher=lambda _: get('/api/v1/watch-events'),
+                        fetcher=lambda _: {'status': 200, 'body': boj.table()},
+                        target_url=base+'/api/v1/integrations/instant-ai/calendar')
+                self.assertEqual(delivery['delivered'], 2, delivery)
+                page = get('/api/v1/ai-guidance')
+                for key in ('homeAiTimeline', 'zijinIncomingTimeline'):
+                    jp = [e for e in page[key] if 'boj:mpm:' in e['id']]
+                    self.assertEqual([(e['date'], e['time']) for e in jp], [('2026-12-18', '')])
                 self.assertEqual(get('/api/v1/state')['state'],before)
         finally:
             stop();shutil.rmtree(data)

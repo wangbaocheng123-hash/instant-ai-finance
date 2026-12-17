@@ -17,7 +17,7 @@ from .rules import clean_text, normalized_url
 BANKS = {
     "fed": ("美联储", r"美联储|聯儲|联储|\bfed(?:eral reserve)?\b|\bfomc\b", ("federalreserve.gov", "frbsf.org")),
     "ecb": ("欧洲央行", r"欧洲央行|歐洲央行|\becb\b|european central bank", ("ecb.europa.eu",)),
-    "boj": ("日本央行", r"日本央行|\bboj\b|bank of japan", ("boj.or.jp",)),
+    "boj": ("日本央行", r"日本央行|日本銀行|日本银行|日银|日銀|\bboj\b|bank of japan", ("boj.or.jp",)),
     "boe": ("英国央行", r"英国央行|英國央行|\bboe\b|bank of england", ("bankofengland.co.uk",)),
     "pboc": ("中国人民银行", r"中国央行|人民银行|人民銀行|\bpboc\b|people.s bank of china", ("pbc.gov.cn",)),
 }
@@ -25,7 +25,7 @@ MEDIA_DOMAINS = ("cnbc.com", "reuters.com", "bloomberg.com", "ft.com", "wsj.com"
 POLICY_TERMS = r"加息|降息|利率|货币政策|貨幣政策|紧缩|寬鬆|宽松|\brates?\b|\bhikes?\b|\bcuts?\b|monetary policy|tighten|easing|FOMC (?:statement|minutes)|minutes of the federal open market committee"
 # Explicit policy mechanics are often reported without the word "rate".
 POLICY_TERMS += r"|federal funds|basis[- ]points?|量化宽松|量化寬鬆|量化紧缩|量化緊縮|缩表|縮表|扩表|擴表|\bQE\b|\bQT\b|quantitative (?:easing|tightening)|balance[ -]sheet (?:runoff|reduction|policy)|asset purchases"
-PRIORITY_SOURCE_KEYS = ('federal-reserve-monetary-policy', 'federal-reserve-press',
+PRIORITY_SOURCE_KEYS = ('boj-policy-ja', 'boj-policy-en', 'federal-reserve-monetary-policy', 'federal-reserve-press',
                         'federal-reserve-speeches', 'federal-reserve-testimony', 'cnbc-top-news', 'cnbc-finance')
 SPEECH_TERMS = r"economic outlook|monetary policy|经济展望|經濟展望|通胀|inflation"
 FORECAST_TERMS = r"预计|預計|预测|預測|预测调查|调查|\bforecast|\bpoll\b|economists? expect|strategists?|goldman|高盛|jpmorgan|摩根|美银|美国银行|bank of america|deutsche bank|德意志"
@@ -84,15 +84,20 @@ def classify_policy(title: str, summary: str, url: str, *, source_key: str = "")
     bank = bank or next((key for key, (_, pattern, _) in BANKS.items() if re.search(pattern, summary, re.I)), None)
     if not bank and any(re.search(r"\b" + re.escape(name) + r"\b", title, re.I) for name, _ in SPEAKERS[:10]):
         bank = "fed"
+    if not bank and re.search(r"植田和男|\bKazuo Ueda\b", title, re.I):
+        bank = "boj"
     if not bank:
         return None
     if re.search(r"\bcuts?\s+(?:staff|jobs|workforce|costs|spending)\b", title, re.I) and not re.search(r"interest rates?|policy rates?|federal funds|monetary|加息|降息|利率|QE|QT", text, re.I):
         return None
     official = any(_host_matches(host, domain) for domain in BANKS[bank][2])
-    if not re.search(POLICY_TERMS, text, re.I) and not (official and re.search(SPEECH_TERMS, text, re.I)):
+    boj_terms = bank == "boj" and re.search(r"利上げ|利下げ|政策金利|金利据え置き|金融政策|金融市場調節方針|guideline for money market operations", text, re.I)
+    if not boj_terms and not re.search(POLICY_TERMS, text, re.I) and not (official and re.search(SPEECH_TERMS, text, re.I)):
         return None
     speaker = next((name for name, pattern in SPEAKERS if re.search(pattern, title, re.I)), "")
-    if re.search(r"minutes|会议纪要|會議紀要", title, re.I):
+    if bank == "boj" and official and re.search(r"利率决议声明|statement on monetary policy|guideline for money market operations|当面の金融政策運営|金融市場調節方針", title, re.I):
+        kind = "decision"
+    elif re.search(r"minutes|会议纪要|會議紀要|議事要旨", title, re.I):
         kind = "minutes"
     elif re.search(FORECAST_TERMS, title, re.I) and (not speaker or re.search(INSTITUTION_TERMS, title, re.I)):
         kind = "forecast"
@@ -263,4 +268,4 @@ def policy_snapshot(*, path: object = None, now: datetime | None = None) -> dict
         sources.append({'key': row['key'], 'name': row['name'], 'state': state,
                         'lastSuccessAt': row['last_success_at'] or '', 'nextCheckAt': row['next_fetch_at'] or ''})
     return {"signals": signals, "monitoring": {"defaultIntervalSeconds": 300, "sources": sources},
-            "coverage": "优先检查已接入的美联储政策、讲话/证词及财经媒体；默认每5分钟一轮，来源异常另列。首发渠道须核验，不保证覆盖全部采访。"}
+            "coverage": "优先检查日本央行日英公告、美联储政策、讲话/证词及财经媒体；默认每5分钟一轮，来源异常另列。首发渠道须核验，不保证覆盖全部采访。"}

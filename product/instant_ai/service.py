@@ -101,7 +101,7 @@ def _select_due_source_rows(
     for row in rows:
         # Official calendars run on the independent event loop, even if a news
         # source is slow. Their source row remains visible and owner-switchable.
-        if row["kind"] in {"official_calendar", "zijin_disclosure"}:
+        if row["kind"] in {"official_calendar", "official_policy", "zijin_disclosure"}:
             deferred += 1
             continue
         next_fetch = _parse_timestamp(row["next_fetch_at"])

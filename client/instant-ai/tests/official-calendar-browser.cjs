@@ -51,6 +51,17 @@ async function main() {
       assert.equal(await page.locator('.official-agenda a[data-reading="original"][target="_blank"][rel="noopener noreferrer"]').count(), 2); checks++;
       assert((await page.locator('[data-panel="global"]').innerText()).includes('发现于')); checks++;
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width); checks++;
+      await page.evaluate(() => {
+        window.response.discovery.events[1] = {
+          ...window.agenda, title: '日本央行利率决议（货币政策会议）', key: 'boj:mpm:2026-12', date: '2026-12-18', time: '',
+          source: { name: '日本央行官方日程', url: 'https://www.boj.or.jp/en/mopo/mpmsche_minu/index.htm' },
+        };
+        window.panel.render(window.response);
+      });
+      const boj = page.locator('.official-agenda').last();
+      assert((await boj.innerText()).includes('日本决议日 2026-12-18 · 公布时刻未定')); checks++;
+      assert.equal(await boj.locator('a[data-reading="original"]').getAttribute('href'), 'https://www.boj.or.jp/en/mopo/mpmsche_minu/index.htm'); checks++;
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width); checks++;
       await page.screenshot({ path: path.join(output, `official-calendar-${width}.png`), fullPage: true });
       await page.evaluate(() => {
         window.response.discovery.sources[0].state = 'error';

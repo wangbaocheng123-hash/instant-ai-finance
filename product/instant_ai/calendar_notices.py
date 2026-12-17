@@ -28,22 +28,27 @@ def queue_calendar_notices(*, path: object = None, now: datetime | None = None) 
     at = _iso(now)
     counts = {"announced": 0, "changed": 0, "reminded": 0, "date_pending": 0}
     with transaction(path) as db:
-        source_row = db.execute("SELECT * FROM sources WHERE key='federal-reserve-calendar'").fetchone()
-        if source_row is None or not source_row['enabled']:
-            if source_row is not None:
+        sources = {}
+        for key, prefix in (("federal-reserve-calendar", "fed"), ("boj-calendar", "boj")):
+            source_row = db.execute("SELECT * FROM sources WHERE key=?", (key,)).fetchone()
+            if source_row is not None and source_row["enabled"]:
+                sources[prefix] = _source_from_row(source_row)
+            elif source_row is not None:
                 db.execute("""UPDATE notification_outbox SET status='dismissed',dismissed_at=?
-                    WHERE status='pending' AND item_id IN (SELECT item_id FROM future_calendar_notices)""", (at,))
-            return counts
-        source = _source_from_row(source_row)
+                    WHERE status='pending' AND item_id IN (
+                      SELECT item_id FROM future_calendar_notices WHERE event_key LIKE ?)""", (at, prefix + ":%"))
         blocked = set()
         for state in db.execute("SELECT last_error FROM future_calendar_sources WHERE last_error<>''"):
             blocked.update(re.findall(r"conflict\[(fed:[a-z0-9:-]+)\]", state[0]))
         # Both receiving scopes may contain the same public event. Its local
         # announcement has one identity independent of receiver availability.
         rows = db.execute("""SELECT event_key,payload_json,MAX(checked_at) AS checked_at
-            FROM future_calendar_events WHERE event_key LIKE 'fed:%' GROUP BY event_key""").fetchall()
+            FROM future_calendar_events WHERE event_key LIKE 'fed:%' OR event_key LIKE 'boj:mpm:%' GROUP BY event_key""").fetchall()
         for row in rows:
-            if row["event_key"] in blocked:
+            prefix = row["event_key"].split(":", 1)[0]
+            source = sources.get(prefix)
+            boj = prefix == "boj"
+            if source is None or row["event_key"] in blocked:
                 continue
             event = json.loads(row["payload_json"])
             scheduled = datetime.fromisoformat(event["originalScheduledAt"]) if event["originalScheduledAt"] else None
@@ -51,6 +56,18 @@ def queue_calendar_notices(*, path: object = None, now: datetime | None = None) 
             zone = ZoneInfo(event["originalTimeZone"])
             local_today = now.astimezone(zone).date()
             in_window = now < scheduled <= now + timedelta(days=14) if scheduled else local_today <= official_day <= local_today + timedelta(days=14)
+            if boj:
+                # One reminder on the first meeting day. Never announce an
+                # upcoming decision after an actual release has been received.
+                in_window = local_today <= official_day <= local_today + timedelta(days=1)
+                if db.execute("""SELECT 1 FROM monetary_policy_signals
+                    WHERE json_extract(payload_json,'$.bank')='boj' AND json_extract(payload_json,'$.kind')='decision'
+                    AND json_extract(payload_json,'$.sourceRole')='official-original'
+                    AND date(json_extract(payload_json,'$.publishedAt'),'+9 hours')=?""", (event["date"],)).fetchone():
+                    db.execute("""UPDATE notification_outbox SET status='dismissed',dismissed_at=?
+                        WHERE status='pending' AND item_id IN (
+                        SELECT item_id FROM future_calendar_notices WHERE event_key=?)""", (at, row["event_key"]))
+                    continue
             if not in_window or event.get("importance", 0) < 4:
                 continue
             # Never issue a new reminder from an old cached agenda during an outage.
@@ -105,6 +122,8 @@ def queue_calendar_notices(*, path: object = None, now: datetime | None = None) 
                 summary = (f"官方日程核验：{event['title']}。{timing}"
                            f"官方原时区：{event['originalTimeZone']}。这是日程预告，尚不代表讲话已经发生。"
                            "此条时间为即时AI发现/核验时间，官方预告首次发布时间未提供。")
+                if boj:
+                    summary = event["note"] + " 日程预告不代表利率结果已公布。"
                 if changed:
                     if previous["scheduled_at"]:
                         old_time = datetime.fromisoformat(previous["scheduled_at"]).astimezone(zone)
@@ -114,10 +133,12 @@ def queue_calendar_notices(*, path: object = None, now: datetime | None = None) 
                 entry = Entry(notice_key, title, event["source"]["url"], summary, None,
                               publisher=event["source"]["name"], publisher_url=event["source"]["url"])
                 topics = ["全球财经", "华尔街", "宏观政策"]
+                if boj:
+                    topics = ["全球财经", "亚洲市场", "宏观政策", "黄金"]
                 if any(word in (event["title"] + event["source"].get("evidenceExcerpt", "")).lower()
                        for word in ["人工智能", "生产率", "artificial intelligence", "productivity", "super intelligence"]):
                     topics.append("AI产业链")
-                analysis = Analysis(topics, ["美联储"], f"官方日程{prefix}", 95 if event["importance"] >= 5 else 86)
+                analysis = Analysis(topics, ["日本央行" if boj else "美联储"], f"官方日程{prefix}", 95 if event["importance"] >= 5 else 86)
                 content_hash = hashlib.sha256(json.dumps(event, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
                 _upsert_entry(db, source, entry, content_hash, "", "application/json", 200,
                               canonical_identity=f"official-calendar-notice:{notice_key}", observed_at=at, analysis_override=analysis)
@@ -137,21 +158,31 @@ def queue_calendar_notices(*, path: object = None, now: datetime | None = None) 
 
 def calendar_snapshot(*, path: object = None, now: datetime | None = None) -> dict[str, Any]:
     """Owner-facing, credential-free discovery state and upcoming local agendas."""
-    from .future_events import _sources
+    from .future_events import DELIVERABLE, _sources
 
     now = now or datetime.now(UTC)
     with connect(path) as db:
         states = {row["source_key"]: dict(row) for row in db.execute("SELECT * FROM future_calendar_sources")}
-        source = db.execute("SELECT enabled FROM sources WHERE key='federal-reserve-calendar'").fetchone()
-        enabled = source is None or bool(source[0])
+        paused = {row[0] for row in db.execute("SELECT key FROM sources WHERE enabled=0")}
         rows = db.execute("""SELECT event_key,payload_json,MAX(checked_at) AS checked_at
-            FROM future_calendar_events WHERE event_key LIKE 'fed:%' GROUP BY event_key""").fetchall()
-        pending = db.execute("SELECT COUNT(*) FROM future_calendar_events WHERE version>delivered_version AND json_extract(payload_json,'$.originalScheduledAt')<>''").fetchone()[0]
-        failed = db.execute("SELECT COUNT(*) FROM future_calendar_events WHERE version>delivered_version AND json_extract(payload_json,'$.originalScheduledAt')<>'' AND last_error<>''").fetchone()[0]
+            FROM future_calendar_events WHERE event_key LIKE 'fed:%' OR event_key LIKE 'boj:mpm:%' GROUP BY event_key""").fetchall()
+        pending = db.execute(f"SELECT COUNT(*) FROM future_calendar_events WHERE version>delivered_version AND {DELIVERABLE}").fetchone()[0]
+        failed = db.execute(f"SELECT COUNT(*) FROM future_calendar_events WHERE version>delivered_version AND {DELIVERABLE} AND last_error<>''").fetchone()[0]
+        # Only aggregate transport states. Never expose push endpoints,
+        # subscription IDs, report text, or delivery credentials.
+        boj_delivery = {row["state"]: row["total"] for row in db.execute("""
+            SELECT d.state, COUNT(*) AS total FROM web_push_deliveries d
+            JOIN notification_outbox n ON n.id=d.notification_id
+            WHERE n.created_at>=? AND (json_extract(n.reason_json,'$.calendar_event_key') LIKE 'boj:mpm:%'
+                 OR json_extract(n.reason_json,'$.policy_bank')='日本央行') GROUP BY d.state""",
+            (_iso(now - timedelta(hours=24)),))}
+        boj_feeds = {key: {"success": state["last_success_at"], "error": bool(state["last_error"])}
+                     for key, state in states.items() if key.startswith("boj-policy-") and key not in paused}
     sources = []
     for config in _sources(now):
-        if config["parser"].startswith("fed") or config["parser"].startswith("sf"):
-            if not enabled:
+        if config["parser"] in {"fed-month", "sf-index", "boj-calendar"}:
+            source_key = "boj-calendar" if config["parser"] == "boj-calendar" else "federal-reserve-calendar"
+            if source_key in paused:
                 state = "disabled"
                 row = states.get(config["key"], {})
             else:
@@ -162,14 +193,17 @@ def calendar_snapshot(*, path: object = None, now: datetime | None = None) -> di
                     state = "stale"
             sources.append({"key": config["key"], "name": config.get("name", config["key"]), "url": config["url"], "state": state,
                             "lastSuccessAt": row.get("last_success_at", ""), "lastError": row.get("last_error", "")})
+    enabled = any(source["state"] != "disabled" for source in sources)
     events = []
     for row in rows:
         event = json.loads(row["payload_json"])
         scheduled = datetime.fromisoformat(event["originalScheduledAt"]) if event["originalScheduledAt"] else None
-        in_window = now - timedelta(hours=3) <= scheduled <= now + timedelta(days=90) if scheduled else now.date() <= datetime.fromisoformat(event["date"]).date() <= now.date() + timedelta(days=90)
+        local_day = now.astimezone(ZoneInfo(event["originalTimeZone"])).date()
+        in_window = now - timedelta(hours=3) <= scheduled <= now + timedelta(days=90) if scheduled else local_day <= datetime.fromisoformat(event["date"]).date() <= local_day + timedelta(days=100)
         if in_window:
             events.append({"key": event["key"], "title": event["title"], "date": event["date"], "time": event["time"],
                            "importance": event["importance"], "source": event["source"], "checkedAt": row["checked_at"]})
     events.sort(key=lambda event: (event["date"], event["time"], -event["importance"], event["key"]))
-    return {"enabled": enabled, "sources": sources, "events": events[:60], "pendingDelivery": pending, "failedDelivery": failed,
-            "coverage": "美联储本月/次月官方月历、旧金山联储近期会议；讲话与证词另循官方Feed更新，未覆盖全部央行/机构。"}
+    return {"bojDiagnostics": {"feeds": boj_feeds, "webPush24h": boj_delivery},
+            "enabled": enabled, "sources": sources, "events": events[:60], "pendingDelivery": pending, "failedDelivery": failed,
+            "coverage": "日本央行决议日按东京日程列示，具体时刻以公告为准。另含美联储本月和次月日程、旧金山联储近期会议。"}

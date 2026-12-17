@@ -28,6 +28,7 @@ OFFICIAL_HOST_SUFFIXES = frozenset({
     "customs.gov.cn",
     "federalreserve.gov",
     "frbsf.org",
+    "www.boj.or.jp",
     "adpemploymentreport.com",
     "ustr.gov",
     "semi.org",

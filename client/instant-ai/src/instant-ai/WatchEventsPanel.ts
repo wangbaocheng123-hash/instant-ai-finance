@@ -128,7 +128,7 @@ export class WatchEventsPanel {
     const section = document.createElement('section');
     section.className = 'official-calendar-discovery monetary-policy-signals';
     const heading = document.createElement('h3');
-    heading.textContent = `加息 / 降息 / 美联储政策 · ${policy.signals.length} 条`;
+    heading.textContent = `加息 / 降息 / 美联储及日本央行政策 · ${policy.signals.length} 条`;
     section.append(heading, this.message('正式决议、官员表态、机构预测和市场预期分别核验；输送成功不等于政策已确认。'));
     if (policy.monitoring) {
       const active = policy.monitoring.sources.filter(source => source.state !== 'disabled');
@@ -210,14 +210,16 @@ export class WatchEventsPanel {
       content.className = 'watch-event-content';
       const title = this.headline(`watch:calendar:${event.key}`, event);
       const time = document.createElement('p');
-      time.textContent = event.time ? `${date.full}（北京时间）` : `官方当地日期 ${event.date}；具体时间及北京时间待确认`;
+      time.textContent = event.time ? `${date.full}（北京时间）`
+        : event.key.startsWith('boj:mpm:') ? `日本决议日 ${event.date} · 公布时刻未定`
+          : `官方当地日期 ${event.date}；具体时间及北京时间待确认`;
       const verified = document.createElement('p');
       verified.className = 'watch-sync';
       verified.textContent = `最近核实 ${this.formatClock(event.checkedAt)}`;
       content.append(title, time, verified);
       try {
         const url = new URL(event.source.url);
-        if (url.protocol === 'https:' && ['www.federalreserve.gov', 'federalreserve.gov', 'www.frbsf.org', 'frbsf.org'].includes(url.hostname)) {
+        if (url.protocol === 'https:' && ['www.federalreserve.gov', 'federalreserve.gov', 'www.frbsf.org', 'frbsf.org', 'www.boj.or.jp'].includes(url.hostname)) {
           const links = sourceReadingLinks(url.href, event.source.name);
           if (links) content.append(links);
         }

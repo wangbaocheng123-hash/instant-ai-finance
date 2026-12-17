@@ -1039,6 +1039,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             snapshot = calendar_snapshot()
             self._json({
                 "enabled": snapshot["enabled"],
+                "boj": snapshot.get("bojDiagnostics", {}),
                 "confirmed_events": sum(bool(event["time"]) for event in snapshot["events"]),
                 "date_only_events": sum(not event["time"] for event in snapshot["events"]),
                 "pending_delivery": snapshot["pendingDelivery"],

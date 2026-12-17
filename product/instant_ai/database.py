@@ -81,6 +81,19 @@ DEFAULT_SOURCES = (
         "config": {"max_entries": 40, "notification_backfill_hours": 24},
     },
     {
+        "key": "boj-calendar", "name": "日本央行货币政策会议日程", "kind": "official_calendar",
+        "url": "https://www.boj.or.jp/en/mopo/mpmsche_minu/index.htm",
+        "trust_level": 5, "topic_hints": ["全球财经", "亚洲市场", "宏观政策", "黄金"],
+        "config": {"managed_by": "future_calendar", "rights_scope": "calendar_dates_titles_links_only"},
+    },
+    *[{
+        "key": f"boj-policy-{lang}", "name": f"日本央行政策公告（{name}）", "kind": "official_policy",
+        "url": f"https://www.boj.or.jp{prefix}/rss/whatsnew.xml",
+        "trust_level": 5, "topic_hints": ["全球财经", "亚洲市场", "宏观政策", "黄金"],
+        "config": {"managed_by": "future_calendar", "notification_backfill_hours": 24,
+                   "rights_scope": "official_titles_dates_links_only"},
+    } for lang, name, prefix in (("ja", "日文", ""), ("en", "英文", "/en"))],
+    {
         "key": "federal-reserve-calendar",
         "name": "美联储官方会议与讲话日程",
         "kind": "official_calendar",
