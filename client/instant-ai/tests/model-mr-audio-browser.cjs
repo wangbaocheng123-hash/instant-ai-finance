@@ -58,7 +58,7 @@ const work = (id, image = false) => ({
         const json = value => route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) });
         if (p === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><html lang="zh"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><main></main><script type="module">import{ModelMrPanel}from'/ModelMrPanel.js';window.panel=new ModelMrPanel();document.querySelector('main').append(window.panel.element);window.panel.element.hidden=false;await window.panel.refresh();window.ready=true;</script></html>` });
         if (p === '/styles.css') return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(compiled, 'styles.css')) });
-        if (['/ModelMrPanel', '/ModelMrAudioPlayer', '/ModelMrComments', '/api'].some(module => p === module || p === `${module}.js`))
+        if (['/ModelMrPanel', '/ModelMrAudioPlayer', '/ModelMrComments', '/LibraryConnection', '/api'].some(module => p === module || p === `${module}.js`))
           return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(compiled, `${p.slice(1)}${p.endsWith('.js') ? '' : '.js'}`)) });
         if (/^\/media\/model-mr\/works\/\d+\/audio$/.test(p) || p.endsWith('/index.m3u8')) {
           if (p.endsWith('/index.m3u8') && prepareDelay) { const delay=prepareDelay;prepareDelay=0;await new Promise(resolve=>setTimeout(resolve,delay)); }

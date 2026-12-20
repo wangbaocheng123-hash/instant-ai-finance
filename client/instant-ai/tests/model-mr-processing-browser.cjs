@@ -26,9 +26,10 @@ async function main() {
         const p = new URL(route.request().url()).pathname;
         const json = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify(data) });
         if (p === '/') return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/styles.css"><div id="root"></div><script type="module">import {ModelMrPanel} from '/ModelMrPanel.js';const p=new ModelMrPanel();document.querySelector('#root').append(p.element);p.element.hidden=false;await p.refresh();window.ready=true;</script>` });
-        if (['/ModelMrPanel.js', '/ModelMrAudioPlayer.js', '/ModelMrComments.js', '/api.js', '/styles.css'].includes(p)) return route.fulfill({ contentType: p.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.join(compiled, p.slice(1)), 'utf8') });
+        if (['/ModelMrPanel.js', '/ModelMrAudioPlayer.js', '/ModelMrComments.js', '/api.js', '/LibraryConnection.js', '/styles.css'].includes(p)) return route.fulfill({ contentType: p.endsWith('.css') ? 'text/css' : 'text/javascript', body: fs.readFileSync(path.join(compiled, p.slice(1)), 'utf8') });
         if (p.endsWith('/status')) return json({ available: true, counts: { works: 1, media: 0 } });
         if (p.endsWith('/chat/config')) return json({ enabled: false, models: [] });
+        if (p.endsWith('/learning')) return json({ revision: 0, learned_work_ids: [], last_work_id: null });
         if (p.endsWith('/thoughts')) return json({ categories: [] });
         if (p.endsWith('/works')) return json({ items: [work], count: 1, total: 1, offset: 0, has_more: false });
         if (p === '/api/model-mr/processing') {
@@ -73,7 +74,7 @@ async function main() {
       await page.waitForFunction(() => document.body.innerText.includes('等待串行处理'));
       assert.equal(keywordRequests, 1);
       await page.locator('[data-model-action="processing"]').click();
-      await page.getByText('作品 1 · 关键词：缺少豆包文本配置', { exact: false }).waitFor();
+      await page.getByText('作品 1 · 关键词/标题：缺少豆包文本配置', { exact: false }).waitFor();
       await page.locator('.model-processing').scrollIntoViewIfNeeded();
       await page.screenshot({ path: path.join(output, `auto-processing-${width}.png`), fullPage: true });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);

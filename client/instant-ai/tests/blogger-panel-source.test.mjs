@@ -75,7 +75,8 @@ test('main shell exposes an eighth independent mobile entry', async () => {
   ]);
   assert.match(app, /data-target="blogger-library"/u);
   assert.match(app, /new BloggerPanel\(\)/u);
-  assert.match(app, /bloggerPanel\.refresh\(\)/u);
+  assert.match(app, /\[this\.modelMrPanel, this\.bloggerPanel\]/u);
+  assert.match(app, /panel\.element\.hidden\) panel\.pauseRefresh\(\);\s*else void panel\.refresh\(\)/u);
   assert.ok(app.indexOf('data-target="model-mr"') < app.indexOf('data-target="blogger-library"'));
   assert.ok(app.indexOf('grid.append(this.modelMrPanel.element)') < app.indexOf('grid.append(this.bloggerPanel.element)'));
   assert.match(styles, /repeat\(8, minmax\(44px, 1fr\)\)/u);

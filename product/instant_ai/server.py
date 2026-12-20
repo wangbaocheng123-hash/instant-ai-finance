@@ -87,6 +87,8 @@ REQUEST_READ_TIMEOUT_SECONDS = 30
 MEDIA_WRITE_TIMEOUT_SECONDS = 5 * 60
 MEDIA_OPEN_ENDED_RANGE_BYTES = 4 * 1024 * 1024
 MAX_CONCURRENT_REQUESTS = 32
+OVERLOAD_RETRY_SECONDS = 1
+LEGACY_MEDIA_PATH = re.compile(r"/api/(?:model-mr|blogger-library)/works/[^/]+/(?:video|images/\d+)$")
 COLLECTION_STATE: dict[str, object] = {
     "running": False,
     "last_result": None,
@@ -112,7 +114,10 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
         *,
         max_concurrent_requests: int = MAX_CONCURRENT_REQUESTS,
     ) -> None:
-        self._request_slots = threading.BoundedSemaphore(max(1, int(max_concurrent_requests)))
+        limit = max(1, int(max_concurrent_requests))
+        self._request_slots = threading.BoundedSemaphore(limit)
+        # Leave ordinary API capacity free when media and transfers hold sockets.
+        self.bulk_request_slots = threading.BoundedSemaphore(max(1, limit // 2))
         super().__init__(server_address, request_handler_class)
 
     def get_request(self):
@@ -124,11 +129,13 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
         if not self._request_slots.acquire(blocking=False):
             try:
                 body = b'{"error":"server_overloaded"}'
+                request.settimeout(OVERLOAD_RETRY_SECONDS)
                 request.sendall(
                     b"HTTP/1.1 503 Service Unavailable\r\n"
                     b"Content-Type: application/json\r\n"
                     + f"Content-Length: {len(body)}\r\n".encode("ascii")
                     + b"Cache-Control: no-store\r\n"
+                    + f"Retry-After: {OVERLOAD_RETRY_SECONDS}\r\n".encode("ascii")
                     + b"Connection: close\r\n\r\n"
                     + body
                 )
@@ -222,6 +229,35 @@ def _buyback_scheduler_loop(*, stop_event: threading.Event | None = None,
 
 class InstantAIHandler(BaseHTTPRequestHandler):
     server_version = f"InstantAI/{__version__}"
+
+    def handle_one_request(self) -> None:
+        self._bulk_slot = None
+        try:
+            super().handle_one_request()
+        finally:
+            if self._bulk_slot is not None:
+                self._bulk_slot.release()
+                self._bulk_slot = None
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        slots = getattr(self.server, "bulk_request_slots", None)
+        if slots is None:
+            return True
+        # Match the same paths as dispatch, including the legacy owner media
+        # links and the ASR audio URL. Never read upload bodies to classify them.
+        path = urlparse(self.path).path
+        if not (path.startswith(("/media/", AUDIO_PREFIX)) or LEGACY_MEDIA_PATH.fullmatch(path)
+                or BloggerTransferHTTP.is_candidate(self.path)):
+            return True
+        if not slots.acquire(blocking=False):
+            self.close_connection = True
+            self._json({"error": "server_overloaded"}, HTTPStatus.SERVICE_UNAVAILABLE,
+                       headers={"Retry-After": str(OVERLOAD_RETRY_SECONDS), "Connection": "close"})
+            return False
+        self._bulk_slot = slots
+        return True
 
     def log_message(self, format: str, *args: object) -> None:
         return

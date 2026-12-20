@@ -1,6 +1,7 @@
-import { instantApi } from './api';
-import { ModelMrAudioPlayer } from './ModelMrAudioPlayer';
-import { commentThreads, isAuthorComment, rankCommentThreads, threadHasAuthorInteraction, type ModelMrCommentThread } from './ModelMrComments';
+import { instantApi } from './api.js';
+import { LibraryConnection, isTemporaryLibraryError } from './LibraryConnection.js';
+import { ModelMrAudioPlayer } from './ModelMrAudioPlayer.js';
+import { commentThreads, isAuthorComment, rankCommentThreads, threadHasAuthorInteraction, type ModelMrCommentThread } from './ModelMrComments.js';
 import type {
   BloggerCreator, BloggerLibraryStatus, BloggerProcessing, BloggerProcessingStatus, BloggerTransferStatus,
   BloggerWork, BloggerWorkDetail, ModelMrComment, ModelMrLearningState,
@@ -19,8 +20,11 @@ export class BloggerPanel {
   private readonly body: HTMLElement;
   private readonly scrollBody: HTMLElement;
   private readonly badge: HTMLElement;
+  private readonly retryButton: HTMLButtonElement;
+  private readonly connection: LibraryConnection;
   private readonly audioPlayer = new ModelMrAudioPlayer('blogger');
   private status: BloggerLibraryStatus | null = null;
+  private hasLoadedData = false;
   private creators: BloggerCreator[] = [];
   private works: BloggerWork[] = [];
   private detail: BloggerWorkDetail | null = null;
@@ -54,7 +58,8 @@ export class BloggerPanel {
     this.element.innerHTML = `
       <header class="panel-header blogger-header">
         <div class="panel-heading"><h2>博主资料</h2><span>视频、原文、评论、评股、关键词与解读</span></div>
-        <span class="panel-count">连接中</span>
+        <div class="library-connection"><span class="panel-count" role="status">连接中</span>
+          <button type="button" class="panel-count" hidden aria-label="重试博主资料连接">重试</button></div>
       </header>
       <div class="panel-body blogger-body">
         <div class="blogger-view-host"><div class="panel-message">正在读取博主资料…</div></div>
@@ -63,50 +68,59 @@ export class BloggerPanel {
     this.body = this.required('.blogger-view-host');
     this.body.before(this.audioPlayer.element);
     this.badge = this.required('.panel-count');
+    this.retryButton = this.required('.library-connection button');
+    this.connection = new LibraryConnection(this.element, () => this.load(), (message, retrying) => this.showConnectionFailure(message, retrying));
+    this.retryButton.addEventListener('click', () => {
+      this.connection.pause();
+      void this.refresh();
+    });
     this.element.addEventListener('click', (event) => void this.handleClick(event));
     window.setInterval(() => void this.pollProcessing(), 4_000);
   }
 
-  async refresh(): Promise<void> {
-    const requestId = ++this.requestSerial;
-    const [status, processing] = await Promise.all([
-      instantApi.bloggerLibraryStatus(),
-      instantApi.bloggerProcessing(),
-    ]);
-    if (requestId !== this.requestSerial) return;
-    this.status = status;
-    this.processing = processing;
-    this.processingFingerprint = this.processingSignature(processing);
-    if (!status.available) {
-      this.badge.textContent = '未连接';
-      if (!this.hasOpenVideo()) this.renderUnavailable(status.message);
-      return;
-    }
+  refresh(): Promise<void> {
+    return this.connection.refresh();
+  }
+
+  pauseRefresh(): void {
+    this.connection.pause();
+  }
+
+  private async load(): Promise<void> {
+    // Navigation owns this serial. Refreshes can read the selected view but
+    // must never invalidate a creator or work the owner is opening.
+    const requestId = this.requestSerial;
+    const status = await instantApi.bloggerLibraryStatus();
+    if (!status.available) throw new Error(status.message || '博主资料库暂时无法读取。');
     const response = await instantApi.bloggerCreators();
     if (requestId !== this.requestSerial) return;
+    this.status = status;
     this.creators = response.items;
     if (this.selectedCreatorId && !this.creators.some((item) => item.creator_id === this.selectedCreatorId)
       && !this.hasOpenVideo()) this.resetSelection();
-    if (this.selectedCreatorId) {
-      const works = await instantApi.bloggerCreatorWorks(this.selectedCreatorId);
-      if (requestId !== this.requestSerial) return;
-      this.works = works.items;
-      this.replaceCreator(works.creator);
-      if (this.selectedWorkKey) {
-        const detail = await instantApi.bloggerWork(this.selectedWorkKey);
-        if (requestId !== this.requestSerial) return;
-        this.detail = detail;
-      }
-    }
+    if (this.selectedCreatorId) await this.refreshSelectedContent(false);
+    if (requestId !== this.requestSerial) return;
+    this.hasLoadedData = true;
+    this.retryButton.hidden = true;
+    this.badge.removeAttribute('title');
     this.badge.textContent = `${status.counts.creators} 位 · ${status.counts.works} 部`;
     this.renderBackgroundUpdate();
     void this.refreshLearning();
+    if (!this.selectedCreatorId) {
+      const processing = await instantApi.bloggerProcessing().catch(() => null);
+      if (processing && requestId === this.requestSerial) {
+        this.processing = processing;
+        this.processingFingerprint = this.processingSignature(processing);
+        this.element.querySelector('.blogger-processing')?.replaceWith(this.renderProcessing());
+      }
+    }
   }
 
-  setError(message: string): void {
-    ++this.requestSerial;
-    this.badge.textContent = '异常';
-    if (!this.hasOpenVideo()) this.renderUnavailable(message || '博主资料暂时无法读取。');
+  private showConnectionFailure(message: string, retrying: boolean): void {
+    this.retryButton.hidden = retrying;
+    this.badge.textContent = retrying ? '重连中' : '暂未更新';
+    this.badge.title = message;
+    if (!this.hasLoadedData) this.renderUnavailable(message, retrying);
   }
 
   private hasOpenVideo(): boolean {
@@ -177,7 +191,10 @@ export class BloggerPanel {
       this.renderWorks();
       this.scrollPanelToTop();
     } catch (error) {
-      if (requestId === this.requestSerial) this.renderViewError(this.errorText(error), 'back-creators');
+      if (requestId === this.requestSerial) {
+        if (isTemporaryLibraryError(error)) void this.refresh();
+        else this.renderViewError(this.errorText(error), 'back-creators');
+      }
     }
   }
 
@@ -201,7 +218,10 @@ export class BloggerPanel {
       this.renderDetail();
       this.scrollPanelToTop();
     } catch (error) {
-      if (requestId === this.requestSerial) this.renderViewError(this.errorText(error), 'back-works');
+      if (requestId === this.requestSerial) {
+        if (isTemporaryLibraryError(error)) void this.refresh();
+        else this.renderViewError(this.errorText(error), 'back-works');
+      }
     }
   }
 
@@ -564,7 +584,8 @@ export class BloggerPanel {
   }
 
   private async pollProcessing(): Promise<void> {
-    if (this.element.hidden || !this.selectedCreatorId || this.processingBusy || this.processingPollBusy) return;
+    if (!this.element.isConnected || this.element.hidden || document.visibilityState === 'hidden' || !navigator.onLine
+      || !this.selectedCreatorId || this.processingBusy || this.processingPollBusy) return;
     this.processingPollBusy = true;
     try {
       const previous = this.processing;
@@ -594,7 +615,7 @@ export class BloggerPanel {
     }
   }
 
-  private async refreshSelectedContent(): Promise<void> {
+  private async refreshSelectedContent(render = true): Promise<void> {
     const creatorId = this.selectedCreatorId;
     const workKey = this.selectedWorkKey;
     const requestId = this.requestSerial;
@@ -605,9 +626,10 @@ export class BloggerPanel {
     if (workKey) {
       const detail = await instantApi.bloggerWork(workKey);
       if (requestId !== this.requestSerial || workKey !== this.selectedWorkKey) return;
+      if (!this.detail && !detail.media_available) this.detailTab = 'text';
       this.detail = detail;
     }
-    this.renderBackgroundUpdate();
+    if (render) this.renderBackgroundUpdate();
   }
 
   private hasFocusedEditor(): boolean {
@@ -1130,10 +1152,10 @@ export class BloggerPanel {
     root.append(this.backButton(backAction === 'back-creators' ? '全部博主' : '返回作品', backAction));
     const message = this.message(text); message.classList.add('error'); root.append(message); this.body.replaceChildren(root);
   }
-  private renderUnavailable(message: string): void {
+  private renderUnavailable(message: string, retrying: boolean): void {
     const box = document.createElement('div'); box.className = 'blogger-unavailable';
     const mark = document.createElement('span'); mark.textContent = '博';
-    const title = document.createElement('h3'); title.textContent = '博主资料暂未连接';
+    const title = document.createElement('h3'); title.textContent = retrying ? '正在重新连接博主资料' : '博主资料暂时无法读取';
     const text = document.createElement('p'); text.textContent = message || '请等待北京采集端推送博主资料。';
     box.append(mark, title, text, this.addCreatorLink()); this.body.replaceChildren(box);
   }

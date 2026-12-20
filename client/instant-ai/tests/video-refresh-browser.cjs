@@ -19,7 +19,7 @@ const creatorId = '11111111-2222-4333-8444-555555555555';
 const workKey = 'a'.repeat(64);
 
 function fixtures() {
-  return { available: true, revision: 1, processingState: 'queued', processingUpdated: 1,
+  return { available: true, statusFailures: 0, revision: 1, processingState: 'queued', processingUpdated: 1,
     reads: { works: 0, detail: 0, processing: 0 }, workPages: 1 };
 }
 
@@ -78,7 +78,7 @@ async function mount(browser, compiled, media, kind, width) {
     const p = url.pathname;
     const json = value => route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) });
     if (p === '/') return route.fulfill({ contentType: 'text/html', body: `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script type="module">import {${blogger ? 'BloggerPanel' : 'ModelMrPanel'}} from '/${blogger ? 'BloggerPanel' : 'ModelMrPanel'}.js';window.panel=new ${blogger ? 'BloggerPanel' : 'ModelMrPanel'}();document.querySelector('#root').append(window.panel.element);window.panel.element.hidden=false;await window.panel.refresh();window.ready=true;</script>` });
-    if (['/BloggerPanel.js', '/ModelMrPanel.js', '/ModelMrAudioPlayer', '/ModelMrAudioPlayer.js', '/ModelMrComments.js', '/api.js', '/ModelMrComments', '/api'].includes(p))
+    if (['/BloggerPanel.js', '/ModelMrPanel.js', '/ModelMrAudioPlayer', '/ModelMrAudioPlayer.js', '/ModelMrComments.js', '/api.js', '/LibraryConnection.js', '/ModelMrComments', '/api'].includes(p))
       return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(compiled, `${p.slice(1)}${p.endsWith('.js') ? '' : '.js'}`), 'utf8') });
     if (p.startsWith('/media/')) {
       const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
@@ -86,6 +86,10 @@ async function mount(browser, compiled, media, kind, width) {
       const end = range && range[2] ? Math.min(Number(range[2]), media.length - 1) : media.length - 1;
       return route.fulfill({ status: range ? 206 : 200, contentType: media.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) ? 'video/webm' : 'video/mp4',
         headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${media.length}` } : {}) }, body: media.subarray(start, end + 1) });
+    }
+    if (p.endsWith('/status') && state.statusFailures > 0) {
+      state.statusFailures--;
+      return route.fulfill({ status: 503, headers: { 'Retry-After': '1' }, json: { error: 'server_overloaded' } });
     }
     if (p.endsWith('/status')) return json({ available: state.available, message: '合成连接暂时不可用',
       counts: { creators: 1, works: state.workPages, media: 1, transferring: 0, awaiting_asr_approval: 0, ready: 1, failed: 0 } });
@@ -166,7 +170,11 @@ async function runCase(browser, compiled, media, kind, width, scenario) {
     }
     state.revision = 2;
     if (scenario === 'error') {
-      await page.evaluate(() => window.panel.setError('合成短时网络错误'));
+      state.statusFailures = 1;
+      await page.evaluate(() => window.panel.refresh());
+      await page.getByText('重连中', { exact: true }).waitFor();
+      await assertUninterrupted(page, label);
+      await page.getByText('重连中', { exact: true }).waitFor({ state: 'hidden' });
     } else if (scenario === 'unavailable') {
       state.available = false;
       await page.evaluate(() => window.panel.refresh());
@@ -284,7 +292,8 @@ async function completionRace(browser, compiled, media, operation) {
 async function offlineNavigation(browser, compiled, media) {
   const { page, state, errors } = await mount(browser, compiled, media, 'works', 390);
   try {
-    await page.evaluate(() => window.panel.setError('合成断网'));
+    state.statusFailures = 1;
+    await page.evaluate(() => window.panel.refresh());
     await assertUninterrupted(page, 'offline error preserves mounted player');
     await page.locator('[data-model-tab="chat"]').click();
     assert.equal(await page.locator('video').count(), 0, 'explicit chat navigation must work after an error');

@@ -1,4 +1,4 @@
-import { instantApi } from './api';
+import { instantApi } from './api.js';
 import { BloggerPanel } from './BloggerPanel';
 import { FinancePanel } from './FinancePanel';
 import { ModelMrPanel } from './ModelMrPanel';
@@ -62,6 +62,7 @@ export class InstantFinanceApp {
   private readonly titleTranslator: VisibleTitleTranslation;
   private readonly completedTitles = new Map<string, { text: string; provider: string }>();
   private lastRefreshStartedAt = 0;
+  private refreshingNews = false;
   private authRequired = false;
   private refreshTimer: number | null = null;
   private pushBusy = false;
@@ -197,13 +198,18 @@ export class InstantFinanceApp {
   private bindEvents(): void {
     const refreshOnResume = (): void => {
       this.titleTranslator.observe();
+      this.refreshVisibleLibrary();
       if (document.visibilityState === 'hidden' || Date.now() - this.lastRefreshStartedAt < 5_000) return;
       void this.refresh(false);
     };
     document.addEventListener('visibilitychange', refreshOnResume);
     window.addEventListener('pageshow', refreshOnResume);
     window.addEventListener('online', refreshOnResume);
-    window.addEventListener('pagehide', () => this.titleTranslator.pause());
+    window.addEventListener('pagehide', () => {
+      this.titleTranslator.pause();
+      this.modelMrPanel.pauseRefresh();
+      this.bloggerPanel.pauseRefresh();
+    });
 
     this.root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement;
@@ -238,6 +244,8 @@ export class InstantFinanceApp {
 
   private renderLogin(status: AuthStatus | null, initialMessage = ''): void {
     this.titleTranslator.pause();
+    this.modelMrPanel.pauseRefresh();
+    this.bloggerPanel.pauseRefresh();
     this.completedTitles.clear();
     if (this.refreshTimer !== null) {
       window.clearInterval(this.refreshTimer);
@@ -361,9 +369,20 @@ export class InstantFinanceApp {
 
     if (resetViewport) window.scrollTo({ top: 0, behavior: 'auto' });
     this.titleTranslator.observe();
+    this.refreshVisibleLibrary();
+  }
+
+  private refreshVisibleLibrary(): void {
+    for (const panel of [this.modelMrPanel, this.bloggerPanel]) {
+      if (document.visibilityState === 'hidden' || panel.element.hidden) panel.pauseRefresh();
+      else void panel.refresh();
+    }
   }
 
   private async refresh(showErrors = true): Promise<void> {
+    this.refreshVisibleLibrary();
+    if (document.visibilityState === 'hidden' || this.refreshingNews) return;
+    this.refreshingNews = true;
     this.lastRefreshStartedAt = Date.now();
     try {
       const [status, latest, hot, translationStatus] = await Promise.all([
@@ -384,16 +403,6 @@ export class InstantFinanceApp {
       } catch (error) {
         this.watchPanel.setError(error instanceof Error ? error.message : '重点事件读取失败');
       }
-      try {
-        await this.modelMrPanel.refresh();
-      } catch (error) {
-        this.modelMrPanel.setError(error instanceof Error ? error.message : '模型先生模块读取失败');
-      }
-      try {
-        await this.bloggerPanel.refresh();
-      } catch (error) {
-        this.bloggerPanel.setError(error instanceof Error ? error.message : '博主资料读取失败');
-      }
       await Promise.all(SECTIONS.map(async (section) => {
         const panel = this.panels.get(section.id);
         if (!panel) return;
@@ -409,6 +418,8 @@ export class InstantFinanceApp {
     } catch (error) {
       this.required('#healthText').textContent = '资讯数据核心未连接';
       if (showErrors) this.toast(error instanceof Error ? error.message : '刷新失败', true);
+    } finally {
+      this.refreshingNews = false;
     }
   }
 

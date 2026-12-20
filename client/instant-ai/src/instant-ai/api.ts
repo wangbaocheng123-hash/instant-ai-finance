@@ -8,21 +8,49 @@ import type {
   WebPushStatus,
 } from './types';
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly retryAfterMs = 0) {
+    super(message);
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.method === 'POST') {
     headers.set('Content-Type', 'application/json');
     headers.set('X-Instant-AI', '1');
   }
-  const response = await fetch(path, { ...init, headers, cache: 'no-store' });
-  if (!response.ok) {
-    if (response.status === 401 && !path.startsWith('/api/auth/')) {
-      window.dispatchEvent(new CustomEvent('instant-ai-auth-required'));
+  const libraryRead = !init.method && /^\/api\/(model-mr|blogger-library)\//.test(path);
+  const controller = libraryRead ? new AbortController() : null;
+  const timeout = controller ? window.setTimeout(() => controller.abort(), 12_000) : null;
+  try {
+    let response: Response;
+    try {
+      response = await fetch(path, { ...init, headers, cache: 'no-store', signal: controller?.signal ?? init.signal });
+    } catch (error) {
+      if (libraryRead) throw new ApiError('网络请求暂时失败', 0);
+      throw error;
     }
-    const payload = await response.json().catch(() => ({})) as { error?: string };
-    throw new Error(payload.error || `资讯接口请求失败 (${response.status})`);
+    if (!response.ok) {
+      if (response.status === 401 && !path.startsWith('/api/auth/')) {
+        window.dispatchEvent(new CustomEvent('instant-ai-auth-required'));
+      }
+      const retry = Number(response.headers.get('Retry-After'));
+      const retryAfterMs = Number.isFinite(retry) && retry > 0 ? Math.min(retry, 30) * 1000 : 0;
+      const payload = await response.json().catch(() => ({})) as { error?: string };
+      throw new ApiError(payload.error || `资讯接口请求失败 (${response.status})`, response.status, retryAfterMs);
+    }
+    try {
+      return await response.json() as T;
+    } catch (error) {
+      if (controller?.signal.aborted || (libraryRead && error instanceof TypeError)) {
+        throw new ApiError('网络请求暂时失败', 0);
+      }
+      throw error;
+    }
+  } finally {
+    if (timeout !== null) window.clearTimeout(timeout);
   }
-  return response.json() as Promise<T>;
 }
 
 export const instantApi = {

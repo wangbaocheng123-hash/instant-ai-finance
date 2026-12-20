@@ -76,7 +76,7 @@ const works = [400, 30, 200, 10].map((id, index) => ({
         if (p === '/') return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><html lang="zh"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/styles.css"><script type="importmap">{"imports":{"hls.js/light":"/hls.mjs"}}</script><main></main><script type="module">import{ModelMrPanel}from'/ModelMrPanel.js';window.panel=new ModelMrPanel();document.querySelector('main').append(window.panel.element);window.panel.element.hidden=false;await window.panel.refresh();window.ready=true;</script></html>` });
         if (p === '/hls.mjs') return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync('client/instant-ai/node_modules/hls.js/dist/hls.light.mjs') });
         if (p === '/styles.css') return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(path.join(compiled, 'styles.css')) });
-        if (['/ModelMrPanel', '/ModelMrAudioPlayer', '/ModelMrComments', '/api'].some(module => p === module || p === module + '.js'))
+        if (['/ModelMrPanel', '/ModelMrAudioPlayer', '/ModelMrComments', '/LibraryConnection', '/api'].some(module => p === module || p === module + '.js'))
           return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(compiled, `${p.slice(1)}${p.endsWith('.js') ? '' : '.js'}`)) });
         if (/^\/media\/model-mr\/works\/\d+\/audio$/.test(p)) {
           const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);

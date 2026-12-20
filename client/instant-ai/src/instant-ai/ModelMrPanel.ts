@@ -1,6 +1,7 @@
-import { instantApi } from './api';
-import { ModelMrAudioPlayer } from './ModelMrAudioPlayer';
-import { commentThreads, isAuthorComment, rankCommentThreads, threadHasAuthorInteraction, type ModelMrCommentThread } from './ModelMrComments';
+import { instantApi } from './api.js';
+import { LibraryConnection } from './LibraryConnection.js';
+import { ModelMrAudioPlayer } from './ModelMrAudioPlayer.js';
+import { commentThreads, isAuthorComment, rankCommentThreads, threadHasAuthorInteraction, type ModelMrCommentThread } from './ModelMrComments.js';
 import type {
   ModelMrChatConfig, ModelMrComment, ModelMrThoughtCategory, ModelMrWork, ModelMrWorkDetail, ModelMrProcessing, ModelMrLearningState, ModelMrWorksPage,
 } from './types';
@@ -14,6 +15,8 @@ export class ModelMrPanel {
   public readonly element: HTMLElement;
   private readonly body: HTMLElement;
   private readonly badge: HTMLElement;
+  private readonly retryButton: HTMLButtonElement;
+  private readonly connection: LibraryConnection;
   private readonly learningToolbar: HTMLElement;
   private readonly audioPlayer = new ModelMrAudioPlayer();
   private activeTab: ModelMrTab = 'works';
@@ -23,7 +26,6 @@ export class ModelMrPanel {
   private firstWorksOffset = 0;
   private worksWindow = false;
   private worksRequest = 0;
-  private refreshRequest = 0;
   private navigationRequest = 0;
   private loadingPreviousWorks = false;
   private hasMoreWorks = false;
@@ -44,7 +46,6 @@ export class ModelMrPanel {
   private readonly editingKeywords = new Set<number>();
   private chatConfig: ModelMrChatConfig | null = null;
   private chatMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
-  private available = false;
   private hasLoadedData = false;
   private sending = false;
   private readonly details = new Map<number, ModelMrWorkDetail>();
@@ -75,7 +76,8 @@ export class ModelMrPanel {
     this.element.innerHTML = `
       <header class="panel-header model-mr-header">
         <div class="panel-heading"><h2>模型先生</h2><span>主人手机版 · 视频、图文、原文与评论</span></div>
-        <span class="panel-count">连接中</span>
+        <div class="library-connection"><span class="panel-count" role="status">连接中</span>
+          <button type="button" class="panel-count" hidden aria-label="重试模型先生连接">重试</button></div>
       </header>
       <nav class="model-mr-tabs" aria-label="模型先生功能">
         <button type="button" data-model-tab="works" class="is-active">作品</button>
@@ -86,6 +88,12 @@ export class ModelMrPanel {
       <div class="panel-body model-mr-body"><div class="panel-message">正在连接模型先生主人资料库…</div></div>`;
     this.body = this.required('.model-mr-body');
     this.badge = this.required('.panel-count');
+    this.retryButton = this.required('.library-connection button');
+    this.connection = new LibraryConnection(this.element, () => this.load(), (message, retrying) => this.showConnectionFailure(message, retrying));
+    this.retryButton.addEventListener('click', () => {
+      this.connection.pause();
+      void this.refresh();
+    });
     this.learningToolbar = this.required('.model-learning-toolbar');
     this.learningToolbar.before(this.audioPlayer.element);
     this.renderLearningToolbar();
@@ -103,25 +111,23 @@ export class ModelMrPanel {
     });
   }
 
-  async refresh(): Promise<void> {
-    const refresh = ++this.refreshRequest;
+  refresh(): Promise<void> {
+    return this.connection.refresh();
+  }
+
+  pauseRefresh(): void {
+    this.connection.pause();
+  }
+
+  private async load(): Promise<void> {
     const request = this.worksRequest;
     const status = await instantApi.modelMrStatus();
-    if (refresh !== this.refreshRequest) return;
-    this.available = status.available;
-    if (!status.available) {
-      this.badge.textContent = '未连接';
-      if (!this.hasOpenVideo()) this.renderUnavailable(status.message);
-      return;
-    }
+    if (!status.available) throw new Error(status.message || '模型先生资料库暂时无法读取。');
     const windowStart = this.worksWindow ? this.works[0]?.id : undefined;
-    const [works, thoughts, chatConfig, processing] = await Promise.all([
-      instantApi.modelMrWorks(windowStart === undefined ? MODEL_MR_WORK_PAGE_SIZE : Math.min(500, Math.max(MODEL_MR_WORK_PAGE_SIZE, this.works.length)), 0, windowStart, windowStart === undefined ? undefined : 0),
-      instantApi.modelMrThoughts(), instantApi.modelMrChatConfig(),
-      instantApi.modelMrProcessing().catch(() => null),
-      this.refreshLearning(),
-    ]);
-    if (refresh !== this.refreshRequest) return;
+    const works = await instantApi.modelMrWorks(
+      windowStart === undefined ? MODEL_MR_WORK_PAGE_SIZE : Math.min(500, Math.max(MODEL_MR_WORK_PAGE_SIZE, this.works.length)),
+      0, windowStart, windowStart === undefined ? undefined : 0,
+    );
     if (request === this.worksRequest && !this.loadingMoreWorks && !this.loadingPreviousWorks && !this.learningLocating) {
       if (this.worksWindow && this.works.length > works.count && works.has_more) {
         const seen = new Set(works.items.map((work) => work.id));
@@ -141,19 +147,32 @@ export class ModelMrPanel {
       }
       this.worksLoadMessage = '';
     }
-    this.thoughts = thoughts.categories;
-    this.chatConfig = chatConfig;
-    this.processing = processing;
     this.hasLoadedData = true;
+    this.retryButton.hidden = true;
+    this.badge.removeAttribute('title');
     const media = status.counts?.media ?? 0;
     this.badge.textContent = media ? `${status.counts?.works ?? works.count} 部 · ${media} 个本地媒体` : `${status.counts?.works ?? works.count} 部`;
     this.renderBackgroundUpdate();
+
+    // Optional tabs and processing status must not block or replace the works.
+    const [thoughts, chat, processing] = await Promise.all([
+      instantApi.modelMrThoughts().catch(() => null),
+      instantApi.modelMrChatConfig().catch(() => null),
+      instantApi.modelMrProcessing().catch(() => null),
+      this.refreshLearning(),
+    ]);
+    if (thoughts) this.thoughts = thoughts.categories;
+    if (chat) this.chatConfig = chat;
+    if (processing) this.processing = processing;
+    if (this.activeTab !== 'works' && !this.hasOpenVideo() && !this.hasFocusedEditor()) this.renderActiveTab();
+    else this.element.querySelector('.model-processing')?.replaceWith(this.renderProcessing());
   }
 
-  setError(message: string): void {
-    this.available = false;
-    this.badge.textContent = '异常';
-    if (!this.hasOpenVideo()) this.renderUnavailable(message);
+  private showConnectionFailure(message: string, retrying: boolean): void {
+    this.retryButton.hidden = retrying;
+    this.badge.textContent = retrying ? '重连中' : '暂未更新';
+    this.badge.title = message;
+    if (!this.hasLoadedData) this.renderUnavailable(message, retrying);
   }
 
   private hasOpenVideo(): boolean {
@@ -162,8 +181,14 @@ export class ModelMrPanel {
     return this.body.querySelector('video') !== null;
   }
 
+  private hasFocusedEditor(): boolean {
+    const focused = document.activeElement;
+    return focused !== null && this.body.contains(focused) && focused.matches('input,textarea,[contenteditable="true"]');
+  }
+
   private renderBackgroundUpdate(appendLoadedWorks = false): void {
     this.updateLearningControls();
+    if (this.hasFocusedEditor()) return;
     if (!this.hasOpenVideo()) {
       this.renderActiveTab();
       return;
@@ -270,7 +295,7 @@ export class ModelMrPanel {
 
   private renderActiveTab(): void {
     // A transient refresh failure must not trap the owner in the retained player.
-    if (!this.available && !this.hasLoadedData) return;
+    if (!this.hasLoadedData) return;
     if (this.activeTab === 'works') this.renderWorks();
     else if (this.activeTab === 'thoughts') this.renderThoughts();
     else this.renderChat();
@@ -1572,13 +1597,13 @@ export class ModelMrPanel {
     }
   }
 
-  private renderUnavailable(message: string): void {
+  private renderUnavailable(message: string, retrying: boolean): void {
     const box = document.createElement('div');
     box.className = 'model-mr-unavailable';
     const mark = document.createElement('span');
     mark.textContent = '模';
     const title = document.createElement('h3');
-    title.textContent = '模型先生模块暂未连接';
+    title.textContent = retrying ? '正在重新连接模型先生' : '模型先生资料暂时无法读取';
     const text = document.createElement('p');
     text.textContent = message || '请确认模型先生主人资料库已经同步。';
     const boundary = document.createElement('small');

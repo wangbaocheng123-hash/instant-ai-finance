@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import stat
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
@@ -1068,6 +1070,44 @@ class BloggerTransferHTTPTests(unittest.TestCase):
         self.assertIn(b"503 Service Unavailable", sent)
         self.assertIn(b'"server_overloaded"', sent)
         server.shutdown_request.assert_called_once_with(rejected_socket)
+
+    def test_busy_media_leaves_room_for_status_and_releases_slots(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        class Handler(InstantAIHandler):
+            def do_GET(self):
+                if self.path == "/media/test":
+                    entered.set()
+                    release.wait(5)
+                self._json({"ok": True})
+
+        with BoundedThreadingHTTPServer(("127.0.0.1", 0), Handler, max_concurrent_requests=2) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            media = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+
+            def read(path):
+                with closing(http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as connection:
+                    connection.request("GET", path)
+                    response = connection.getresponse()
+                    return response.status, response.getheader("Retry-After"), json.loads(response.read())
+
+            try:
+                media.request("GET", "/media/test")
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(read("/media/model-mr/works/1/video"), (503, "1", {"error": "server_overloaded"}))
+                self.assertEqual(read("/api/model-mr/works/1/video")[0], 503)
+                self.assertEqual(read("/api/blogger-library/status")[0], 200)
+                self.assertEqual(read("/api/model-mr/status")[0], 200)
+                release.set()
+                self.assertEqual(media.getresponse().read(), b'{"ok": true}')
+                self.assertEqual(read("/media/test")[0], 200)
+            finally:
+                release.set()
+                media.close()
+                server.shutdown()
+                worker.join(3)
 
     def test_git_external_environment_configuration_is_all_or_nothing(self) -> None:
         self.assertIsNone(BloggerTransferHTTP.from_environment({}))

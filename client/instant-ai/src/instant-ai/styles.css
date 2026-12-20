@@ -199,6 +199,8 @@ img { display: block; }
 .panel-heading { min-width: 0; flex: 1; }
 .panel-heading h2 { margin: 0; color: #101828; font-size: 15px; font-weight: 650; }
 .panel-heading span { display: block; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #98a2b3; font-family: "Segoe UI", sans-serif; font-size: 10px; letter-spacing: .05em; }
+.library-connection { display: flex; align-items: center; gap: 5px; }
+.library-connection button { background: #fff; color: #263e6b; padding: 5px 9px; cursor: pointer; }
 .panel-count { min-width: 29px; padding: 3px 5px; border: 1px solid #d6dde5; border-radius: 5px; color: #667085; text-align: center; font-size: 11px; font-weight: 500; }
 .activity-badge { padding: 3px 5px; border-radius: 4px; color: #fff; background: var(--panel-accent); font-size: 10px; font-weight: 700; animation: badge-pulse 1.2s ease-out 2; }
 .activity-badge.hidden { display: none; }
