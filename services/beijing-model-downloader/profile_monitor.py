@@ -155,6 +155,7 @@ class ProfileScanner:
         deadline = time.monotonic() + 8
         last_error = None
         while time.monotonic() < deadline:
+            self._check_cancel()
             try:
                 targets = requests.get(
                     f"http://127.0.0.1:{port}/json/list", timeout=1
@@ -168,6 +169,7 @@ class ProfileScanner:
         raise ProfileScanError(f"连接专用 Chrome 失败：{last_error}")
 
     def _evaluate(self, expression: str):
+        self._check_cancel()
         if not self.cdp:
             raise ProfileScanError("专用 Chrome 尚未连接。")
         result = self.cdp.call(
@@ -179,9 +181,13 @@ class ProfileScanner:
     def scan(self, profile_url: str, timeout: float = 35) -> tuple[str, list[ProfileVideo]]:
         self._start()
         assert self.cdp
+        self._check_cancel()
         self.cdp.call("Network.enable")
+        self._check_cancel()
         self.cdp.call("Page.enable")
+        self._check_cancel()
         self.cdp.call("Runtime.enable")
+        self._check_cancel()
         self.cdp.call("Page.navigate", {"url": profile_url})
         self.log("正在刷新模型先生主页…")
 
@@ -221,7 +227,9 @@ class ProfileScanner:
                 if not reloaded and time.monotonic() + 8 < deadline:
                     reloaded = True
                     self.log("主页返回服务异常，正在自动刷新一次…")
+                    self._check_cancel()
                     self.cdp.call("Page.reload", {"ignoreCache": True})
+                    self._check_cancel()
                     time.sleep(3)
                     continue
                 # Anonymous crawler fallback contains unrelated Baidu links; never

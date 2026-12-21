@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -35,6 +36,15 @@ class LibraryStore:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("PRAGMA busy_timeout=30000")
         return connection
+
+    @contextmanager
+    def keep_readers_available(self):
+        # The read-only transfer bridge cannot create the WAL sidecar files.
+        # Keep them available between scans without holding a read transaction.
+        with closing(self._connect()) as connection:
+            connection.execute("PRAGMA query_only=ON")
+            connection.execute("SELECT 1 FROM schema_info LIMIT 1").fetchone()
+            yield
 
     def _initialize(self) -> None:
         with self._connect() as connection:

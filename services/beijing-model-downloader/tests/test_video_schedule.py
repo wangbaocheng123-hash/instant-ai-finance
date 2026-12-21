@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import fcntl
+import os
+import sqlite3
+import tempfile
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
@@ -11,6 +16,7 @@ from unittest.mock import Mock, patch
 COMPONENT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(COMPONENT))
 
+from library_store import LibraryStore  # noqa: E402
 from model_downloader_daemon import (  # noqa: E402
     CloudMonitor,
     INTERVAL_MINUTES,
@@ -58,6 +64,49 @@ class VideoScheduleTests(unittest.TestCase):
             started + timedelta(minutes=3),
             next_scheduled_check(started, completed),
         )
+
+    def test_scheduled_round_holds_browser_until_it_publishes_the_next_check(self) -> None:
+        now = datetime(2026, 12, 21, 19, 0, tzinfo=CHINA)
+        monitor = self.bare_monitor(None)
+        stopped = threading.Event()
+        monitor.stop_event = Mock(wraps=stopped)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile-session.lock"
+            with path.open("a+", encoding="ascii") as peer:
+                def verify_exclusive(*_args):
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(peer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+                def verify_idle(seconds):
+                    self.assertEqual(seconds, 180)
+                    fcntl.flock(peer.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    peer.seek(0)
+                    pid, deadline = peer.read().split()
+                    self.assertEqual(int(pid), os.getpid())
+                    self.assertEqual(float(deadline), (now + timedelta(minutes=3)).timestamp())
+                    stopped.set()
+
+                monitor.check_once = Mock(side_effect=verify_exclusive)
+                monitor.run_one_maintenance_task = Mock(side_effect=verify_exclusive)
+                monitor.stop_event.wait.side_effect = verify_idle
+                with patch("model_downloader_daemon.PROFILE_SESSION_LOCK", path), patch(
+                    "model_downloader_daemon.now_china", return_value=now,
+                ):
+                    self.assertEqual(monitor.run(), 0)
+                monitor.check_once.assert_called_once_with()
+                monitor.run_one_maintenance_task.assert_called_once_with(now + timedelta(minutes=3))
+
+    def test_bridge_can_read_new_work_during_the_worker_idle_period(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "library.sqlite3"
+            library = LibraryStore(database, root / "comments")
+            with library.keep_readers_available():
+                self.assertTrue(database.with_suffix(".sqlite3-wal").is_file())
+                self.assertTrue(database.with_suffix(".sqlite3-shm").is_file())
+                scan_id = library.start_scan(datetime(2026, 12, 21, 19, 0, tzinfo=CHINA))
+                with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as bridge:
+                    self.assertEqual(bridge.execute("SELECT id FROM scan_runs").fetchone()[0], scan_id)
 
     @staticmethod
     def bare_monitor(library) -> CloudMonitor:

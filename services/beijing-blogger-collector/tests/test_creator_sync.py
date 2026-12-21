@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -147,6 +148,16 @@ class CreatorSyncTests(unittest.TestCase):
             {"profile_uid": "creator-uid", "works": [{**entry, "url": f"https://example.test/video/{work_id}"}]},
             "creator-uid",
         ))
+
+    def test_shared_profile_reader_requires_the_live_workers_idle_window(self):
+        from mx_agent.profile_reader import _shared_scan_seconds
+
+        with patch("mx_agent.profile_reader.time.time", return_value=100):
+            self.assertEqual(_shared_scan_seconds(StringIO("17 150"), "17"), 32)
+            self.assertEqual(_shared_scan_seconds(StringIO("17 140"), "17"), 22)
+            self.assertIsNone(_shared_scan_seconds(StringIO("17 135"), "17"))
+            self.assertIsNone(_shared_scan_seconds(StringIO("16 160"), "17"))
+            self.assertIsNone(_shared_scan_seconds(StringIO(""), "17"))
 
     def test_tracking_restarts_with_saved_scan_deadline_and_uses_idle_time_for_comments(self):
         now = datetime(2026, 12, 9, 20, tzinfo=tracking.BEIJING_TIME)

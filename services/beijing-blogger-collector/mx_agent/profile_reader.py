@@ -9,8 +9,11 @@ import socket
 import socketserver
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from queue import Empty
+from typing import TextIO
 from urllib.parse import urlsplit
 
 from .creator_tracking import profile_uid, stamp
@@ -23,6 +26,10 @@ MODEL_SOURCE = Path("/opt/model-downloader/current")
 RESPONSE_LIMIT = 128 * 1024
 MAX_WORKS = 60
 SOURCE_PATH = re.compile(r"/(video|note|article)/(\d{15,22})/?")
+WINDOW_WAIT_SECONDS = 38
+BROWSER_RELEASE_SECONDS = 18
+MIN_SHARED_SCAN_SECONDS = 18
+MAX_SHARED_SCAN_SECONDS = 32
 
 
 def _decode_works(payload: object, uid: str) -> list[ProfileVideo] | None:
@@ -66,30 +73,81 @@ def read_works(uid: str) -> list[ProfileVideo] | None:
         return None
 
 
+def _shared_scan_seconds(session: TextIO, worker_pid: str) -> float | None:
+    session.seek(0)
+    try:
+        owner, deadline = session.read(80).split()
+        available = float(deadline) - time.time() - BROWSER_RELEASE_SECONDS
+    except ValueError:
+        return None
+    if owner == worker_pid and available >= MIN_SHARED_SCAN_SECONDS:
+        return min(available, MAX_SHARED_SCAN_SECONDS)
+    return None
+
+
 def _scan_existing_session(url: str, uid: str) -> list[ProfileVideo]:
-    status = subprocess.run(
-        ["systemctl", "is-active", "model-downloader.service"],
-        capture_output=True, text=True, timeout=5,
-    )
-    if status.stdout.strip() != "inactive":
+    import fcntl
+
+    try:
+        status = subprocess.run(
+            ["systemctl", "show", "-p", "ActiveState", "-p", "MainPID", "model-downloader.service"],
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
         return []
+    properties = dict(line.split("=", 1) for line in status.stdout.splitlines() if "=" in line)
+    state, worker_pid = properties.get("ActiveState"), properties.get("MainPID", "0")
+    if state not in {"active", "inactive"}:
+        return []
+
     sys.path.insert(0, str(MODEL_SOURCE))
     try:
-        from model_downloader_daemon import BROWSER_PROFILE
-        from profile_monitor import ProfileScanError, ProfileScanner
+        import model_downloader_daemon as model
+        from profile_monitor import DownloadCancelled, ProfileScanError, ProfileScanner
     finally:
         sys.path.pop(0)
-    for _ in range(2):
-        browser = ProfileScanner(BROWSER_PROFILE, log=lambda _: None)
+
+    def scan(seconds: float | None = None) -> list[ProfileVideo]:
+        cancel = threading.Event()
+        timer = None
+        if seconds is not None:
+            timer = threading.Timer(seconds, cancel.set)
+            timer.daemon = True
+            timer.start()
         try:
-            _, works = browser.scan(url, timeout=30)
-            landed = urlsplit(browser._evaluate("location.href"))
-            if landed.hostname in {"www.douyin.com", "douyin.com"} and landed.path.rstrip("/") == f"/user/{uid}":
-                return sorted(works, key=lambda work: (work.created_at, work.video_id), reverse=True)[:MAX_WORKS]
-        except (ProfileScanError, Empty, OSError, ValueError):
-            pass
+            for _ in range(1 if seconds is not None else 2):
+                with ProfileScanner(model.BROWSER_PROFILE, log=lambda _: None, cancel_event=cancel) as browser:
+                    try:
+                        _, works = browser.scan(url, timeout=30)
+                        landed = urlsplit(browser._evaluate("location.href"))
+                        if landed.hostname in {"www.douyin.com", "douyin.com"} and landed.path.rstrip("/") == f"/user/{uid}":
+                            return sorted(works, key=lambda work: (work.created_at, work.video_id), reverse=True)[:MAX_WORKS]
+                    except (ProfileScanError, DownloadCancelled, Empty, OSError, ValueError):
+                        pass
         finally:
-            browser.close()
+            if timer is not None:
+                timer.cancel()
+        return []
+
+    session_path = getattr(model, "PROFILE_SESSION_LOCK", None)
+    if session_path is None:
+        return scan() if state == "inactive" else []
+
+    wait_until = time.monotonic() + WINDOW_WAIT_SECONDS
+    with session_path.open("a+", encoding="ascii") as session:
+        while time.monotonic() < wait_until:
+            try:
+                fcntl.flock(session.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                time.sleep(0.25)
+                continue
+            if state == "inactive":
+                return scan()
+            seconds = _shared_scan_seconds(session, worker_pid)
+            if seconds is not None:
+                return scan(seconds)
+            fcntl.flock(session.fileno(), fcntl.LOCK_UN)
+            time.sleep(0.25)
     return []
 
 

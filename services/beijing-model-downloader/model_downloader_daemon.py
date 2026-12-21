@@ -64,6 +64,7 @@ DATABASE_FILE = Path(
     )
 )
 BROWSER_PROFILE = BASE_DIR / "chrome-profile"
+PROFILE_SESSION_LOCK = BASE_DIR / "profile-session.lock"
 STATE_FILE = BASE_DIR / "state.json"
 LOG_FILE = BASE_DIR / "logs" / "model-downloader.log"
 PROFILE_URL = os.environ.get("MODEL_DOWNLOADER_PROFILE_URL", DEFAULT_PROFILE_URL)
@@ -1069,54 +1070,59 @@ class CloudMonitor:
         )
         if once:
             try:
-                self.check_once()
+                with PROFILE_SESSION_LOCK.open("a+", encoding="ascii") as session:
+                    fcntl.flock(session.fileno(), fcntl.LOCK_EX)
+                    self.check_once()
                 return 0
             except Exception:
                 self.logger.exception("单次检查失败。")
                 return 1
 
         while not self.stop_event.is_set():
-            scan_started_at = now_china()
-            scan_succeeded = False
-            try:
-                self.check_once()
-                scan_succeeded = True
-                self.consecutive_scan_failures = 0
-            except DownloadCancelled:
+            with PROFILE_SESSION_LOCK.open("a+", encoding="ascii") as session:
+                fcntl.flock(session.fileno(), fcntl.LOCK_EX)
                 if self.stop_event.is_set():
                     break
-            except (OSError, ParseError, ProfileScanError):
-                self.consecutive_scan_failures += 1
-                self.logger.exception("本次检查失败，下个周期自动重试。")
-            except Exception:
-                self.consecutive_scan_failures += 1
-                self.logger.exception("未预期错误，下个周期自动重试。")
-
-            if self.consecutive_scan_failures >= 3:
-                self.logger.critical(
-                    "新作品主页已连续检查失败 %d 次；评论和修复继续停让，"
-                    "下一周期仍优先重试作品。",
-                    self.consecutive_scan_failures,
-                )
-
-            next_check = next_scheduled_check(
-                scan_started_at,
-                now_china(),
-            )
-            self.log(
-                "下次新视频检查时间：%s。",
-                next_check.strftime("%m-%d %H:%M:%S"),
-            )
-            if scan_succeeded and not self.stop_event.is_set():
+                scan_started_at = now_china()
+                scan_succeeded = False
                 try:
-                    self.run_one_maintenance_task(next_check)
+                    self.check_once()
+                    scan_succeeded = True
+                    self.consecutive_scan_failures = 0
                 except DownloadCancelled:
                     if self.stop_event.is_set():
                         break
+                except (OSError, ParseError, ProfileScanError):
+                    self.consecutive_scan_failures += 1
+                    self.logger.exception("本次检查失败，下个周期自动重试。")
                 except Exception:
-                    self.logger.exception(
-                        "低优先级维护任务失败；不影响下一次新视频检查。"
+                    self.consecutive_scan_failures += 1
+                    self.logger.exception("未预期错误，下个周期自动重试。")
+
+                if self.consecutive_scan_failures >= 3:
+                    self.logger.critical(
+                        "新作品主页已连续检查失败 %d 次；评论和修复继续停让，"
+                        "下一周期仍优先重试作品。",
+                        self.consecutive_scan_failures,
                     )
+
+                next_check = next_scheduled_check(scan_started_at, now_china())
+                self.log("下次新视频检查时间：%s。", next_check.strftime("%m-%d %H:%M:%S"))
+                if scan_succeeded and not self.stop_event.is_set():
+                    try:
+                        self.run_one_maintenance_task(next_check)
+                    except DownloadCancelled:
+                        if self.stop_event.is_set():
+                            break
+                    except Exception:
+                        self.logger.exception("低优先级维护任务失败；不影响下一次新视频检查。")
+
+                # The local profile reader may use the same session during this
+                # gap. The current service PID invalidates windows from old runs.
+                session.seek(0)
+                session.truncate()
+                session.write(f"{os.getpid()} {next_check.timestamp():.6f}\n")
+                session.flush()
             self.stop_event.wait(
                 max(0.0, (next_check - now_china()).total_seconds())
             )
@@ -1136,7 +1142,8 @@ def main() -> int:
     monitor = CloudMonitor(logger)
     signal.signal(signal.SIGTERM, monitor.stop)
     signal.signal(signal.SIGINT, monitor.stop)
-    return monitor.run(once=args.once)
+    with monitor.library.keep_readers_available():
+        return monitor.run(once=args.once)
 
 
 if __name__ == "__main__":
