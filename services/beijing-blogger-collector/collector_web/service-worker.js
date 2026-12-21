@@ -1,10 +1,10 @@
-const SHELL_CACHE = "north-pole-collector-shell-v15";
+const SHELL_CACHE = "north-pole-collector-shell-v16";
 const scope = new URL(self.registration.scope);
 const shellPaths = new Set([scope.pathname, new URL("index.html", scope).pathname]);
 const shellFiles = new Map([
   [scope.href, "text/html"],
-  [new URL("styles.css?v=1.5.3", scope).href, "text/css"],
-  [new URL("app.js?v=1.5.3", scope).href, "javascript"],
+  [new URL("styles.css?v=1.5.4", scope).href, "text/css"],
+  [new URL("app.js?v=1.5.4", scope).href, "javascript"],
 ]);
 
 self.addEventListener("install", (event) => {

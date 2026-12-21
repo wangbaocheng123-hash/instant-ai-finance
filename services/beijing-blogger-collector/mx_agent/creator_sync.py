@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from .comment_sync import classify_comment_sections
 from .collection_errors import failure_code
 from . import creator_tracking as tracking
+from .profile_reader import ProfileBrowserBusy
 from .profile_reader import read_works as read_authorized_profile_works
 from .creator_paths import CREATOR_DATA_ROOT, ensure_creator_directories
 from .douyin import comment_signal
@@ -53,6 +54,7 @@ FFMPEG_DIR = ROOT_DIR / "tools"
 REALTIME_SCAN_LIMIT = 50
 COUNT_SCAN_MIN_LIMIT = 50
 COUNT_SCAN_MULTIPLIER = 5
+PROFILE_BROWSER_RETRY_SECONDS = 15
 
 
 def _china_now() -> datetime:
@@ -593,6 +595,12 @@ class CreatorSyncService:
         with self._lock:
             self._runtime["running"] = False
 
+    def _next_tracking_scan(self, state: dict[str, Any]) -> datetime | None:
+        return tracking.stamp(state.get("profile_browser_retry_at")) or tracking.next_video_scan(
+            state.get("last_scan_started_at"), state.get("next_scan_at"),
+            self.settings.creator_automatic_video_interval_minutes,
+        )
+
     def _tracking_status(self) -> dict[str, Any]:
         uid = tracking.profile_uid(self.settings.creator_profile_url)
         if not self.automatic_tracking or self.link_only or not uid:
@@ -606,9 +614,7 @@ class CreatorSyncService:
                 "last_scan_started_at", "last_scan_finished_at", "last_scan_error",
                 "last_comment_at", "last_comment_error",
             )}
-            next_scan = tracking.next_video_scan(
-                state.get("last_scan_started_at"), state.get("next_scan_at"), interval_minutes
-            )
+            next_scan = self._next_tracking_scan(state)
             status["next_scan_at"] = next_scan.isoformat() if next_scan is not None else ""
             status["recent_works"] = int(state.get("recent_works") or 0)
         return {
@@ -632,11 +638,7 @@ class CreatorSyncService:
             if self._manual_requested:
                 return
         now = _china_now()
-        next_scan = tracking.next_video_scan(
-            state.get("last_scan_started_at"),
-            state.get("next_scan_at"),
-            self.settings.creator_automatic_video_interval_minutes,
-        )
+        next_scan = self._next_tracking_scan(state)
         scan_due = next_scan is None or now >= next_scan
         candidate = None
         if not scan_due and self.settings.creator_comments_enabled:
@@ -668,6 +670,9 @@ class CreatorSyncService:
     def _scan_tracked_profile(self, state: dict[str, Any], profile_url: str, uid: str) -> None:
         started = _china_now()
         with self._lock:
+            previous_started = state.get("last_scan_started_at", "")
+            previous_error = state.get("last_scan_error", "")
+            state.pop("profile_browser_retry_at", None)
             state.update(
                 last_scan_started_at=started.isoformat(),
                 next_scan_at=(started + timedelta(minutes=self.settings.creator_automatic_video_interval_minutes)).isoformat(),
@@ -731,13 +736,21 @@ class CreatorSyncService:
                 f"{self.settings.source_account_name} 自动检查完成，主页作品 {len(videos)} 条，"
                 f"48 小时内 {len(recent)} 条，本轮新保存 {new_downloads} 条。"
             )
+        except ProfileBrowserBusy:
+            retry_at = (_china_now() + timedelta(seconds=PROFILE_BROWSER_RETRY_SECONDS)).isoformat()
+            with self._lock:
+                state.update(
+                    last_scan_started_at=previous_started, last_scan_error=previous_error,
+                    next_scan_at=retry_at, profile_browser_retry_at=retry_at,
+                )
         except Exception as error:
             with self._lock:
                 state["last_scan_error"] = failure_code(error, "profile")
             self._event(f"{self.settings.source_account_name} 自动检查失败（{state['last_scan_error']}）。", level="warning")
         finally:
             with self._lock:
-                state["last_scan_finished_at"] = _china_now().isoformat()
+                if "profile_browser_retry_at" not in state:
+                    state["last_scan_finished_at"] = _china_now().isoformat()
                 self._save_state()
 
     def _tracking_comment_candidate(

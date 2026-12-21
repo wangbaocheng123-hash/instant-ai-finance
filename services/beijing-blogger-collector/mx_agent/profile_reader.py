@@ -26,10 +26,13 @@ MODEL_SOURCE = Path("/opt/model-downloader/current")
 RESPONSE_LIMIT = 128 * 1024
 MAX_WORKS = 60
 SOURCE_PATH = re.compile(r"/(video|note|article)/(\d{15,22})/?")
-WINDOW_WAIT_SECONDS = 38
 BROWSER_RELEASE_SECONDS = 18
 MIN_SHARED_SCAN_SECONDS = 18
 MAX_SHARED_SCAN_SECONDS = 32
+
+
+class ProfileBrowserBusy(RuntimeError):
+    """The authorized browser has no safe window for a new profile read."""
 
 
 def _decode_works(payload: object, uid: str) -> list[ProfileVideo] | None:
@@ -68,7 +71,14 @@ def read_works(uid: str) -> list[ProfileVideo] | None:
                 data = response.readline(RESPONSE_LIMIT + 1)
             if len(data) > RESPONSE_LIMIT:
                 return None
-            return _decode_works(json.loads(data), uid)
+            payload = json.loads(data)
+            if (
+                isinstance(payload, dict)
+                and payload.get("profile_uid") == uid
+                and payload.get("browser_busy") is True
+            ):
+                raise ProfileBrowserBusy()
+            return _decode_works(payload, uid)
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -85,7 +95,7 @@ def _shared_scan_seconds(session: TextIO, worker_pid: str) -> float | None:
     return None
 
 
-def _scan_existing_session(url: str, uid: str) -> list[ProfileVideo]:
+def _scan_existing_session(url: str, uid: str) -> list[ProfileVideo] | None:
     import fcntl
 
     try:
@@ -107,7 +117,7 @@ def _scan_existing_session(url: str, uid: str) -> list[ProfileVideo]:
     finally:
         sys.path.pop(0)
 
-    def scan(seconds: float | None = None) -> list[ProfileVideo]:
+    def scan(seconds: float | None = None) -> list[ProfileVideo] | None:
         cancel = threading.Event()
         timer = None
         if seconds is not None:
@@ -127,28 +137,21 @@ def _scan_existing_session(url: str, uid: str) -> list[ProfileVideo]:
         finally:
             if timer is not None:
                 timer.cancel()
-        return []
+        return None if cancel.is_set() else []
 
     session_path = getattr(model, "PROFILE_SESSION_LOCK", None)
     if session_path is None:
         return scan() if state == "inactive" else []
 
-    wait_until = time.monotonic() + WINDOW_WAIT_SECONDS
     with session_path.open("a+", encoding="ascii") as session:
-        while time.monotonic() < wait_until:
-            try:
-                fcntl.flock(session.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                time.sleep(0.25)
-                continue
-            if state == "inactive":
-                return scan()
-            seconds = _shared_scan_seconds(session, worker_pid)
-            if seconds is not None:
-                return scan(seconds)
-            fcntl.flock(session.fileno(), fcntl.LOCK_UN)
-            time.sleep(0.25)
-    return []
+        try:
+            fcntl.flock(session.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        if state == "inactive":
+            return scan()
+        seconds = _shared_scan_seconds(session, worker_pid)
+        return None if seconds is None else scan(seconds)
 
 
 def serve() -> None:
@@ -166,10 +169,11 @@ def serve() -> None:
             works = _scan_existing_session(url, uid)
             payload = {
                 "profile_uid": uid,
+                "browser_busy": works is None,
                 "works": [
                     {"id": work.video_id, "url": work.url, "title": work.title[:240],
                      "published_at": work.created_at.isoformat()}
-                    for work in works
+                    for work in (works or [])
                 ],
             }
             try:

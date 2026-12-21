@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timedelta
 from io import StringIO
@@ -158,6 +159,47 @@ class CreatorSyncTests(unittest.TestCase):
             self.assertIsNone(_shared_scan_seconds(StringIO("17 135"), "17"))
             self.assertIsNone(_shared_scan_seconds(StringIO("16 160"), "17"))
             self.assertIsNone(_shared_scan_seconds(StringIO(""), "17"))
+
+    def test_busy_authorized_browser_defers_tracking_and_releases_the_collector(self):
+        now = datetime(2026, 12, 21, 19, 0, tzinfo=tracking.BEIJING_TIME)
+        settings = self.make_settings()
+        settings.creator_automatic_video_interval_minutes = 3
+        settings.creator_comments_enabled = False
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with (
+                patch.object(creator_sync, "RUNTIME_DIR", root / "runtime"),
+                patch.object(creator_sync, "PROFILE_DIR", root / "browser"),
+                patch.object(creator_sync, "STATE_PATH", root / "state.json"),
+                patch.object(creator_sync, "ProfileScanner") as dedicated,
+                patch.object(creator_sync, "_china_now", return_value=now) as clock,
+                patch.object(
+                    creator_sync, "read_authorized_profile_works",
+                    side_effect=[creator_sync.ProfileBrowserBusy(), []],
+                ) as read,
+            ):
+                execution_lock = threading.Lock()
+                service = CreatorSyncService(
+                    settings, Storage(root / "db.sqlite"), content_root=root / "creators",
+                    automatic_tracking=True, execution_lock=execution_lock,
+                )
+                service._run_tracking_step()
+                retry_at = now + timedelta(seconds=15)
+                self.assertEqual(service._tracking_status()["next_scan_at"], retry_at.isoformat())
+                self.assertEqual(service._tracking_status()["last_scan_started_at"], "")
+                self.assertFalse(execution_lock.locked())
+                clock.return_value = retry_at - timedelta(seconds=1)
+                service._run_tracking_step()
+                read.assert_called_once_with("creator-uid")
+                clock.return_value = retry_at
+                service._run_tracking_step()
+                self.assertEqual(read.call_count, 2)
+                self.assertEqual(service._tracking_status()["last_scan_started_at"], retry_at.isoformat())
+                self.assertEqual(
+                    service._tracking_status()["next_scan_at"],
+                    (retry_at + timedelta(minutes=3)).isoformat(),
+                )
+                dedicated.assert_not_called()
 
     def test_tracking_restarts_with_saved_scan_deadline_and_uses_idle_time_for_comments(self):
         now = datetime(2026, 12, 9, 20, tzinfo=tracking.BEIJING_TIME)
