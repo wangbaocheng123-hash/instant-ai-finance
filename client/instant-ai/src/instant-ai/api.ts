@@ -1,3 +1,4 @@
+import type { RobotEvidencePage, RobotRules, RobotSnapshot } from "./RobotPanel.js";
 import type {
   AppStatus, AuthLoginResult, AuthStatus, BloggerCreatorsResponse, BloggerCreatorWorksResponse,
   BloggerLibraryStatus, BloggerWorkDetail, FinanceItem, FinanceItemDetail, ModelMrChatConfig, ModelMrChatResult,
@@ -54,6 +55,11 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const instantApi = {
+  robotSnapshot: (days: number) => request<RobotSnapshot>(`/api/robots?days=${days}`),
+  robotEvidence: (day: string, offset: number) => request<RobotEvidencePage>(`/api/robots/evidence?day=${encodeURIComponent(day)}&offset=${offset}`),
+  saveRobotRules: (rules: RobotRules) => request<{version: number; effective: string}>('/api/robots/rules', {
+    method: 'POST', body: JSON.stringify(rules),
+  }),
   authStatus: () => request<AuthStatus>('/api/auth/status'),
   login: (username: string, password: string) => request<AuthLoginResult>('/api/auth/login', {
     method: 'POST',

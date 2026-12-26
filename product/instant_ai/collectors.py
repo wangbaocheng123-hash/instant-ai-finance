@@ -207,6 +207,7 @@ def parse_feed(
     max_entries: int = 50,
     *,
     naive_timezone_offset_minutes: int = 0,
+    infer_missing_dates: bool = True,
 ) -> list[Entry]:
     root = ET.fromstring(body)
     if _local_name(root.tag) not in {"rss", "feed", "rdf"}:
@@ -222,7 +223,7 @@ def parse_feed(
             _first_text(element, {"pubdate", "published", "updated", "date"}),
             timezone(timedelta(minutes=naive_timezone_offset_minutes)),
         )
-        if not published:
+        if not published and infer_missing_dates:
             published = infer_embedded_published_at(title, summary)
         if not title or not link:
             continue

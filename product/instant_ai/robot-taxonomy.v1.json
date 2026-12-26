@@ -1,0 +1,37 @@
+{
+  "anchor": "机器人|機器人|具身智能|ロボット|具身知能|로봇|휴머노이드|피지컬 AI|physical ai|embodied (?:ai|intelligence)|robot(?:s|ics|ers?|ik)?|humanoids?|industrieroboter|serviceroboter|automatisierungsroboter",
+  "categories": {
+    "人形机器人": "人形机器人|仿人机器人|humanoid|ヒューマノイド|人型ロボット|휴머노이드|humanoide",
+    "工业机器人": "工业机器人|工业机械臂|industrial robot|robotic arm|産業用ロボット|산업용 로봇|industrieroboter",
+    "服务机器人": "服务机器人|医疗机器人|手术机器人|配送机器人|service robot|surgical robot|delivery robot|サービスロボット|서비스 로봇|serviceroboter",
+    "具身智能": "具身智能|具身知能|embodied (?:ai|intelligence)|physical ai|피지컬 AI",
+    "机器人整机": "机器人整机|通用机器人|general-purpose robot|汎用ロボット|범용 로봇",
+    "电机与伺服": "无框力矩电机|伺服电机|力矩电机|frameless (?:torque )?motor|servo motor|torque motor|サーボモーター|서보 모터|servomotor",
+    "减速器": "减速器|谐波减速器|harmonic drive|strain wave gear|精密減速機|감속기|wellgetriebe",
+    "滚柱丝杠": "滚柱丝杠|滚珠丝杠|roller screw|ball screw|ローラねじ|롤러 스크류|rollengewindetrieb",
+    "灵巧手": "灵巧手|机器人手|dexterous hand|robotic hand|ロボットハンド|로봇 손|roboterhand",
+    "视觉传感": "传感器|视觉系统|machine vision|sensor|センサー|센서|sensorik",
+    "执行与控制": "执行器|控制系统|actuator|motion control|アクチュエータ|액추에이터|bewegungssteuerung",
+    "电池和电源": "电池|电源|battery|power supply|バッテリー|배터리|stromversorgung",
+    "上游材料": "铜|稀土永磁|铝合金|轻量化材料|绝缘材料|copper|rare.earth magnet|alumin(?:um|ium) alloy|insulation material|レアアース|희토류|kupfer",
+    "开源与研究": "ROS 2|ROS2|arXiv|开源|论文|open.source|papier|preprint|オープンソース|오픈소스"
+  },
+  "companies": {
+    "特斯拉 Optimus": "optimus|擎天柱|tesla bot|テスラ オプティマス",
+    "宇树科技": "宇树科技|unitree(?: robotics)?|ユニツリー",
+    "优必选": "优必选|優必選|ubtech(?: robotics)?",
+    "Figure AI": "figure ai|figure robotics|figure 0[1234]",
+    "Apptronik": "apptronik",
+    "波士顿动力": "波士顿动力|波士頓動力|boston dynamics|ボストン・ダイナミクス|보스턴 다이내믹스",
+    "智元机器人": "智元机器人|agibot|agi bot",
+    "傅利叶": "傅利叶智能|fourier intelligence",
+    "安川电机": "安川電機|安川电机|yaskawa",
+    "发那科": "发那科|發那科|ファナック|fanuc",
+    "ABB Robotics": "abb robotics|abb 机器人",
+    "库卡": "库卡|庫卡|kuka robotics|kuka roboter",
+    "Universal Robots": "universal robots|优傲机器人",
+    "川崎机器人": "川崎重工|kawasaki robotics",
+    "现代机器人": "현대로보틱스|hyundai robotics",
+    "Neura Robotics": "neura robotics"
+  }
+}

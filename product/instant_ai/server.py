@@ -6,6 +6,8 @@ import mimetypes
 import os
 import re
 import threading
+import sqlite3
+from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -48,7 +50,7 @@ from .monetary_policy import dispatch_policy_signals, policy_snapshot
 from .future_events import supply_future_events
 from .calendar_notices import calendar_snapshot
 from .zijin_buybacks import collect_disclosures, dispatch_disclosures, buyback_snapshot
-from . import china_gold
+from . import china_gold, robot_monitor
 from .model_mr import MODEL_MR, ModelMrUnavailable, ModelMrWorkNotFound
 from .model_mr_audio import ModelMrAudioUnavailable, prepare_model_mr_audio
 from .model_mr_audio_queue import BLOGGER_AUDIO_QUEUES, MODEL_MR_AUDIO_QUEUES
@@ -1085,6 +1087,17 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 "state": COLLECTION_STATE.get("future_calendar", {}).get("state", "not_started"),
                 "notification_error": COLLECTION_STATE.get("future_calendar", {}).get("notification_error", ""),
             })
+        elif path == "/api/internal/robot-monitor-diagnostics":
+            if not self._strictly_local_request():
+                self._not_found()
+                return
+            result = robot_monitor.view(7)
+            points = result.get("today_points", {})
+            self._json({"state": result["state"], "last_tick": result.get("last_tick"),
+                "source_states": {row["key"]: row["state"] for row in result.get("sources", [])},
+                "today_effective": {key: point["effective"] for key, point in points.items()},
+                "external_points": len(result.get("external", [])),
+                "hotlist_sampled_days": len(result.get("hotlist", []))})
         elif path == "/api/health":
             self._json({"ok": True, "version": __version__, "auth_required": AUTH.required})
         elif path == "/api/auth/status":
@@ -1176,6 +1189,17 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 self._json({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
         elif path == "/api/status":
             self._json({**stats(), "collection": COLLECTION_STATE})
+        elif path == "/api/robots":
+            try:
+                self._json(robot_monitor.view(int(query.get("days", ["30"])[0])))
+            except ValueError as error:
+                self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        elif path == "/api/robots/evidence":
+            try:
+                self._json(robot_monitor.evidence(query.get("day", [""])[0],
+                                                  offset=int(query.get("offset", ["0"])[0])))
+            except ValueError as error:
+                self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
         elif path == "/api/items":
             self._json(
                 query_items(
@@ -1330,6 +1354,15 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             return
 
         if not self._require_auth():
+            return
+
+        if path == "/api/robots/rules":
+            try:
+                self._json(robot_monitor.save_rules(payload, now=datetime.now(UTC)))
+            except ValueError as error:
+                self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+            except sqlite3.OperationalError:
+                self._json({"error": "机器人监测尚未就绪，请稍后重试。"}, HTTPStatus.SERVICE_UNAVAILABLE)
             return
 
         if path == "/api/push/subscribe":
@@ -1641,6 +1674,7 @@ def run_server(collect_on_start: bool = True) -> None:
         ).start()
     threading.Thread(target=_calendar_scheduler_loop, name="instant-ai-future-calendar", daemon=True).start()
     threading.Thread(target=_buyback_scheduler_loop, name="instant-ai-zijin-buybacks", daemon=True).start()
+    threading.Thread(target=robot_monitor.run_monitor, name="instant-ai-robot-monitor", daemon=True).start()
     threading.Thread(target=china_gold.run_monitor, name="instant-ai-china-gold", daemon=True).start()
     threading.Thread(target=_scheduler_loop, name="instant-ai-scheduler", daemon=True).start()
     if collect_on_start:

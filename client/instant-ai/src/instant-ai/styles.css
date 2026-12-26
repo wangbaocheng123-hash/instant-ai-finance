@@ -729,7 +729,7 @@ img { display: block; }
     bottom: 0;
     left: 0;
     display: grid;
-    grid-template-columns: repeat(8, minmax(44px, 1fr));
+    grid-template-columns: repeat(9, minmax(44px, 1fr));
     min-height: calc(62px + env(safe-area-inset-bottom));
     overflow-x: auto;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
@@ -918,3 +918,27 @@ img { display: block; }
 .watch-source-channel > span { margin-top: 3px; color: #6c7885; }
 .watch-official-channels .watch-reading-links a { min-width: 0; flex: 0 1 auto; display: inline; padding: 0; border: 0; border-radius: 0; background: transparent; }
 @media (max-width: 820px) { .watch-source-channel { flex: 0 1 auto; } }
+
+.robot-body { padding: 12px; color: #25374c; min-width: 0; }
+.robot-section { border: 1px solid #dee7ee; border-radius: 9px; margin-bottom: 12px; padding: 12px; background: #fff; }
+.robot-section h3 { margin: 0 0 8px; font-size: 17px; }
+.robot-section h4 { margin: 8px 0 5px; }
+.robot-section p { margin: 8px 0; font-size: 13px; line-height: 1.5; }
+.robot-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr)); gap: 8px; }
+.robot-card { background: #eef6f8; border-radius: 6px; padding: 10px; }
+.robot-card span { display: block; color: #456173; font-size: 12px; }
+.robot-card strong { font-size: 21px; }
+.robot-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.robot-section button, .robot-section select, .robot-section input { min-height: 33px; padding: 4px 8px; background: white; color: #23425a; border: 1px solid #cad8e3; border-radius: 5px; }
+.robot-section [aria-pressed="true"] { background: #e1f0f6; border-color: #80aac2; }
+.robot-chart { min-width: 0; }
+.robot-chart canvas { display: block; width: 100%; height: 220px; }
+.robot-ranked { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(150px,100%),1fr)); gap: 8px; }
+.robot-ranked > div { padding: 8px; background: #f4f8fb; }
+.robot-list { margin: 0; padding: 0; list-style: none; }
+.robot-list > li { padding: 7px 0; border-bottom: 1px solid #e7edf2; overflow-wrap: anywhere; }
+.robot-list small { display: block; color: #5a6b80; }
+.robot-rule-form { display: grid; gap: 8px; max-width: 480px; }
+.robot-rule-form label { display: grid; gap: 4px; }
+.robot-rule-form textarea { width: 100%; min-height: 70px; }
+.robot-error { color: #9d2920; }

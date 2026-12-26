@@ -68,7 +68,7 @@ test('creator switching and add creator stay anchored to the Beijing collector',
   assert.match(panel, /dataset\.creatorId = creator\.creator_id/u);
 });
 
-test('main shell exposes an eighth independent mobile entry', async () => {
+test('main shell retains an independent blogger entry alongside robotics', async () => {
   const [app, styles] = await Promise.all([
     readSource('src/instant-ai/InstantFinanceApp.ts'),
     readSource('src/instant-ai/styles.css'),
@@ -79,7 +79,7 @@ test('main shell exposes an eighth independent mobile entry', async () => {
   assert.match(app, /panel\.element\.hidden\) panel\.pauseRefresh\(\);\s*else void panel\.refresh\(\)/u);
   assert.ok(app.indexOf('data-target="model-mr"') < app.indexOf('data-target="blogger-library"'));
   assert.ok(app.indexOf('grid.append(this.modelMrPanel.element)') < app.indexOf('grid.append(this.bloggerPanel.element)'));
-  assert.match(styles, /repeat\(8, minmax\(44px, 1fr\)\)/u);
+  assert.match(styles, /repeat\(9, minmax\(44px, 1fr\)\)/u);
 });
 
 test('Model Mr loads automatic processing state on entry and describes the two-step pipeline', async () => {

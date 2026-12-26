@@ -1,5 +1,6 @@
 import { instantApi } from './api.js';
 import { BloggerPanel } from './BloggerPanel';
+import { RobotPanel } from './RobotPanel.js';
 import { FinancePanel } from './FinancePanel';
 import { ModelMrPanel } from './ModelMrPanel';
 import { WatchEventsPanel } from './WatchEventsPanel';
@@ -34,8 +35,11 @@ const MODEL_MR_SECTION: SectionDefinition = {
 const BLOGGER_SECTION: SectionDefinition = {
   id: 'blogger-library', title: '博主资料', subtitle: 'CREATORS · WORKS · TRANSFER STATUS', accent: '#0f8a7b',
 };
+const ROBOT_SECTION: SectionDefinition = {
+  id: 'robot-monitor', title: '机器人信息监测', subtitle: 'ROBOTICS MONITOR', accent: '#247c8b',
+};
 const NAV_SECTIONS = SECTIONS.flatMap((section) => section.id === 'ai'
-  ? [section, WATCH_SECTION, MODEL_MR_SECTION, BLOGGER_SECTION]
+  ? [section, ROBOT_SECTION, WATCH_SECTION, MODEL_MR_SECTION, BLOGGER_SECTION]
   : [section]);
 
 const formatFullTime = (value: string | null): string => {
@@ -51,6 +55,7 @@ export class InstantFinanceApp {
   private readonly watchPanel = new WatchEventsPanel((title) => this.completedTitles.get(title)?.text);
   private readonly modelMrPanel = new ModelMrPanel();
   private readonly bloggerPanel = new BloggerPanel();
+  private readonly robotPanel = new RobotPanel();
   private readonly sectionItems = new Map<string, FinanceItem[]>();
   private latestItems: FinanceItem[] = [];
   private instantHotItems: FinanceItem[] = [];
@@ -160,6 +165,7 @@ export class InstantFinanceApp {
         <button type="button" data-target="china"><span>中</span><b>中国</b></button>
         <button type="button" data-target="gold"><span>金</span><b>黄金</b></button>
         <button type="button" data-target="ai"><span>AI</span><b>科技</b></button>
+        <button type="button" data-target="robot-monitor" aria-label="机器人信息监测"><span>机</span><b>机器人</b></button>
         <button type="button" data-target="watch-events"><span>重</span><b>重点</b></button>
         <button type="button" data-target="model-mr"><span>模</span><b>模型先生</b></button>
         <button type="button" data-target="blogger-library"><span>博</span><b>博主</b></button>
@@ -193,6 +199,7 @@ export class InstantFinanceApp {
     grid.append(this.watchPanel.element);
     grid.append(this.modelMrPanel.element);
     grid.append(this.bloggerPanel.element);
+    grid.append(this.robotPanel.element);
   }
 
   private bindEvents(): void {
@@ -339,6 +346,7 @@ export class InstantFinanceApp {
   private selectSection(sectionId: string, resetViewport = true): void {
     if (
       !this.panels.has(sectionId)
+      && sectionId !== ROBOT_SECTION.id
       && sectionId !== WATCH_SECTION.id
       && sectionId !== MODEL_MR_SECTION.id
       && sectionId !== BLOGGER_SECTION.id
@@ -366,6 +374,7 @@ export class InstantFinanceApp {
     const bloggerActive = sectionId === BLOGGER_SECTION.id;
     this.bloggerPanel.element.hidden = !bloggerActive;
     this.bloggerPanel.element.classList.toggle('is-active', bloggerActive);
+    this.robotPanel.show(sectionId === ROBOT_SECTION.id);
 
     if (resetViewport) window.scrollTo({ top: 0, behavior: 'auto' });
     this.titleTranslator.observe();
@@ -381,6 +390,7 @@ export class InstantFinanceApp {
 
   private async refresh(showErrors = true): Promise<void> {
     this.refreshVisibleLibrary();
+    if (this.activeSectionId === ROBOT_SECTION.id) void this.robotPanel.refresh();
     if (document.visibilityState === 'hidden' || this.refreshingNews) return;
     this.refreshingNews = true;
     this.lastRefreshStartedAt = Date.now();
