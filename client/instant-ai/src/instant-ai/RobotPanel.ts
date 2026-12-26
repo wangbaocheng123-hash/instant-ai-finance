@@ -1,3 +1,4 @@
+import { RobotGptPanel } from "./RobotGptPanel.js";
 import { instantApi } from './api.js';
 
 interface DatePoint {
@@ -121,6 +122,7 @@ export class RobotPanel {
   private readonly body = el('div', undefined, 'panel-body robot-body');
   private readonly badge = el('span', '等待采集', 'panel-count');
   private readonly chartHost = el('div', undefined, 'robot-chart');
+  private readonly gpt = new RobotGptPanel();
   private active = false;
   private range = 30;
   private metric: Metric = 'effective';
@@ -149,6 +151,7 @@ export class RobotPanel {
     this.active = active;
     this.element.hidden = !active;
     this.element.classList.toggle('is-active', active);
+    if (!active) this.gpt.show(false);
     if (!active) this.chartObserver?.disconnect();
     else void this.refresh();
   }
@@ -172,7 +175,8 @@ export class RobotPanel {
         const retry = el('button','重试');
         retry.type = 'button';
         retry.onclick = () => void this.refresh(true);
-        this.body.replaceChildren(el('p','暂时读不到机器人监测数据。'), retry);
+        this.body.replaceChildren(el('p','暂时读不到机器人监测数据。'), retry, this.gpt.element);
+        this.gpt.show(true);
       }
     } finally {
       if (request === this.request) this.busy = false;
@@ -211,7 +215,8 @@ export class RobotPanel {
     }
     overview.append(cards, el('p', `完整日窗口增长率 · 昨日 ${format(data.growth?.['1'],'%')} · 7日 ${format(data.growth?.['7'],'%')} · 20日 ${format(data.growth?.['20'],'%')} · 30日 ${format(data.growth?.['30'],'%')}`),
       el('p','固定样本初期为英文媒体。报道占比 = 去重机器人报道 ÷ 同样本全部去重报道。热度以此前 28 个覆盖达标的完整日为 100，低基数或口径变更时留空。'));
-    this.body.append(overview, this.history(data), this.rankings(data), this.alerts(data), this.sources(data), this.market(), this.rules(data));
+    this.body.append(overview, this.history(data), this.gpt.element, this.rankings(data), this.alerts(data), this.sources(data), this.market(), this.rules(data));
+    this.gpt.show(true);
   }
 
   private history(data: RobotSnapshot): HTMLElement {

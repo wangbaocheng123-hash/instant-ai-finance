@@ -942,3 +942,38 @@ img { display: block; }
 .robot-rule-form label { display: grid; gap: 4px; }
 .robot-rule-form textarea { width: 100%; min-height: 70px; }
 .robot-error { color: #9d2920; }
+
+.robot-gpt-content, .robot-gpt-report, .robot-gpt-chart {
+  min-width: 0;
+  display: grid;
+  gap: 0.55rem;
+}
+.robot-gpt p, .robot-gpt h4, .robot-gpt h5 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.robot-gpt .robot-controls input, .robot-gpt .robot-controls select {
+  max-width: 100%;
+  min-height: 2.25rem;
+  color: inherit;
+  background: var(--surface, white);
+  border: 1px solid #91a4ad;
+  border-radius: 0.45rem;
+  padding: 0.25rem 0.45rem;
+}
+.robot-gpt details {
+  padding: 0.35rem 0.55rem;
+  border: 1px solid #c2d2d9;
+  border-radius: 0.45rem;
+}
+.robot-gpt details > div {
+  padding: 0.5rem 0.15rem 0;
+}
+.robot-gpt summary {
+  cursor: pointer;
+}
+.robot-gpt-chart canvas {
+  display: block;
+  width: 100%;
+  height: 160px;
+}

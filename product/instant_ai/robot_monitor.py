@@ -594,6 +594,9 @@ def tick(*, path=None, now=None, news_path=None, getter=fetch):
             rebuild_days(db, now)
             db.execute("INSERT OR REPLACE INTO meta VALUES('last_tick',?)", (now_text(now),))
         backup(path, now)
+        if path is None:
+            from . import robot_gpt
+            robot_gpt.backup(now)
     finally:
         POLL_LOCK.release()
 

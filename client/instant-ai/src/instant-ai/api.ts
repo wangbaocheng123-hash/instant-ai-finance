@@ -1,3 +1,4 @@
+import type { RobotGptSnapshot } from "./RobotGptPanel.js";
 import type { RobotEvidencePage, RobotRules, RobotSnapshot } from "./RobotPanel.js";
 import type {
   AppStatus, AuthLoginResult, AuthStatus, BloggerCreatorsResponse, BloggerCreatorWorksResponse,
@@ -57,6 +58,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const instantApi = {
   robotSnapshot: (days: number) => request<RobotSnapshot>(`/api/robots?days=${days}`),
   robotEvidence: (day: string, offset: number) => request<RobotEvidencePage>(`/api/robots/evidence?day=${encodeURIComponent(day)}&offset=${offset}`),
+  robotGpt: (days: number, day?: string, revision?: number) => {
+    const query = new URLSearchParams({ days: String(days) });
+    if (day) query.set('day', day);
+    if (revision) query.set('revision', String(revision));
+    return request<RobotGptSnapshot>(`/api/robots/gpt?${query}`, { signal: AbortSignal.timeout(15_000) });
+  },
+  queueRobotGpt: (day: string) => request<{ day: string; state: string }>('/api/robots/gpt', {
+    method: 'POST', body: JSON.stringify({ action: 'queue', day }), signal: AbortSignal.timeout(15_000),
+  }),
   saveRobotRules: (rules: RobotRules) => request<{version: number; effective: string}>('/api/robots/rules', {
     method: 'POST', body: JSON.stringify(rules),
   }),

@@ -50,7 +50,7 @@ from .monetary_policy import dispatch_policy_signals, policy_snapshot
 from .future_events import supply_future_events
 from .calendar_notices import calendar_snapshot
 from .zijin_buybacks import collect_disclosures, dispatch_disclosures, buyback_snapshot
-from . import china_gold, robot_monitor
+from . import china_gold, robot_gpt, robot_monitor
 from .model_mr import MODEL_MR, ModelMrUnavailable, ModelMrWorkNotFound
 from .model_mr_audio import ModelMrAudioUnavailable, prepare_model_mr_audio
 from .model_mr_audio_queue import BLOGGER_AUDIO_QUEUES, MODEL_MR_AUDIO_QUEUES
@@ -1194,6 +1194,18 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 self._json(robot_monitor.view(int(query.get("days", ["30"])[0])))
             except ValueError as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        elif path == "/api/robots/gpt":
+            try:
+                version = query.get("revision", [None])[0]
+                self._json(robot_gpt.view(int(query.get("days", ["30"])[0]),
+                                          query.get("day", [None])[0],
+                                          int(version) if version is not None else None))
+            except robot_gpt.IntakeError as error:
+                self._json({"error": str(error)}, error.status)
+            except ValueError:
+                self._json({"error": "查询日期、范围或版本无效"}, HTTPStatus.BAD_REQUEST)
+            except sqlite3.OperationalError:
+                self._json({"error": "GPT 监测资料暂不可读"}, HTTPStatus.SERVICE_UNAVAILABLE)
         elif path == "/api/robots/evidence":
             try:
                 self._json(robot_monitor.evidence(query.get("day", [""])[0],
@@ -1290,10 +1302,49 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         else:
             self._serve_static(path)
 
+    def _handle_robot_gpt_post(self, path: str) -> bool:
+        if path not in {"/api/robots/gpt", "/api/robots/gpt/worker"}:
+            return False
+        worker = path.endswith("/worker")
+        self.close_connection = True
+        if not self._host_allowed():
+            self._json({"error": "request_rejected"}, HTTPStatus.FORBIDDEN)
+            return True
+        if worker:
+            if not robot_gpt.authorized(self.headers.get("Authorization")):
+                self._json({"error": "worker_authentication_required"}, HTTPStatus.UNAUTHORIZED)
+                return True
+        else:
+            if self.headers.get("X-Instant-AI") != "1":
+                self._json({"error": "request_rejected"}, HTTPStatus.FORBIDDEN)
+                return True
+            if not self._require_auth():
+                return True
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > robot_gpt.MAX_BODY:
+                self._json({"error": "request_too_large"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return True
+            if length <= 0 or self.headers.get_content_type() != "application/json":
+                self._json({"error": "需要 JSON 请求正文"}, HTTPStatus.BAD_REQUEST)
+                return True
+            payload = json.loads(self.rfile.read(length))
+            self._json(robot_gpt.dispatch(payload, worker=worker))
+        except robot_gpt.IntakeError as error:
+            self._json({"error": str(error)}, error.status)
+        except (ValueError, RecursionError):
+            self._json({"error": "invalid_json"}, HTTPStatus.BAD_REQUEST)
+        except sqlite3.OperationalError:
+            self._json({"error": "GPT 监测存储暂不可用，可重试同一请求"}, HTTPStatus.SERVICE_UNAVAILABLE,
+                       headers={"Retry-After": "5"})
+        return True
+
     def do_POST(self) -> None:
         if self._handle_blogger_transfer():
             return
         path = urlparse(self.path).path
+        if self._handle_robot_gpt_post(path):
+            return
         if self._handle_oauth_post(path):
             return
         if self._handle_mcp(path):
