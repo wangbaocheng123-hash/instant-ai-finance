@@ -11,6 +11,7 @@ async function main() {
     for (const width of [390,1280]) {
       const page = await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
       const errors = [];
+      const apiRequests = [];
       let selectedRange = null;
       let selectedReport = null;
       let saved = null;
@@ -32,6 +33,7 @@ async function main() {
       ];
       await page.route('http://robots.test/**',async route=>{
         const url = new URL(route.request().url());
+        if (url.pathname.startsWith('/api/')) apiRequests.push(url.pathname + url.search);
         const state = {required:true,authenticated:true};
         if (url.pathname === '/api/auth/status') return route.fulfill({json:state});
         if (url.pathname === '/api/robots') {
@@ -63,13 +65,20 @@ async function main() {
         if (url.pathname === '/api/status') return route.fulfill({json:{collection:{running:false}}});
         if (url.pathname === '/api/translation/status') return route.fulfill({json:{enabled:false}});
         if (url.pathname === '/api/watch-events') return route.fulfill({json:{events:[],counts:{},sync:null}});
+        if (url.pathname === '/api/model-mr/status' || url.pathname === '/api/blogger-library/status') {
+          return route.fulfill({json:{available:false,message:'测试资料暂不可用'}});
+        }
         if (url.pathname.startsWith('/api/')) return route.fulfill({json:[]});
-        const file = path.join(dist,url.pathname === '/' ? 'index.html' : path.basename(url.pathname));
+        const appEntry = url.pathname === '/' || url.pathname === '/acheng/';
+        const file = path.join(dist,appEntry ? 'index.html' : path.basename(url.pathname));
         return fs.existsSync(file) ? route.fulfill({path:file}) : route.fulfill({status:404});
       });
-      await page.goto('http://robots.test/');
+      await page.goto('http://robots.test/acheng/?mobile-preview=1');
       const entry = page.locator(`${width === 390 ? '.mobile-dock' : '#sectionNav'} [data-target="robot-monitor"]`);
       await entry.click();
+      assert.equal(new URL(page.url()).pathname,'/acheng/');
+      assert.equal(new URL(page.url()).searchParams.get('section'),'robot-monitor');
+      assert.equal(new URL(page.url()).searchParams.get('mobile-preview'),'1');
       await page.getByText('今日原始机器人条目').waitFor();
       assert.equal(selectedRange,'30');
       await page.getByRole('img',{name:'机器人产业总热度曲线，单位分'}).waitFor();
@@ -91,6 +100,17 @@ async function main() {
       await page.getByText('3.28 / 100',{exact:true}).waitFor();
       await page.getByRole('link',{name:'合成证据与测试链接'}).waitFor();
       assert.equal(await page.getByRole('link',{name:'合成证据与测试链接'}).getAttribute('href'),'https://www.example.com/synthetic');
+      const refresh = page.getByRole('button',{name:'刷新本页',exact:true});
+      await page.waitForLoadState('networkidle');
+      apiRequests.length = 0;
+      await Promise.all([
+        page.waitForResponse(response=>new URL(response.url()).pathname==='/api/robots'),
+        refresh.click(),
+      ]);
+      await refresh.waitFor();
+      assert.equal(await date.inputValue(),'2026-12-25');
+      assert.equal(selectedRange,'7');
+      assert(apiRequests.every(request=>request.startsWith('/api/robots')), 'robot refresh read an unrelated section');
       await page.getByText('查看 1 个来源').click();
       assert.equal(await page.getByText(/HTTP 429/).count(),1);
       await page.getByText('当前分类规则 v1').click();
@@ -98,9 +118,49 @@ async function main() {
       await page.getByRole('button',{name:'保存新版本'}).click();
       await page.getByText('v2 已保存，2026-12-27 起生效。').waitFor();
       assert.deepEqual(saved,{anchors:['LeRobot'],categories:{},warning:150});
+
+      await page.reload({waitUntil:'networkidle'});
+      await page.getByRole('img',{name:'机器人产业总热度曲线，单位分'}).waitFor();
+      assert.equal(await entry.getAttribute('aria-current'),'page');
+      assert.equal(await refresh.count(),1);
+      const nav = page.locator('#sectionNav');
+      const ids = await nav.locator('[data-target]').evaluateAll(buttons=>buttons.map(button=>button.dataset.target));
+      assert.equal(ids.length,16);
+      for (const id of ids) {
+        const board = nav.locator(`[data-target="${id}"]`);
+        await board.click();
+        assert.equal(await board.getAttribute('aria-current'),'page');
+        assert.equal(new URL(page.url()).searchParams.get('section'),id==='global' ? null : id);
+        assert.equal(await refresh.count(),1);
+      }
+      for (const [id, endpoint] of [
+        ['china','/api/items'],
+        ['watch-events','/api/watch-events'],
+        ['model-mr','/api/model-mr/status'],
+        ['blogger-library','/api/blogger-library/status'],
+      ]) {
+        await nav.locator(`[data-target="${id}"]`).click();
+        await page.waitForLoadState('networkidle');
+        apiRequests.length = 0;
+        await Promise.all([
+          page.waitForResponse(response=>new URL(response.url()).pathname===endpoint),
+          refresh.click(),
+        ]);
+        await refresh.waitFor();
+        assert(apiRequests.length>0 && apiRequests.every(request=>request.split('?')[0]===endpoint),
+          `${id} refreshed unrelated endpoints: ${apiRequests}`);
+        if (id === 'china') {
+          assert.deepEqual(apiRequests.map(request=>new URL(request,page.url()).searchParams.get('topic')),['中国财经']);
+        }
+        assert.equal(new URL(page.url()).searchParams.get('section'),id);
+      }
+      await page.reload({waitUntil:'networkidle'});
+      assert.equal(await nav.locator('[data-target="blogger-library"]').getAttribute('aria-current'),'page');
+      await page.goto('http://robots.test/acheng/?section=unknown');
+      await nav.locator('[data-target="global"][aria-current="page"]').waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
       assert.deepEqual(errors,[]);
-      console.log(`Robot monitor navigation, range, evidence, read failures and keyword editing passed at ${width}px`);
+      console.log(`Current-section refresh, 16 navigation entries and robot monitoring passed at ${width}px`);
       await page.close();
     }
   } finally {

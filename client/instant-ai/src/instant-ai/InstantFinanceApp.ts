@@ -57,6 +57,7 @@ export class InstantFinanceApp {
   private readonly bloggerPanel = new BloggerPanel();
   private readonly robotPanel = new RobotPanel();
   private readonly sectionItems = new Map<string, FinanceItem[]>();
+  private readonly sectionRefreshes = new Map<string, Promise<void>>();
   private latestItems: FinanceItem[] = [];
   private instantHotItems: FinanceItem[] = [];
   private activeSectionId = 'global';
@@ -109,7 +110,8 @@ export class InstantFinanceApp {
     }
     this.renderShell();
     this.createPanels();
-    this.selectSection(this.activeSectionId, false);
+    const section = new URLSearchParams(window.location.search).get('section');
+    this.selectSection(NAV_SECTIONS.find((entry) => entry.id === section)?.id ?? 'global', false);
     this.bindEvents();
     await this.refresh();
     void this.refreshPushButton();
@@ -200,6 +202,14 @@ export class InstantFinanceApp {
     grid.append(this.modelMrPanel.element);
     grid.append(this.bloggerPanel.element);
     grid.append(this.robotPanel.element);
+    grid.querySelectorAll('.finance-panel > .panel-header').forEach((header) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'panel-refresh';
+      button.textContent = '刷新本页';
+      button.addEventListener('click', () => void this.refreshCurrentSection(button));
+      header.append(button);
+    });
   }
 
   private bindEvents(): void {
@@ -227,7 +237,7 @@ export class InstantFinanceApp {
       }
       const navButton = target.closest<HTMLElement>('[data-target]');
       if (navButton?.dataset.target) {
-        this.selectSection(navButton.dataset.target);
+        this.navigateToSection(navButton.dataset.target);
         return;
       }
       const action = target.closest<HTMLElement>('[data-action]')?.dataset.action;
@@ -343,14 +353,18 @@ export class InstantFinanceApp {
     this.renderLogin(status);
   }
 
+  private navigateToSection(sectionId: string): void {
+    if (!NAV_SECTIONS.some((section) => section.id === sectionId)) return;
+    const url = new URL(window.location.href);
+    if (sectionId === 'global') url.searchParams.delete('section');
+    else url.searchParams.set('section', sectionId);
+    // A notification link should not reopen its article after selecting a section.
+    url.searchParams.delete('item');
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
+    this.selectSection(sectionId);
+  }
+
   private selectSection(sectionId: string, resetViewport = true): void {
-    if (
-      !this.panels.has(sectionId)
-      && sectionId !== ROBOT_SECTION.id
-      && sectionId !== WATCH_SECTION.id
-      && sectionId !== MODEL_MR_SECTION.id
-      && sectionId !== BLOGGER_SECTION.id
-    ) return;
     this.activeSectionId = sectionId;
 
     this.root.querySelectorAll<HTMLElement>('[data-target]').forEach((button) => {
@@ -388,6 +402,71 @@ export class InstantFinanceApp {
     }
   }
 
+  private async refreshCurrentSection(button: HTMLButtonElement): Promise<void> {
+    const sectionId = this.activeSectionId;
+    button.disabled = true;
+    button.textContent = '刷新中…';
+    button.setAttribute('aria-busy', 'true');
+    try {
+      if (sectionId === ROBOT_SECTION.id) {
+        await this.robotPanel.refresh();
+      } else if (sectionId === MODEL_MR_SECTION.id || sectionId === BLOGGER_SECTION.id) {
+        const panel = sectionId === MODEL_MR_SECTION.id ? this.modelMrPanel : this.bloggerPanel;
+        panel.pauseRefresh();
+        await panel.refresh();
+      } else {
+        await this.refreshSectionData(sectionId);
+      }
+    } catch {
+      if (button.isConnected && sectionId === this.activeSectionId) {
+        this.toast('当前板块刷新失败，请稍后重试。', true);
+      }
+    } finally {
+      button.disabled = false;
+      button.textContent = '刷新本页';
+      button.removeAttribute('aria-busy');
+    }
+  }
+
+  private refreshSectionData(sectionId: string): Promise<void> {
+    const pending = this.sectionRefreshes.get(sectionId);
+    if (pending) return pending;
+    const request = this.loadSectionData(sectionId).finally(() => this.sectionRefreshes.delete(sectionId));
+    this.sectionRefreshes.set(sectionId, request);
+    return request;
+  }
+
+  private async loadSectionData(sectionId: string): Promise<void> {
+    if (sectionId === WATCH_SECTION.id) {
+      this.watchPanel.render(await instantApi.watchEvents(), this.translationEnabled);
+    } else {
+      const section = SECTIONS.find((entry) => entry.id === sectionId);
+      const panel = this.panels.get(sectionId);
+      if (!section || !panel) return;
+      let items: FinanceItem[];
+      if (sectionId === 'global') {
+        const [status, latest, hot, translationStatus] = await Promise.all([
+          instantApi.status(), instantApi.items('', '', 120), instantApi.hot(40), instantApi.translationStatus(),
+        ]);
+        if (!panel.element.isConnected) return;
+        this.translationStatus = translationStatus;
+        this.latestItems = latest;
+        this.instantHotItems = this.selectInstantHotItems(latest, hot);
+        this.reconcileCompletedTitles(this.instantHotItems);
+        this.renderStatus(status);
+        this.updateTranslationButton();
+        this.renderTicker(this.instantHotItems);
+        items = latest;
+      } else {
+        items = await instantApi.items(section.topic || '', '', 36);
+      }
+      this.sectionItems.set(sectionId, items);
+      this.reconcileCompletedTitles(items);
+      panel.render(items, this.translationEnabled);
+    }
+    if (sectionId === 'global' || sectionId === this.activeSectionId) this.titleTranslator.observe();
+  }
+
   private async refresh(showErrors = true): Promise<void> {
     this.refreshVisibleLibrary();
     if (this.activeSectionId === ROBOT_SECTION.id) void this.robotPanel.refresh();
@@ -395,39 +474,31 @@ export class InstantFinanceApp {
     this.refreshingNews = true;
     this.lastRefreshStartedAt = Date.now();
     try {
-      const [status, latest, hot, translationStatus] = await Promise.all([
-        instantApi.status(), instantApi.items('', '', 120), instantApi.hot(40), instantApi.translationStatus(),
-      ]);
-      this.translationStatus = translationStatus;
-      this.latestItems = latest;
-      this.instantHotItems = this.selectInstantHotItems(latest, hot);
-      this.renderStatus(status);
-      this.updateTranslationButton();
       // Show news and start its visible-title observer without waiting for
       // unrelated watch/video modules to finish loading.
-      this.sectionItems.set('global', latest);
-      this.renderCurrentItems();
+      await this.refreshSectionData('global');
       try {
-        this.watchPanel.render(await instantApi.watchEvents(), this.translationEnabled);
-        this.titleTranslator.observe();
+        await this.refreshSectionData(WATCH_SECTION.id);
       } catch (error) {
         this.watchPanel.setError(error instanceof Error ? error.message : '重点事件读取失败');
       }
       await Promise.all(SECTIONS.map(async (section) => {
-        const panel = this.panels.get(section.id);
-        if (!panel) return;
+        if (section.id === 'global') return;
         try {
-          const items = section.id === 'global' ? latest : await instantApi.items(section.topic || '', '', 36);
-          this.sectionItems.set(section.id, items);
+          await this.refreshSectionData(section.id);
         } catch (error) {
-          panel.setError(error instanceof Error ? error.message : '栏目读取失败');
+          if (!this.sectionItems.has(section.id)) {
+            this.panels.get(section.id)?.setError(error instanceof Error ? error.message : '栏目读取失败');
+          }
         }
       }));
-      this.renderCurrentItems();
       if (this.translationEnabled) void this.translateVisible(false);
     } catch (error) {
-      this.required('#healthText').textContent = '资讯数据核心未连接';
-      if (showErrors) this.toast(error instanceof Error ? error.message : '刷新失败', true);
+      const healthText = this.root.querySelector('#healthText');
+      if (healthText) {
+        healthText.textContent = '资讯数据核心未连接';
+        if (showErrors) this.toast(error instanceof Error ? error.message : '刷新失败', true);
+      }
     } finally {
       this.refreshingNews = false;
     }

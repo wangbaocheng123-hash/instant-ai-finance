@@ -202,6 +202,9 @@ img { display: block; }
 .library-connection { display: flex; align-items: center; gap: 5px; }
 .library-connection button { background: #fff; color: #263e6b; padding: 5px 9px; cursor: pointer; }
 .panel-count { min-width: 29px; padding: 3px 5px; border: 1px solid #d6dde5; border-radius: 5px; color: #667085; text-align: center; font-size: 11px; font-weight: 500; }
+.panel-refresh { flex: 0 0 auto; min-height: 34px; padding: 0 9px; border: 1px solid #c8d8e9; border-radius: 5px; background: #fff; color: #263e6b; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.panel-refresh:hover:not(:disabled) { background: #edf4fc; }
+.panel-refresh:disabled { color: #667085; cursor: wait; }
 .activity-badge { padding: 3px 5px; border-radius: 4px; color: #fff; background: var(--panel-accent); font-size: 10px; font-weight: 700; animation: badge-pulse 1.2s ease-out 2; }
 .activity-badge.hidden { display: none; }
 @keyframes badge-pulse { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--panel-accent) 18%, transparent); } }
