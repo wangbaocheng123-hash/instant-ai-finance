@@ -12,6 +12,7 @@ async function main() {
       const page = await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
       const errors = [];
       const apiRequests = [];
+      let statusError=false;
       let selectedRange = null;
       let selectedReport = null;
       let saved = null;
@@ -36,6 +37,18 @@ async function main() {
         if (url.pathname.startsWith('/api/')) apiRequests.push(url.pathname + url.search);
         const state = {required:true,authenticated:true};
         if (url.pathname === '/api/auth/status') return route.fulfill({json:state});
+        if (url.pathname === '/api/topics') {
+          assert.equal(route.request().postDataJSON().action,'watch_status');
+          if(statusError)return route.fulfill({status:503,json:{error:'unavailable'}});
+          const now=1798272000;
+          return route.fulfill({json:{now,watches:[
+            {id:'1',q:'机器人',mode:'news',scope:'search',active:true,minutes:30,due:now+300,end:now-1500,job:'a',state:'done',
+             news:{total:2,ok:2,cached:0,hits:4}},
+            {id:'2',q:'黄金',mode:'dy',price:true,active:true,minutes:15,due:now+120,end:now-780,job:'b',state:'done',
+             dy:{online:false,complete:1,total:2}},
+            {id:'3',q:'<img src=x>',mode:'both',active:false,minutes:60,job:null},
+          ]}});
+        }
         if (url.pathname === '/api/robots') {
           selectedRange = url.searchParams.get('days');
           return route.fulfill({json:{state:'ok',today:'2026-12-26',fixed_version:'fixed-v1',
@@ -81,12 +94,18 @@ async function main() {
       assert.equal(new URL(page.url()).searchParams.get('mobile-preview'),'1');
       await page.getByText('今日原始机器人条目').waitFor();
       assert.equal(selectedRange,'30');
-      await page.getByRole('img',{name:'机器人产业总热度曲线，单位分'}).waitFor();
+      await page.getByRole('img',{name:'机器人产业综合热度曲线，单位分'}).waitFor();
       assert.equal(await page.locator('.robot-activity-score').textContent(),'6.85 / 100');
       assert.equal(await page.locator('.robot-opinion-legend').getByText('黑客新闻科技热榜',{exact:true}).count(),4);
       assert.equal(await page.locator('.robot-opinion-legend').getByText('GitHub Trending',{exact:true}).count(),0);
       await page.locator('.ro-canvas canvas').press('ArrowLeft');
-      assert.match(await page.locator('.ro-quote').textContent(),/1\.1245/);
+      assert.equal(await page.locator('.ro-fund,.ro-quote,.ro-watch img').count(),0);
+      const watchItems=page.locator('.rw-item');
+      await watchItems.nth(2).waitFor();
+      assert.match(await watchItems.nth(0).textContent(),/机器人.*等待下轮.*新闻搜索监测中.*近 24 小时相关 4 篇.*下次/s);
+      assert.match(await watchItems.nth(1).textContent(),/黄金.*等待连接.*看多 .*看空.*1.2 位已查完.*采集器未连接/s);
+      assert.match(await watchItems.nth(2).textContent(),/已暂停/);
+      assert.doesNotMatch(await watchItems.nth(2).textContent(),/下次/);
       assert.match(await page.locator('.ro-day h3').textContent(),/12\/25/);
       await page.locator('.ro-canvas canvas').press('ArrowRight');
       await page.locator('.ro-metrics [data-metric="1"]').click();
@@ -117,7 +136,7 @@ async function main() {
       await refresh.waitFor();
       assert.equal(await date.inputValue(),'2026-12-25');
       assert.equal(selectedRange,'7');
-      assert(apiRequests.every(request=>request.startsWith('/api/robots')), 'robot refresh read an unrelated section');
+      assert(apiRequests.every(request=>request.startsWith('/api/robots') || request==='/api/topics'), 'robot refresh read an unrelated section');
       await page.getByText('查看 1 个来源').click();
       assert.equal(await page.getByText(/HTTP 429/).count(),1);
       await page.getByText('当前分类规则 v1').click();
@@ -127,9 +146,16 @@ async function main() {
       assert.deepEqual(saved,{anchors:['LeRobot'],categories:{},warning:150});
 
       await page.reload({waitUntil:'networkidle'});
-      await page.getByRole('img',{name:'机器人产业总热度曲线，单位分'}).waitFor();
+      await page.getByRole('img',{name:'机器人产业综合热度曲线，单位分'}).waitFor();
       assert.equal(await entry.getAttribute('aria-current'),'page');
       assert.equal(await refresh.count(),1);
+      statusError=true;
+      await refresh.click();
+      await page.locator('.rw-time.rw-error').waitFor({timeout:4000});
+      assert.doesNotMatch(await page.locator('.rw-list').textContent(),/监测中|等待下轮/);
+      statusError=false;
+      await refresh.click();
+      await page.locator('.rw-item.ok').first().waitFor({timeout:4000});
       const nav = page.locator('#sectionNav');
       const ids = await nav.locator('[data-target]').evaluateAll(buttons=>buttons.map(button=>button.dataset.target));
       assert.equal(ids.length,16);

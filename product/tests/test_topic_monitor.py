@@ -107,6 +107,55 @@ class Topics(unittest.TestCase):
         self.assertEqual((alt["total"],alt["complete"],alt["silent"]),(0,1,1))
         self.assertIsNone(self.m.worker({"action":"claim"})["job"])
 
+    def test_watch_status_is_saved_schedule_not_query_or_local_completion(self):
+        status = lambda: self.m.dispatch(dict(action="watch_status"))["watches"]
+        self.run_job(q="单次")
+        self.assertEqual(status(), [])
+        j = self.run_job(2, action="watch", q="黄金", price=True, minutes=15)
+        self.assertEqual(status()[0]["state"], "pending")
+        with self.m.open(True) as db:
+            db.execute("UPDATE jobs SET state='done'")
+        w, = status()
+        self.assertEqual((w["job"], w["minutes"], w["mode"], w["price"]), (j["id"], 15, "dy", True))
+        self.assertEqual((w["dy"]["online"], w["dy"]["complete"], w["dy"]["total"]), (False, 0, 2))
+        self.assertNotIn("news", w)
+        self.assertNotIn("同名", json.dumps(w, ensure_ascii=False))
+        self.send(j, 0, [])
+        self.assertEqual(status()[0]["dy"]["complete"], 1)
+        self.assertTrue(status()[0]["dy"]["online"])
+        self.m.dispatch(dict(action="toggle", id=j["watch"], active=False))
+        self.assertIsNone(status()[0]["due"])
+        self.m.dispatch(dict(action="toggle", id=j["watch"], active=True))
+        self.assertIsNotNone(status()[0]["due"])
+        self.assertEqual(len(self.m.catalog()["history"]), 2)
+        # Paused jobs can age out of history without deleting the schedule.
+        self.m.cleanup(int(time.time()) + 31*86400)
+        self.assertIsNone(status()[0]["job"])
+
+    def test_watch_status_latest_run_per_schedule_and_cached_sources(self):
+        first = self.run_job(action="watch", q="旧主题")
+        w = self.run_job(action="watch", q="机器人", replace=first["watch"], mode="both",
+                         platforms={"douyin_hot":""}, scope="all")
+        self.run_job(q="一次性")
+        with self.m.open(True) as db:
+            db.execute("UPDATE results SET state='cached' WHERE job=?", (w["id"],))
+            db.execute("UPDATE results SET state='ok' WHERE job=? AND key IN ('archive','google')", (w["id"],))
+            db.execute("INSERT INTO platform_results VALUES(?, 'douyin_hot','failed','',?)",(w["id"],self.now))
+            db.execute("INSERT INTO aggregates VALUES(?,?,0)", (w["id"], json.dumps({"total":0})))
+            db.execute("UPDATE jobs SET created=?, state='done'", (self.now,))
+        item, = Monitor(self.path).watch_status(self.now)["watches"]
+        self.assertEqual((item["q"], item["job"], item["dy"]["total"]), ("机器人", w["id"], 1))
+        counts = item["news"]
+        self.assertEqual((counts["ok"], counts["hits"], counts["total"]-counts["cached"]), (1, 0, 2))
+
+    def test_sentiment_price_synonyms_require_clear_author_stance(self):
+        cfg = dict(price=True, target="黄金", horizon="")
+        for text, expected in [("我看多黄金", "看涨"), ("我个人看空黄金", "看跌"),
+                               ("我不看空黄金", "未明"), ("我看多还是看空黄金？", "未明"),
+                               ("据报道我看空黄金", "未明"), ("我看多铜", "未明")]:
+            self.assertEqual(dy.opinion(text, cfg), expected)
+        self.assertEqual(dy.opinion("我看多黄金", dict(cfg, price=False)), "未明")
+
     def test_subscription_group_and_history(self):
         group=self.m.dispatch(dict(action="group",name="测试",authors=self.authors[:2]))
         w=self.run_job(2,action="watch",group=group["id"])

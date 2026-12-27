@@ -118,27 +118,14 @@ class DashboardTests(unittest.TestCase):
             self.topics.refresh_robot_news(STAMP)
             self.assertEqual([call.args[1] for call in fetch.call_args_list], ["google"])
 
-    def test_official_nav_is_separate_and_retained_on_bad_response(self):
-        row = dict(navDate="2026-12-25", netValue="1.2345", growthRate="-1.23", shortName="易方达国证机器人产业ETF")
-        rows = [row]
-
-        def getter(host, url, **kwargs):
-            self.assertEqual(host, "api.efunds.com.cn")
-            if url.endswith("robots.txt"):
-                return dict(status=200, body=b"User-agent: *\nAllow: /")
-            self.assertEqual(json.loads(kwargs["query_body"])["fundCode"], "159530")
-            return dict(status=200, body=json.dumps(dict(status=1, data=dict(data=rows, total=len(rows)))).encode())
-
-        fund = next(feed for feed in robot_sources.FEEDS if feed.adapter == "efunds")
-        with patch.object(monitor, "FEEDS", (fund,)):
-            monitor._ingest_feeds(self.file, NOW, getter)
-            rows.append(row)
-            monitor._ingest_feeds(self.file, NOW+timedelta(hours=7), getter)
+    def test_retired_etf_is_not_requested_or_shown_and_history_survives(self):
+        key = "efunds-159530"
+        self.assertNotIn(key, [feed.key for feed in robot_sources.FEEDS])
+        with monitor.connect(self.file, write=True) as db:
+            monitor._source(db, key, "旧净值", "https://example.org/", "fund", "external", "zh", "中国", STAMP)
+            db.execute("INSERT INTO series VALUES(?,?,?,?,?,?)", (key, DAY, "nav", 1.2, STAMP, "https://example.org/"))
         view = self.view()
-        self.assertTrue(next(s for s in view["sources"] if s["key"] == fund.key)["error"])
-        self.assertEqual(view["fund"], [dict(day="2026-12-25", nav=1.2345, nav_change=-1.23)])
-        self.assertEqual(view["external"], [])
-        for wrong in (dict(shortName="其他ETF"), dict(netValue="NaN"), dict(navDate="2027-01-01")):
-            rows[:] = [dict(row, **wrong)]
-            with self.assertRaises(ValueError):
-                robot_sources.fund_history(NOW, getter)
+        self.assertNotIn("fund", view)
+        self.assertNotIn(key, json.dumps(view))
+        with monitor.connect(self.file) as db:
+            self.assertEqual(db.execute("SELECT value FROM series WHERE src=?", (key,)).fetchone()[0], 1.2)

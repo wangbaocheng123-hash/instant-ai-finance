@@ -22,6 +22,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, version TEXT, cfg TEXT, start INTEGER, end INTEGER,
  created INTEGER, state TEXT, watch TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created);
+CREATE INDEX IF NOT EXISTS jobs_by_watch ON jobs(watch,created);
 CREATE TABLE IF NOT EXISTS watches(id TEXT PRIMARY KEY, cfg TEXT, minutes INTEGER, active INTEGER, due INTEGER);
 CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY,name TEXT,authors TEXT);
 CREATE TABLE IF NOT EXISTS results(job TEXT, key TEXT, state TEXT, note TEXT, done INTEGER, count INTEGER,
@@ -170,12 +171,50 @@ class Monitor:
         db.executemany("INSERT OR IGNORE INTO headlines VALUES(?,?,?,?,?,?,?,?)", values)
         db.executemany("INSERT OR IGNORE INTO hits VALUES(?,?)", ((key,v[0]) for v in values))
 
+    def watch_status(self, now):
+        """One snapshot of saved schedules and their latest run. No discovery or collection."""
+        watches = []
+        with self.open() as db:
+            online = dy.online(db, now)
+            rows = db.execute("""SELECT w.*, j.id AS job, j.state, j.end, a.summary
+                FROM watches w LEFT JOIN jobs j ON j.rowid=(
+                    SELECT rowid FROM jobs WHERE watch=w.id ORDER BY created DESC,rowid DESC LIMIT 1)
+                LEFT JOIN aggregates a ON a.job=j.id ORDER BY w.active DESC, w.rowid DESC""")
+            for row in rows:
+                cfg, job = json.loads(row["cfg"]), row["job"]
+                item = dict(id=row["id"], q=cfg["q"], mode=cfg["mode"], scope=cfg["scope"],
+                            price=cfg["price"], target=cfg["target"], active=bool(row["active"]),
+                            days=cfg["days"], minutes=row["minutes"], due=row["due"] if row["active"] else None,
+                            job=job, state=row["state"], end=row["end"])
+                if cfg["mode"] != "dy":
+                    # Do not count a local archive read as a successful live request.
+                    states = [r[0] for r in db.execute("""SELECT state FROM results
+                              WHERE job=? AND key!='archive'""", (job,))]
+                    boards = [r[0] for r in db.execute("SELECT state FROM platform_results WHERE job=?", (job,))]
+                    total = len(states) + len(cfg.get("platforms", {}))
+                    states.extend(boards)
+                    item["news"] = dict(total=total, ok=states.count("ok"), cached=states.count("cached"),
+                                        hits=json.loads(row["summary"]).get("total") if row["summary"] else None)
+                if cfg["mode"] != "news":
+                    # Local job completion only reflects local reads. Use the actual author scans.
+                    scans = list(db.execute("""SELECT status,expires FROM dy.scans s
+                               JOIN dy.requests r ON r.scan=s.id WHERE r.job=?""", (job,)))
+                    item["dy"] = dict(total=len(cfg["authors"]), online=online,
+                                      complete=sum(r["status"] == "complete" for r in scans),
+                                      partial=sum(r["status"] == "partial" for r in scans),
+                                      failed=sum(r["status"] == "failed" for r in scans),
+                                      collecting=any(r["expires"] > now and r["status"] != "complete" for r in scans))
+                watches.append(item)
+        return dict(now=now, watches=watches)
+
     def dispatch(self, p):
         op, now = p.get("action"), int(time.time())
         if op in ("channels","channel_save","channel_remove","channel_check","channel_feed"):
             return channels.command(self,p,now)
         if op == "plan":
             return news.plan(p)
+        if op == "watch_status":
+            return self.watch_status(now)
         if op == "catalog":
             return self.catalog()
         if op == "view":

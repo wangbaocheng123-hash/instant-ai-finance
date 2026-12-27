@@ -14,12 +14,23 @@ async function main(){
   const errors=[];
   page.setDefaultTimeout(5000);
   page.on('pageerror',e=>errors.push(String(e)));
-  let requestCount=0;
+  let requestCount=0, saved;
+  const latest={id:'test-id',q:jobs[0].cfg.q,job:jobs[0].id,active:true,scope:'search',mode:'news',minutes:60,state:'done',
+    due:1798295000,end:1798291400,news:{total:2,ok:2,cached:0,hits:0}};
   const channels=JSON.parse(fs.readFileSync(path.join(out,'channels.json'),'utf8'));
   await page.route('http://topic.test/**',async r=>{
     const u=new URL(r.request().url());
     if(u.pathname==='/api/topics'){
       const p=r.request().postDataJSON();
+      if(p.action==='watch_status')return r.fulfill({json:{now:1798292345,watches:saved?[saved,latest]:[latest]}});
+      if(p.action==='watch'){
+        assert.equal(p.q,'黄金');
+        assert.equal(p.mode,'dy');
+        assert.equal(p.price,true);
+        assert.equal(p.authors.length,1);
+        saved={...latest,mode:'dy',id:'gold',q:'黄金',job:jobs[1].id,news:null,dy:{total:1,complete:0,online:false}};
+        return r.fulfill({json:{...jobs[1],watch:'gold',cfg:{...jobs[1].cfg,q:p.q,mode:p.mode,price:true}}});
+      }
       if(p.action==='channels')return r.fulfill({json:channels});
       if(p.action==='channel_feed'){
         const row=channels.items.find(i=>i.id===p.id);
@@ -139,6 +150,24 @@ async function main(){
   await action('plan').click();
   await tm.locator('dialog input[name="aliases"]').waitFor();
   await action('close').click();
+  // Topic status stays available even if the robot chart did not load.
+  await page.locator('.rw-item[data-watch="test-id"]').click();
+  await page.waitForFunction(id=>new URL(location.href).searchParams.get('query')===id,jobs[0].id);
+  assert.equal(requestCount,2);
+  await q.fill('抖音博主情绪对黄金看空还是看热监测');
+  await action('sentiment').click();
+  await tm.locator('textarea').fill('TEST1,测试博主');
+  await action('apply-group').click();
+  assert.equal(await q.inputValue(),'黄金');
+  await action('watch').click();
+  await tm.locator("dialog [data-tm=subscribe]").first().waitFor();
+  assert.equal(await tm.locator('dialog [data-tm=subscribe]').count(),1);
+  await action('subscribe').click();
+  await tm.locator('.tm-watch-strip [data-watch="gold"]').waitFor();
+  await q.fill('机器人新草稿');
+  assert.match(await tm.locator('.tm-watch-strip').textContent(),/黄金.*抖音博主情绪.*等待连接/);
+  assert.doesNotMatch(await tm.locator('.tm-watch-strip').textContent(),/新草稿/);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
   assert.deepEqual(errors,[]);
   console.log('topic browser OK',width);
   await page.close();

@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from . import database
 from .paths import LIBRARY_ROOT
 from . import robot_opinion, robot_platforms, robot_youtube, topic_douyin, topic_news, topic_platforms
-from .robot_sources import fund_history, EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, fetch, parse_entries, parse_series, read_baidu_hotlist, read_bluesky, read_hotlist, robots_allowed, source_url
+from .robot_sources import EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, fetch, parse_entries, parse_series, read_baidu_hotlist, read_bluesky, read_hotlist, robots_allowed, source_url
 from .rules import clean_text, normalized_url
 
 ZONE = ZoneInfo("Asia/Shanghai")
@@ -491,9 +491,6 @@ def _collect_feed(feed, prior, now, getter):
         robots = int(robots_allowed(url, getter=getter))
     if not robots:
         return robots, url, {}, [], [], "robots.txt 禁止采集"
-    if feed.adapter == "efunds":
-        result, points = fund_history(now, getter)
-        return robots, feed.url, result, [], points, None
     host = urlsplit(url).hostname
     # Parameters give a new date range for pageviews on each successful run.
     snapshot = feed.channel in robot_platforms.SNAPSHOT_CHANNELS
@@ -579,9 +576,8 @@ def _ingest_feeds(path, now, getter):
                     seen += inserted
                     related += matched
                 for day, metric, value in rows:
-                    db.execute("""INSERT INTO series VALUES(?,?,?,?,?,?)
-                        ON CONFLICT(src,day,metric) DO UPDATE SET value=excluded.value,seen=excluded.seen
-                        WHERE excluded.src='efunds-159530' AND series.value<>excluded.value""", (feed.key, day, metric, value, at, url))
+                    db.execute("INSERT OR IGNORE INTO series VALUES(?,?,?,?,?,?)",
+                               (feed.key, day, metric, value, at, url))
             failures = prior["failures"] + 1 if failure else 0
             retry = min(1440, max(feed.minutes, 10 * 2 ** min(failures, 7)))
             next_at = now + timedelta(minutes=retry if failure else feed.minutes)
@@ -867,7 +863,7 @@ def view(days: int, *, path=None, now=None):
         series = {scope: [point for day, point in values.items() if day >= start]
                   for scope, values in by_scope.items()}
         sources = []
-        for row in db.execute("SELECT * FROM sources ORDER BY cohort,key"):
+        for row in db.execute("SELECT * FROM sources WHERE key!='efunds-159530' ORDER BY cohort,key"):
             source = {key: row[key] for key in ("key","name","url","channel","cohort","language","region",
                                                 "enabled_at","checked","last_ok","next_at","error","seen","relevant")}
             if row["error"]:
@@ -943,12 +939,7 @@ def view(days: int, *, path=None, now=None):
             point["partial"] = point.get("partial", False) or point["platforms"] < expected
             point["score"] = round(point["score"], 4)
         external = [dict(row) for row in db.execute(
-            "SELECT * FROM series WHERE day>=? ORDER BY day,src,metric", (start,))]
-        fund = {}
-        for item in external:
-            if item["src"] == "efunds-159530":
-                fund.setdefault(item["day"], {"day": item["day"]})[item["metric"]] = item["value"]
-        external = [row for row in external if row["src"] != "efunds-159530"]
+            "SELECT * FROM series WHERE src!='efunds-159530' AND day>=? ORDER BY day,src,metric", (start,))]
         local_dates = [day for day in fixed if day < today and fixed[day]["heat"] is not None]
         last = max(local_dates, default=None)
         hot_alert = ({"day": last, "heat": fixed[last]["heat"], "baseline": 100, "threshold": rules["warning"]}
@@ -963,7 +954,7 @@ def view(days: int, *, path=None, now=None):
                 "started": metadata.get("started"), "last_tick": metadata.get("last_tick"),
                 "fixed_version": FIXED_VERSION, "fixed_sources": sorted(FIXED_KEYS),
                 "version": version, "rules": rules, "rule_history": rule_history,
-                "today_points": today_points, "series": series, "fund": list(fund.values()), "external": external, "sources": sources,
+                "today_points": today_points, "series": series, "external": external, "sources": sources,
                 "hotlist": [hotlist[day] for day in sorted(hotlist)], "hot_details": hot_details,
                 "hot_platforms": hot_platforms, "opinion": robot_opinion.snapshot(db, start),
                 "platform_sources": platform_sources, "restricted_platforms": restricted_sources,

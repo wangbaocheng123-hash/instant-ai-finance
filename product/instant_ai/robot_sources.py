@@ -6,7 +6,7 @@ import math
 import re
 from html.parser import HTMLParser
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.robotparser import RobotFileParser
@@ -36,12 +36,7 @@ GDELT_QUERY = urlencode({
     "query": '("humanoid robot" OR "industrial robot" OR "robotics")',
     "mode": "TimelineVolRaw", "format": "json", "timespan": "1month",
 })
-FUND_URL = "https://www.efunds.com.cn/fund/159530.shtml"
-NAV_URL = "https://api.efunds.com.cn/xcowch/front/fund/nav"
-BEIJING = timezone(timedelta(hours=8))
 FEEDS = (
-    Feed("efunds-159530", "易方达国证机器人产业 ETF · 单位净值", FUND_URL,
-         "fund", "external", "zh", "中国", 360, "efunds"),
     Feed("ieee-spectrum", "IEEE Spectrum 全栏目", "https://spectrum.ieee.org/feeds/feed.rss",
          "public", "fixed", "en", "美国", 30),
     Feed("open-robotics", "Open Robotics 社区", "https://discourse.openrobotics.org/latest.rss",
@@ -92,8 +87,8 @@ FIXED_KEYS = frozenset(EXISTING_FIXED) | {f.key for f in FEEDS if f.cohort == "f
 FIXED_VERSION = "fixed-v1"
 
 
-def fetch(host: str, url: str, *, etag: str = "", last_modified: str = "", query_body=None) -> dict:
-    return _fetch_official_channel(url, etag=etag, last_modified=last_modified, query_body=query_body,
+def fetch(host: str, url: str, *, etag: str = "", last_modified: str = "") -> dict:
+    return _fetch_official_channel(url, etag=etag, last_modified=last_modified,
                                    exact_hosts=frozenset({host}))
 
 
@@ -123,45 +118,7 @@ def robots_allowed(url: str, getter=fetch) -> bool:
     return parser.can_fetch(agent, url)
 
 
-def fund_history(now, getter):
-    """Query the issuer's public historical NAV table. Dates are disclosure dates in China."""
-    end = now.astimezone(BEIJING).date()
-    start = end - timedelta(days=366)
-    request = dict(fundCode="159530", pageIndex=0, pageSize=367, siteID="1",
-                   startDate=start.isoformat(), endDate=end.isoformat())
-    result = getter("api.efunds.com.cn", NAV_URL, query_body=json.dumps(request).encode())
-    value = json.loads(result["body"])
-    if (result["status"] != 200 or not isinstance(value, dict) or value.get("status") != 1
-            or not isinstance(value.get("data"), dict)):
-        raise ValueError("fund history unavailable")
-    rows = value["data"]["data"]
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 367 or value["data"]["total"] != len(rows):
-        raise ValueError("incomplete NAV table")
-    seen = set()
-    points = []
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("shortName"), str):
-            raise ValueError("invalid NAV row")
-        day = date.fromisoformat(row["navDate"])
-        if (day in seen or not start <= day <= end or "易方达国证机器人产业" not in row["shortName"]
-                or not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", str(row["netValue"]))):
-            raise ValueError("unexpected NAV entry")
-        nav = float(row["netValue"])
-        if not 0 < nav < 10000:
-            raise ValueError("invalid NAV")
-        points.append((day.isoformat(), "nav", nav))
-        if row.get("growthRate") is not None:
-            change = float(row["growthRate"])
-            if isinstance(row["growthRate"], bool) or not -100 <= change <= 100:
-                raise ValueError("invalid official daily change")
-            points.append((day.isoformat(), "nav_change", change))
-        seen.add(day)
-    return result, points
-
-
 def source_url(feed: Feed, now: datetime) -> str:
-    if feed.adapter == "efunds":
-        return NAV_URL
     if feed.adapter == "crossref":
         past = now.astimezone(UTC).date() - timedelta(days=7)
         query = urlencode({"query.bibliographic": "robotics humanoid robot",

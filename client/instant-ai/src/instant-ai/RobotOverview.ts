@@ -9,15 +9,13 @@ const short = (day:string) => day.slice(5).replace('-', '/');
 const fmt = (value?:number|null) => value == null ? '—' : value.toLocaleString('zh-CN', {maximumFractionDigits:2});
 const source = (url:string, label:string) => /^https?:\/\//i.test(url)
   ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>` : esc(label);
-const navUrl = 'https://www.efunds.com.cn/fund/159530.shtml';
 type Reading = number | undefined | null;
-type Trace = { day:string; values:Reading[]; incomplete:boolean[]; nav?:number; change?:number };
+type Trace = { day:string; values:Reading[]; incomplete:boolean[] };
 
 function timeline(data:RobotSnapshot, range:number):Trace[] {
   const heat = new Map(data.activity?.map(p=>[p.day,p]));
   const news = new Map(data.series?.expanded?.map(p=>[p.day,p]));
   const hot = new Map(data.hotlist?.map(p=>[p.day,p]));
-  const nav = new Map(data.fund?.map(p=>[p.day,p]));
   const discussion = new Map<string, {total:number; complete:number}>();
   for (const row of data.opinion?.days ?? []) {
     if (!row.observed || (row.posts == null && row.replies == null)) continue;
@@ -26,7 +24,7 @@ function timeline(data:RobotSnapshot, range:number):Trace[] {
     if (row.state === 'complete' && !row.issue && row.posts!=null && row.replies!=null) sum.complete++;
     discussion.set(row.day,sum);
   }
-  const first = [data.today, ...heat.keys(), ...discussion.keys(), ...hot.keys(), ...news.keys(), ...nav.keys()].sort()[0]!;
+  const first = [data.today, ...heat.keys(), ...discussion.keys(), ...hot.keys(), ...news.keys()].sort()[0]!;
   const end = Date.parse(data.today);
   const count = range || 1 + (end - Date.parse(first))/DAY;
   return Array.from({length:count}, (_, i) => {
@@ -34,8 +32,7 @@ function timeline(data:RobotSnapshot, range:number):Trace[] {
     const a = heat.get(day), n = news.get(day), h = hot.get(day), d = discussion.get(day);
     return {day, values:[a?.value,n?.effective,h?.topics,d?.total],
       incomplete:[a?.state !== 'complete', n?.state !== 'complete' && n?.state !== 'observed', day === data.today || !!h?.partial,
-        d?.complete !== data.opinion?.platforms.length],
-      nav:nav.get(day)?.nav, change:nav.get(day)?.nav_change};
+        d?.complete !== data.opinion?.platforms.length]};
   });
 }
 
@@ -47,28 +44,25 @@ function draw(canvas:HTMLCanvasElement, rows:Trace[], metric:number, selected:nu
   canvas.height = h*ratio;
   const ctx = canvas.getContext('2d')!;
   ctx.scale(ratio,ratio);
-  const fund = metric === -1;
-  const values = rows.map(row=>fund ? row.nav : row.values[metric]);
+  const values = rows.map(row=>row.values[metric]);
   const valid = values.filter((v):v is number=>v!=null);
-  const color = fund ? '#008882' : '#215ce2';
+  const color = '#215ce2';
   const volume = metric===0 && rows.some(row=>row.values[1]!=null);
-  const left = fund ? 43 : 38, right = w-(volume?38:19), top = 15, bottom = h-29;
+  const left = 38, right = w-(volume?38:19), top = 15, bottom = h-29;
   const x = (i:number) => rows.length===1 ? (left+right)/2 : left+(right-left)*i/(rows.length-1);
   const high = Math.max(...valid,0);
-  const low = fund && valid.length ? Math.floor(Math.min(...valid)*100)/100 : 0;
-  const ticks = fund ? 2 : 4;
+  const low = 0, ticks = 4;
   const raw=high/ticks;
   const scale=10**Math.floor(Math.log10(raw||1));
   const nice=([1,1.5,2,2.5,3,4,5,6,8,10].find(s=>s*scale>=raw)??10)*scale;
-  const step = fund ? Math.max(.01, Math.ceil((high-low)*100/ticks)/100)
-    : metric===0 ? Math.max(.01,nice) : Math.max(1,Math.ceil(nice));
+  const step = metric===0 ? Math.max(.01,nice) : Math.max(1,Math.ceil(nice));
   const y = (v:number) => bottom-(v-low)*(bottom-top)/(ticks*step);
   ctx.font = '12px Arial, sans-serif';
   ctx.fillStyle='#63738e';
   ctx.textAlign='right';
   for(let i=0;i<=ticks;i++){
     const val = low+i*step;
-    ctx.fillText(fund ? val.toFixed(2) : fmt(val),left-8,y(val)+4);
+    ctx.fillText(fmt(val),left-8,y(val)+4);
     ctx.fillStyle='#e5ebf3'; ctx.fillRect(left,y(val),right-left,1); ctx.fillStyle='#63738e';
   }
   const labels = Math.min(rows.length,Math.max(2,Math.floor(w/78)));
@@ -97,14 +91,14 @@ function draw(canvas:HTMLCanvasElement, rows:Trace[], metric:number, selected:nu
   let previous = -1;
   values.forEach((v,i)=>{
     if(v==null){
-      if(!fund || ![0,6].includes(new Date(rows[i]!.day).getUTCDay())) previous=-1;
+      previous=-1;
       return;
     }
-    const partial = !fund && rows[i]!.incomplete[metric];
+    const partial = rows[i]!.incomplete[metric];
     if(previous>=0){
       const before = y(values[previous]!);
       ctx.beginPath(); ctx.moveTo(x(previous),before); ctx.lineTo(x(i),y(v));
-      ctx.strokeStyle=color; ctx.lineWidth=fund ? 2 : 2.6; ctx.lineCap='round'; ctx.stroke();
+      ctx.strokeStyle=color; ctx.lineWidth=2.6; ctx.lineCap='round'; ctx.stroke();
       ctx.lineTo(x(i),bottom); ctx.lineTo(x(previous),bottom); ctx.closePath();
       ctx.fillStyle=fill; ctx.fill();
     }
@@ -115,11 +109,11 @@ function draw(canvas:HTMLCanvasElement, rows:Trace[], metric:number, selected:nu
     }
     previous=i;
   });
-  if(valid.length===1 && !fund && rows.length>1){
-    ctx.fillStyle='#526789'; ctx.fillText('仅 1 天有数据，待下一次日样本',w/2,h/2);
+  if(valid.length===1 && rows.length>1){
+    ctx.fillStyle='#526789'; ctx.fillText(metrics[metric]+'仅有 1 天，待连续采样',w/2,h/2);
   }
   if(!valid.length){
-    ctx.fillStyle='#526789'; ctx.fillText('该时段暂无可核对的样本',w/2,h/2);
+    ctx.fillStyle='#526789'; ctx.fillText(metrics[metric]+'暂无可核对的样本',w/2,h/2);
   }
   if(selected>=0){
     const at = x(selected);
@@ -136,7 +130,7 @@ function draw(canvas:HTMLCanvasElement, rows:Trace[], metric:number, selected:nu
   canvas.onpointermove = e=>{
     const i=indexAt(e.clientX-canvas.getBoundingClientRect().left);
     const v=values[i];
-    canvas.title=rows[i]!.day+' · '+(v==null ? '缺数' : fund ? v.toFixed(4)+' 元' : fmt(v)+units[metric]);
+    canvas.title=rows[i]!.day+' · '+(v==null ? '缺数' : fmt(v)+units[metric]);
   };
   canvas.onkeydown = e=>{
     if(e.key==='ArrowLeft' || e.key==='ArrowRight'){
@@ -149,12 +143,10 @@ function draw(canvas:HTMLCanvasElement, rows:Trace[], metric:number, selected:nu
 export class RobotOverview {
   readonly element = document.createElement('section');
   private chart = document.createElement('canvas');
-  private fund = document.createElement('canvas');
   private observer = new ResizeObserver(()=>this.paint());
   private rows:Trace[]=[];
   private selected = -1;
   private metric = 0;
-  private preferred?:number;
   private tab = 0;
   private snapshot!:RobotSnapshot;
   private opinion?:OpinionEvidence;
@@ -163,19 +155,15 @@ export class RobotOverview {
 
   constructor(private select:(day:string)=>void, private changeRange:(range:number)=>void,
               private open:(action:string)=>void) {
-    this.element.className='ro';
+    this.element.className='ro ro-waiting';
     this.element.innerHTML=`
       <div class="ro-grid">
         <section class="ro-block ro-chart">
-          <div class="ro-top"><h3>机器人产业热度与信息量</h3><div class="ro-ranges"></div></div>
+          <div class="ro-top"><h3>机器人产业综合热度</h3><div class="ro-ranges"></div></div>
           <div class="ro-metrics"></div>
           <div class="ro-line-label"></div>
           <div class="ro-canvas"></div>
           <div class="ro-note"></div>
-        </section>
-        <section class="ro-block ro-fund">
-          <div class="ro-top"><h3>易方达机器人 ETF <small>159530</small></h3>${source(navUrl,'易方达')}</div>
-          <div class="ro-quote"></div><div class="ro-nav"></div><div class="ro-nav-stats"></div>
         </section>
       </div>
       <section class="ro-block ro-day">
@@ -187,18 +175,15 @@ export class RobotOverview {
         <div class="ro-sources"></div>
       </section>`;
     this.chart.tabIndex=0;
-    this.fund.tabIndex=0;
-    for(const canvas of [this.chart,this.fund])canvas.setAttribute('role','img');
-    this.fund.setAttribute('aria-label','易方达机器人 ETF 单位净值，元');
+    this.chart.setAttribute('role','img');
     this.get('.ro-canvas').append(this.chart);
-    this.get('.ro-nav').append(this.fund);
     this.element.addEventListener('click',e=>{
       const target=(e.target as Element).closest('button')?.dataset;
       if(!target)return;
       if(target.range)this.changeRange(Number(target.range));
       if(target.open)this.open(target.open);
       if(target.metric){
-        this.preferred=this.metric=Number(target.metric);
+        this.metric=Number(target.metric);
         this.tab=[5,1,0,2][this.metric]!;
         this.update();
       }
@@ -208,16 +193,14 @@ export class RobotOverview {
   }
   hide(){this.observer.disconnect();}
   render(data:RobotSnapshot,range:number,day:string,ranges:[number,string][]){
+    this.element.classList.remove('ro-waiting');
     const firstLoad=!this.snapshot;
     this.snapshot=data;
     this.rows=timeline(data,range);
-    const validDays=this.rows.filter(r=>r.values[0]!=null).length;
-    this.metric=this.preferred ?? (validDays>=2 ? 0 : this.rows.some(r=>r.values[3]!=null) ? 3 : this.rows.some(r=>r.values[1]!=null) ? 1 : 0);
-    if(firstLoad || (this.preferred==null && this.tab===2 && this.metric===0))this.tab=[5,1,0,2][this.metric]!;
+    if(firstLoad)this.tab=5;
     this.get('.ro-ranges').innerHTML=ranges.map(([d,name])=>
       `<button data-range="${d}" aria-pressed="${range===d}">${name}</button>`).join('');
     this.observer.observe(this.chart);
-    this.observer.observe(this.fund);
     this.day(day);
   }
   day(day:string){
@@ -227,7 +210,7 @@ export class RobotOverview {
       this.get('.ro-sources').textContent=day+' 无可追溯的归档数据';
       this.get('.ro-day h3 small').textContent=short(day);
       this.get('.ro-line-label').textContent=day+' · 早于首条记录，可在图中另选日期';
-      for(const part of ['.ro-metrics','.ro-note','.ro-quote','.ro-nav-stats'])this.get(part).replaceChildren();
+      for(const part of ['.ro-metrics','.ro-note'])this.get(part).replaceChildren();
       this.paint();
       return;
     }
@@ -247,7 +230,6 @@ export class RobotOverview {
   private paint(){
     if(!this.rows.length)return;
     draw(this.chart,this.rows,this.metric,this.selected,this.pick);
-    draw(this.fund,this.rows,-1,this.selected,this.pick);
   }
   private update(){
     const row=this.rows[this.selected];
@@ -260,13 +242,13 @@ export class RobotOverview {
       return `<button data-metric="${i}" aria-pressed="${this.metric===i}"><span>${label}</span>
         <strong class="${i===0?'robot-activity-score':''}">${fmt(v)}<small>${v==null?'':unit}</small></strong></button>`;
     }).join('');
-    this.chart.setAttribute('aria-label',this.metric===0?'机器人产业总热度曲线，单位分':metrics[this.metric]+'逐日曲线，单位'+units[this.metric]);
+    this.chart.setAttribute('aria-label',this.metric===0?'机器人产业综合热度曲线，单位分':metrics[this.metric]+'逐日曲线，单位'+units[this.metric]);
     const state=day===this.snapshot.today?'实时累计':row.incomplete[this.metric]?'部分样本':'已归档';
     this.get('.ro-line-label').innerHTML=`<b>${this.metric===0 && this.rows.some(r=>r.values[1]!=null)?'热度（分）<i></i>新闻（篇）':metrics[this.metric]+'（'+units[this.metric]+'）'}</b>
       <span><button data-step="-1" aria-label="前一天" ${this.selected===0?'disabled':''}>‹</button>
       ${esc(day)} · ${row.values[this.metric]==null?'缺数':state}
       <button data-step="1" aria-label="后一天" ${this.selected===this.rows.length-1?'disabled':''}>›</button></span>`;
-    const sparse=this.rows.filter(r=>r.values[0]!=null).length<2;
+    const sparse=this.metric===0 && this.rows.filter(r=>r.values[0]!=null).length<2;
     const notes=[
       `新闻占比 ${p?.news_share==null?'—':fmt(p.news_share)+'%'} · 平台平均占比 ${p?.platform_share==null?'—':fmt(p.platform_share)+'%'}`,
       '扩展新闻按标题与链接去重，含题材检索命中的报道。',
@@ -276,16 +258,8 @@ export class RobotOverview {
     const note=this.get('.ro-note');
     const expanded=note.querySelector('details')?.open;
     note.innerHTML=`<details ${expanded?'open':''}><summary>${sparse?'综合热度不足两天 · ':''}${notes[this.metric]} <b>口径</b></summary>
-      <p>综合热度 = 固定新闻占比 × 50% + 平台平均占比 × 50%。固定新闻为 CNBC 两路与 IEEE Spectrum，机器人报道 ${fmt(p?.news_count)} / ${fmt(p?.news_total)} 篇。平台覆盖 ${fmt(p?.platform_count)} / ${fmt(p?.platform_total)}，各自按匹配条目除以观测位置后等权平均。新增第三方热榜、定向检索、博主和基金只供对照。</p>
-      <p>灰柱按右轴展示扩展新闻篇数，不纳入热度公式。按北京时间归档。空心点表示当日累计或覆盖有限，缺数断线。点击图或用方向键选日期。</p></details>`;
-    const quote=this.rows.slice(0,this.selected+1).reverse().find(r=>r.nav!=null);
-    const change=quote?.change;
-    this.get('.ro-quote').innerHTML=`<span>单位净值（元） · ${quote?esc(quote.day):'暂无披露'}</span>
-      <div><strong>${quote?.nav?.toFixed(4)??'—'}</strong>
-      <b class="${change==null?'':change>0?'ro-up':change<0?'ro-down':''}">${change==null?'—':(change>0?'+':'')+change.toFixed(2)+'%'}</b> 日涨跌</div>`;
-    const nav=this.rows.flatMap(r=>r.nav==null?[]:[r.nav]);
-    this.get('.ro-nav-stats').innerHTML=`<span>区间最高 <b>${nav.length?Math.max(...nav).toFixed(4):'—'}</b></span>
-      <span>区间最低 <b>${nav.length?Math.min(...nav).toFixed(4):'—'}</b></span>`;
+      <p>综合热度 = 固定新闻占比 × 50% + 平台平均占比 × 50%。固定新闻为 CNBC 两路与 IEEE Spectrum，机器人报道 ${fmt(p?.news_count)} / ${fmt(p?.news_total)} 篇。平台覆盖 ${fmt(p?.platform_count)} / ${fmt(p?.platform_total)}，各自按匹配条目除以观测位置后等权平均。第三方热榜、定向检索和博主观点单独统计。</p>
+      <p>灰柱按右轴展示去重后的扩展新闻篇数，含题材抓取中匹配机器人的报道，不改变蓝线权重。按北京时间归档。空心点表示当日累计或覆盖有限，缺数断线。点击图或用方向键选日期。</p></details>`;
     this.get('.ro-day h3 small').textContent=short(day);
     this.sources();
     this.paint();

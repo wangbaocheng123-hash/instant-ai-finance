@@ -212,6 +212,8 @@ def opinion(text, cfg):
         return labels[-1]
     if any(w and w.casefold() not in text.casefold() for w in [cfg["target"], cfg["horizon"]]):
         return labels[-1]
+    if cfg["price"]:
+        text = text.replace("看多", "看涨").replace("看空", "看跌")
     found = [label for label in labels[:-1] if re.search(r"(?:我|本人|个人)(?:认为|判断|预计|明确|仍然|依然)?[^。！\n]{0,32}" + label, text)]
     return found[0] if len(found) == 1 else labels[-1]
 

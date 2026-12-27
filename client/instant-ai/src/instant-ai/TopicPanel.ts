@@ -1,3 +1,4 @@
+import { watchKind } from './WatchStatus';
 import {instantApi} from './api';
 import {bars, btn, cards, chart, delay, dt, empty, esc, icon, num, pct, type Point} from './TopicCharts';
 import './topic.css';
@@ -75,6 +76,7 @@ export class TopicPanel {
       </header>
       <div class="tm-body">
         <div class="tm-mobile">${btn('new','＋ 新查询')}${btn('history','历史查询')}${btn('watches','持续监测')}${btn('sources','来源与口径')}</div>
+        <div class="tm-watch-strip" aria-label="已保存监测" hidden></div>
         <form class="tm-search">
           <label>${icon('search')}<input type="search" placeholder="输入事件、人物、企业、行业或一句话" aria-label="自由题材" maxlength="120" required autocomplete="off"></label>
           ${btn('plan',icon('filter')+'检索条件')}${btn('watch',icon('watch')+'持续监测','','tm-soft')}
@@ -88,6 +90,9 @@ export class TopicPanel {
           ${btn('authors',icon('people')+'选择博主','','tm-authors')}
           ${btn('platforms',icon('layers')+'平台通道','','tm-platforms')}
           <span class="tm-state" role="status"></span>
+        </div>
+        <div class="tm-sentiment" hidden>
+          <button type="button" data-tm="sentiment"></button>
         </div>
         <div class="tm-custom" hidden>${input('start','起始时间','','datetime-local')}${input('end','截止时间','','datetime-local')} 北京时间</div>
         <div class="tm-options" hidden>
@@ -104,7 +109,7 @@ export class TopicPanel {
       const b=(e.target as Element).closest<HTMLElement>('[data-tm]');
       if(b) void this.action(b.dataset.tm!,b.dataset.key||'').catch(err=>this.error(err));
     });
-    this.q.oninput=()=>{this.setLocation();this.follow=false;this.editor={};this.savedEnd='';this.cancel();this.active=null;this.render();};
+    this.q.oninput=()=>{this.setLocation();this.follow=false;this.watching='';this.editor={};this.savedEnd='';this.cancel();this.active=null;this.render();};
     this.field('days').onchange=()=>{
       this.el('.tm-custom').hidden=this.days!==0;
       this.savedEnd='';
@@ -144,6 +149,14 @@ export class TopicPanel {
     const message=err instanceof Error?err.message:'连接失败，请重试';
     const spot=this.dialog.open?this.el('.tm-dialog .tm-error'):this.el('.tm-msg');
     if(spot) spot.textContent=message;
+  }
+  openWatch(id?:string, job?:string|null){
+    this.follow=!!id;
+    if(id && job){
+      void this.read(job,true).catch(e=>this.error(e));
+    }else{
+      void this.action('manage','').catch(e=>this.error(e));
+    }
   }
   openRobotQuery(day:string, authors:boolean){
     void this.action('new','');
@@ -245,7 +258,8 @@ export class TopicPanel {
       if(job.cfg.mode!=='both')this.tab=job.cfg.mode;
       this.setLocation(job.id);
       this.follow=watch;
-      if(watch) this.watching=job.watch;
+      this.watching=watch?job.watch:'';
+      if(watch)this.element.dispatchEvent(new Event('watch-changed'));
       this.render();this.schedule();
       void this.loadCatalog().catch(e=>this.error(e));
     }catch(e){
@@ -265,6 +279,7 @@ export class TopicPanel {
     const finished=this.active && this.active.state !== 'done' && job.state==='done';
     this.active=job;this.setLocation(job.id);this.render();this.schedule();
     if(finished)this.element.dispatchEvent(new Event('topic-complete'));
+    if(job.watch && (finished || job.state==='failed'))this.element.dispatchEvent(new Event('watch-changed'));
   }
   private restore(c:Config){
     this.q.value=c.q;this.platforms=c.platforms||{};
@@ -326,6 +341,21 @@ export class TopicPanel {
     }
     if(op==='history')return this.modal('历史查询',`<div class="tm-history">${this.history(150)}</div>`);
     if(op==='load'){this.follow=false;this.dialog.close();await this.read(k,true);return;}
+    if(op==='sentiment'){
+      this.dialog.close();
+      this.cancel();this.setLocation();this.follow=false;this.active=null;this.watching='';this.savedEnd='';
+      if(this.goldIntent()){
+        this.q.value='黄金';this.editor={};
+        this.field('target').value='';this.field('horizon').value='';
+      }
+      if(this.val('mode')!=='both' || this.q.value==='黄金')this.field('mode').value='dy';
+      this.tab='dy';
+      this.field('price').checked=true;
+      this.render();
+      await this.loadCatalog();
+      this.authors();
+      return;
+    }
     if(op==='authors')return this.authors();
     if(op==='platforms'){
       const defs=[['youtube','YouTube','频道 ID（UC 开头），留空用独立搜索密钥'],['facebook','Facebook','数字主页 ID，需另外授权主页读取'],['xiaohongshu','小红书','用户 ID，需已授权的笔记订阅'],['kuaishou','快手','主页 ID，需已授权的作品订阅'],['weibo','微博','留空读热搜，填用户 ID 读授权订阅']];
@@ -391,7 +421,7 @@ export class TopicPanel {
         ${input('regionEdit','标题含地点',this.val('region'))}
         ${input('eventEdit','事件发生时间 · 北京时间，有可靠出处时填写',this.val('event'),'datetime-local')}
         ${input('targetEdit','观点目标',this.val('target'))}${input('horizonEdit','期限',this.val('horizon'))}
-        <label><input type="checkbox" name="priceEdit" ${this.field('price').checked?'checked':''}>价格预测</label>
+        <label><input type="checkbox" name="priceEdit" ${this.field('price').checked?'checked':''}>博主看多 / 看空</label>
         <label><input type="checkbox" name="repliesEdit" ${this.field('replies').checked?'checked':''}>计入有作者标记的本人回复</label>
         <footer>${btn('apply-plan','应用并抓取','','tm-primary')}</footer>`);
       return;
@@ -403,12 +433,17 @@ export class TopicPanel {
       for(const name of ['price','replies'])this.field(name).checked=this.field(name+'Edit').checked;
       this.dialog.close();await this.run();return;
     }
-    if(op==='watch'||op==='watches'){
+    if(op==='watch'||op==='watches'||op==='manage'){
       await this.loadCatalog();
-      const watches=this.catalog.watches.map(w=>`<article><b>${esc(w.cfg.q)}</b> · 每 ${w.minutes} 分钟 · ${w.active?'下次 '+dt(w.due):'已暂停'}
+      const watches=this.catalog.watches.map(w=>`<article><b>${esc(w.cfg.q)}</b> · ${watchKind(w.cfg.mode,w.cfg.scope)} · 每 ${w.minutes} 分钟 · ${w.active?'下次 '+dt(w.due):'已暂停'}
         <footer>${btn('edit-watch','查看 / 编辑',w.id)}${btn('toggle',w.active?'暂停':'恢复',w.id)}</footer></article>`).join('');
-      this.modal('持续监测',`${this.q.value.trim()?`<p>当前题材 · ${esc(this.q.value)}。按所选渠道和滚动时间窗运行。</p>
+      const mode=this.val('mode');
+      const kind=watchKind(mode,this.val('scope'));
+      const authors=mode==='news'?'':(this.field('price').checked?' · 看多 / 看空':' · 支持 / 反对')+' · '+this.selected.length+' 位博主';
+      const suggest=mode==='news' && this.goldIntent();
+      this.modal('持续监测',`${op!=='manage' && this.q.value.trim()?`<p>${esc(this.q.value)} · ${kind}${authors}。按滚动时间窗运行。</p>
         ${!this.days?'<label>单次日期已选，持续监测改用<select name="rolling"><option value="1">近 24 小时</option><option value="7">近 7 日</option><option value="30">近 30 日</option></select></label>':''}
+        ${suggest?btn('sentiment','改为「黄金」抖音博主看多 / 看空监测，选择博主 ›'):''}
         <label>监测频率<select name="freq">${options([15,30,60,180,360,720,1440].map(m=>[String(m),'每 '+m+' 分钟']),String(this.catalog.watches.find(w=>w.id===this.watching)?.minutes||60))}</select></label>
         <footer>${this.watching?btn('subscribe','替换当前监测',this.watching):''}${btn('subscribe',this.watching?'另存为新监测':'开始持续监测','','tm-primary')}</footer>`:'<p>输入题材后可创建监测。单次查询不会自动订阅。</p>'}${watches}`);
       return;
@@ -426,7 +461,8 @@ export class TopicPanel {
     }
     if(op==='toggle'){
       await this.call('toggle',{id:k,active:!this.catalog.watches.find(w=>w.id===k)?.active});
-      return this.action('watches','');
+      this.element.dispatchEvent(new Event('watch-changed'));
+      return this.action('manage','');
     }
     if(op==='edit-watch'){
       this.follow=true;this.dialog.close();this.watching=k;
@@ -477,7 +513,15 @@ export class TopicPanel {
   private ranges(){
     return `<div class="tm-tabs tm-range">${['1','7','30','0'].map((k,i)=>btn('days',['24 小时','7 日','30 日','自选'][i]!,k,this.days===Number(k)?'on':'')).join('')}</div>`;
   }
+  private goldIntent(){
+    const q=this.q.value.trim();
+    return /^(黄金|金价)$/.test(q) || (/黄金|金价/.test(q) && /抖音|博主|情绪|看[多空涨跌热]/.test(q));
+  }
   private render(){
+    const suggestion=this.el('.tm-sentiment');
+    suggestion.hidden=!this.q.value.trim() || (!this.goldIntent() && this.val('mode')==='news') || this.field('price').checked && this.val('mode')!=='news';
+    this.el('[data-tm=sentiment]').textContent=this.goldIntent()?'按「黄金」监测抖音博主看多 / 看空，选择博主 ›':
+      '按看多 / 看空监测，选择抖音博主 ›';
     const j=this.active, dy=this.tab==='dy';
     this.channels.result(!!j);
     this.el('.tm-authors').innerHTML=icon('people')+(this.selected.length?this.selected.length+' 位博主':'选择博主');

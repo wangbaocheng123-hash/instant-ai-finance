@@ -1,3 +1,4 @@
+import { WatchStatus } from './WatchStatus';
 import { RobotOverview } from './RobotOverview';
 import type { TopicPanel } from './TopicPanel';
 import './robot-research.css';
@@ -88,7 +89,6 @@ export interface RobotSnapshot {
   activity?: RobotActivityPoint[];
   series?: Record<string, DatePoint[]>;
   external?: Array<{ src: string; day: string; metric: string; value: number; seen: string; url: string }>;
-  fund?: Array<{day:string; nav:number; nav_change?:number}>;
   hotlist?: Array<{ day: string; partial?:boolean; score: number; hours: number; observations: number; topics: number; best_rank: number | null }>;
   hot_platforms?: PlatformHotDay[];
   platform_sources?: SnapshotSource[];
@@ -114,7 +114,7 @@ const METRICS: [Metric, string][] = [
   ['gdelt','全球媒体数据库报道量'], ['views','英文维基百科阅读量'],
 ];
 const RANGES: [number,string][] = [[7,'7日'],[20,'20日'],[30,'30日'],[90,'90日'],[182,'半年'],[365,'一年'],[0,'全部']];
-const CHANNELS: Record<string,string> = { 'instant-ai':'即时 AI', topic:'题材抓取', fund:'基金披露', public:'公开订阅', professional:'专业来源',
+const CHANNELS: Record<string,string> = { 'instant-ai':'即时 AI', topic:'题材抓取', public:'公开订阅', professional:'专业来源',
   database:'国际新闻数据库', attention:'关注度辅助', hotlist:'平台热榜', 'popular-list':'公开热门列表', 'trending-search':'地区搜索趋势', search:'主动检索' };
 const STAGES: Record<string,string> = { preprint:'预印本', verified_release:'官方开源发布', expectation:'规划或预期',
   commercial_claim:'经营进展报道待核', verified_industry_report:'IFR 官方产业经营统计', reported:'报道线索' };
@@ -149,6 +149,7 @@ export class RobotPanel {
   private readonly badge = el('span', '等待采集', 'panel-count');
   private readonly chartHost = el('div', undefined, 'robot-chart');
   private readonly overview = new RobotOverview(day=>this.selectDay(day), range=>this.setRange(range), action=>this.openTopics(action));
+  private readonly watches:WatchStatus;
   private readonly tools = el('details', undefined, 'ro-tools');
   private readonly analysis = el('div');
   private readonly gpt = new RobotGptPanel();
@@ -168,6 +169,12 @@ export class RobotPanel {
   private zoom = 0;
 
   constructor(private topics:TopicPanel) {
+    this.watches=new WatchStatus(topics.element.querySelector<HTMLElement>('.tm-watch-strip')!, (id,job)=>{
+      this.openTopics('restore');
+      topics.openWatch(id,job);
+    });
+    this.overview.element.querySelector('.ro-grid')!.append(this.watches.element);
+    topics.element.addEventListener('watch-changed',()=>this.watches.refresh());
     this.opinion.onEvidence = data => this.overview.social(data);
     this.tools.append(el('summary','采集管理 · 新闻、博主与持续监测'), topics.element);
     this.tools.ontoggle = () => {
@@ -185,7 +192,6 @@ export class RobotPanel {
     header.append(title, this.badge);
     this.analysis.append(el('p','正在读取监测数据…'));
     this.body.append(this.overview.element, this.tools, this.analysis);
-    this.overview.element.hidden = true;
     this.element.append(header, this.body);
   }
 
@@ -213,6 +219,7 @@ export class RobotPanel {
       this.opinion.hide();
       this.inspectEvidence = undefined;
     }
+    this.watches.show(active);
     if(this.tools.open)this.topics.show(active);
     if (!active) this.chartObserver?.disconnect();
     else void this.refresh();
@@ -222,6 +229,7 @@ export class RobotPanel {
     if (!this.active || document.visibilityState === 'hidden' || (this.busy && !force)) return;
     // Refresh may run on app resume. Preserve any open keyword editor.
     if (!force && this.body.querySelector('form:focus-within')) return;
+    if(force)this.watches.refresh();
     if(force && this.tools.open)void this.topics.refresh();
     const request = ++this.request;
     this.busy = true;
@@ -231,7 +239,7 @@ export class RobotPanel {
       if(!data.today)throw new Error('统计日期缺失');
       if(this.day===this.snapshot?.today)this.day=data.today;
       this.snapshot = data;
-      this.badge.textContent = data.state === 'starting' ? '首次采集中' : data.state === 'stale' ? '更新延迟' : '监测运行中';
+      this.badge.textContent = data.state === 'starting' ? '首次采集中' : data.state === 'stale' ? '更新延迟' : '产业采集正常';
       this.render();
     } catch {
       if (request !== this.request || !this.active) return;
@@ -259,7 +267,6 @@ export class RobotPanel {
     if (!data) return;
     this.chartObserver?.disconnect();
     this.analysis.replaceChildren();
-    this.overview.element.hidden=false;
     if(!this.day || this.day>data.today || (this.range && Date.parse(data.today)-Date.parse(this.day)>=this.range*86400000))this.day=data.today;
     this.overview.render(data,this.range,this.day,RANGES);
     if (data.state === 'starting') {
