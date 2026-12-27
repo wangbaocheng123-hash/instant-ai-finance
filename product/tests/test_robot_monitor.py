@@ -170,6 +170,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(request("GET", "/api/robots?days=7")[0],401)
                 self.assertEqual(request("GET", "/api/robots/evidence?day=2026-12-26")[0],401)
                 self.assertEqual(request("GET", "/api/robots/opinion/evidence?day=2026-12-26")[0],401)
+                self.assertEqual(request("GET", "/api/robots/youtube")[0],401)
                 self.assertEqual(request("GET", "/api/internal/robot-monitor-diagnostics")[0],200)
                 self.assertEqual(request("GET", "/api/internal/robot-monitor-diagnostics",
                     headers={"X-Forwarded-Proto":"https"})[0],404)

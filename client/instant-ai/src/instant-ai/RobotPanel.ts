@@ -1,4 +1,4 @@
-import { RobotOpinionPanel, type OpinionSnapshot, type PlatformHotDay } from "./RobotOpinionPanel.js";
+import { RobotOpinionPanel, type OpinionSnapshot, type PlatformHotDay, type SnapshotSource, type RestrictedPlatform } from "./RobotOpinionPanel.js";
 import { RobotGptPanel } from "./RobotGptPanel.js";
 import { instantApi } from './api.js';
 
@@ -73,8 +73,11 @@ export interface RobotSnapshot {
   external?: Array<{ src: string; day: string; metric: string; value: number; seen: string; url: string }>;
   hotlist?: Array<{ day: string; score: number; hours: number; observations: number; topics: number; best_rank: number | null }>;
   hot_platforms?: PlatformHotDay[];
+  platform_sources?: SnapshotSource[];
+  restricted_platforms?: RestrictedPlatform[];
+  youtube_configured?: boolean;
   opinion?: OpinionSnapshot;
-  hot_details?: Array<{ src: string; title: string; url: string; best_rank: number; hours: number }>;
+  hot_details?: Array<{ src: string; name?: string; title: string; url: string; best_rank: number; hours: number }>;
   sources?: Source[];
   highlights?: Evidence[];
   latest_heat?: DatePoint | null;
@@ -94,7 +97,7 @@ const METRICS: [Metric, string][] = [
 ];
 const RANGES: [number,string][] = [[7,'7日'],[20,'20日'],[30,'30日'],[90,'90日'],[182,'半年'],[365,'一年'],[0,'全部']];
 const CHANNELS: Record<string,string> = { 'instant-ai':'即时 AI', public:'公开订阅', professional:'专业来源',
-  database:'国际新闻数据库', attention:'关注度辅助', hotlist:'公开科技热榜', search:'主动检索' };
+  database:'国际新闻数据库', attention:'关注度辅助', hotlist:'平台热榜', 'popular-list':'公开热门列表', 'trending-search':'地区搜索趋势', search:'主动检索' };
 const STAGES: Record<string,string> = { preprint:'预印本', verified_release:'官方开源发布', expectation:'规划或预期',
   commercial_claim:'经营进展报道待核', verified_industry_report:'IFR 官方产业经营统计', reported:'报道线索' };
 const SHOW_STATE: Record<string,string> = { ok:'正常', error:'暂停或异常', pending:'待检查', stale:'更新延迟',
@@ -454,7 +457,7 @@ export class RobotPanel {
     const list = el('ul', undefined, 'robot-list');
     for (const item of data.hot_details || []) {
       const row = el('li');
-      row.append(link(item.url,item.title), el('small', `${item.src === 'hn-top' ? 'Hacker News' : item.src === 'baidu-top' ? '百度热搜' : 'Bluesky'} · 最高第 ${item.best_rank} 名 · 观测上榜 ${item.hours} 小时段`));
+      row.append(link(item.url,item.title), el('small', `${item.src === 'hn-top' ? 'Hacker News' : item.src === 'baidu-top' ? '百度热搜' : item.name || item.src} · 最高第 ${item.best_rank} 名 · 观测上榜 ${item.hours} 小时段`));
       list.append(row);
     }
     section.append(list, el('p','榜单只记录已观测的公开排名。搜索只计实际返回并核对的条目。'));

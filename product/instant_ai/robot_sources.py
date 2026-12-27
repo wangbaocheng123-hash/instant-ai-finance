@@ -27,6 +27,9 @@ class Feed:
     region: str
     minutes: int
     adapter: str = "rss"
+    platform: str = ""
+    scope: str = ""
+    geo: str = ""
 
 
 GDELT_QUERY = urlencode({
@@ -49,11 +52,23 @@ FEEDS = (
     Feed("moveit-releases", "MoveIt 2 官方版本", "https://api.github.com/repos/moveit/moveit2/releases?per_page=15",
          "professional", "professional", "en", "", 1440, "github"),
     Feed("hn-top", "Hacker News 科技热榜前 12", "https://hacker-news.firebaseio.com/v0/topstories.json",
-         "hotlist", "external", "en", "", 60, "hn"),
+         "hotlist", "external", "en", "", 60, "hn", "Hacker News", "科技首页榜单前 12"),
     Feed("baidu-top", "百度实时热搜前 50", "https://top.baidu.com/board?tab=realtime",
-         "hotlist", "external", "zh", "中国", 60, "baidu"),
+         "hotlist", "external", "zh", "中国", 60, "baidu", "百度热搜", "实时公开榜单前 50"),
     Feed("bluesky-top", "Bluesky 公共热榜前 12", "https://public.api.bsky.app/xrpc/app.bsky.unspecced.getTrendingTopics?limit=12",
-         "hotlist", "external", "多语言", "", 60, "bluesky"),
+         "hotlist", "external", "多语言", "", 60, "bluesky", "Bluesky", "公共热榜接口前 12"),
+    Feed("toutiao-top", "今日头条热榜", "https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc",
+         "hotlist", "external", "zh", "中国", 60, "toutiao", "今日头条", "公开榜单前 50 个条目"),
+    Feed("v2ex-hot", "V2EX 公开热门话题", "https://www.v2ex.com/api/topics/hot.json",
+         "popular-list", "external", "zh", "中国", 60, "v2ex", "V2EX", "公开热门话题接口返回的最近样本"),
+    Feed("github-trending", "GitHub Trending 每日榜", "https://github.com/trending?since=daily",
+         "popular-list", "external", "多语言", "全球", 60, "github-trending", "GitHub Trending", "每日热门仓库公开列表"),
+    *(Feed(f"gtrends-{geo.lower()}", f"Google Trends {region}热门搜索",
+           f"https://trends.google.com/trending/rss?geo={geo}",
+           "trending-search", "external", language, region, 60, "google-trends",
+           region, "地区 Trending now 公开 RSS 返回的检索词", geo)
+      for geo, region, language in (("US", "美国", "en"), ("JP", "日本", "ja"), ("KR", "韩国", "ko"),
+                                     ("DE", "德国", "de"), ("TW", "台湾地区", "zh"))),
     Feed("hn-search", "HN 搜索机器人相关讨论",
          "https://hn.algolia.com/api/v1/search_by_date?query=robotics&tags=story&hitsPerPage=12",
          "search", "search", "en", "", 60, "algolia"),

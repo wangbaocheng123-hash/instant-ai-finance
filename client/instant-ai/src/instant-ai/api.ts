@@ -1,4 +1,4 @@
-import type { OpinionEvidence } from "./RobotOpinionPanel.js";
+import type { OpinionEvidence, YoutubeSnapshot } from "./RobotOpinionPanel.js";
 import type { RobotGptSnapshot } from "./RobotGptPanel.js";
 import type { RobotEvidencePage, RobotRules, RobotSnapshot } from "./RobotPanel.js";
 import type {
@@ -58,6 +58,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const instantApi = {
   robotSnapshot: (days: number) => request<RobotSnapshot>(`/api/robots?days=${days}`),
+  robotYoutube: () => request<YoutubeSnapshot>('/api/robots/youtube', { signal: AbortSignal.timeout(32_000) }),
   robotOpinionEvidence: (day: string) => request<OpinionEvidence>(`/api/robots/opinion/evidence?day=${encodeURIComponent(day)}`),
   robotEvidence: (day: string, offset: number) => request<RobotEvidencePage>(`/api/robots/evidence?day=${encodeURIComponent(day)}&offset=${offset}`),
   robotGpt: (days: number, day?: string, revision?: number) => {

@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from . import database
 from .paths import LIBRARY_ROOT
-from . import robot_opinion
+from . import robot_opinion, robot_platforms, robot_youtube
 from .robot_sources import EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, fetch, parse_entries, parse_series, read_baidu_hotlist, read_bluesky, read_hotlist, robots_allowed, source_url
 from .rules import clean_text, normalized_url
 
@@ -376,13 +376,14 @@ def _collect_feed(feed, prior, now, getter):
         return robots, url, {}, [], [], "robots.txt 禁止采集"
     host = urlsplit(url).hostname
     # Parameters give a new date range for pageviews on each successful run.
-    conditional = {} if feed.adapter == "wikimedia" or feed.channel == "hotlist" else {
+    snapshot = feed.channel in robot_platforms.SNAPSHOT_CHANNELS
+    conditional = {} if feed.adapter == "wikimedia" or snapshot else {
         "etag": prior.get("etag") or "", "last_modified": prior.get("modified") or "",
     }
     response = getter(host, url, **conditional)
     if response["status"] == 304:
-        if feed.channel == "hotlist":
-            raise ValueError("ranked snapshot was not returned")
+        if snapshot:
+            raise ValueError("platform snapshot was not returned")
         return robots, url, response, [], [], None
     if response["status"] != 200:
         raise ValueError("unexpected HTTP response")
@@ -395,6 +396,11 @@ def _collect_feed(feed, prior, now, getter):
         return robots, url, response, read_bluesky(response["body"]), [], None
     if feed.adapter == "baidu":
         return robots, url, response, read_baidu_hotlist(response["body"]), [], None
+    if feed.adapter == "google-trends":
+        return robots, url, response, robot_platforms.read_google_trends(response["body"], feed.geo), [], None
+    adapter = robot_platforms.PUBLIC_SNAPSHOT_READERS.get(feed.adapter)
+    if adapter:
+        return robots, url, response, adapter(response["body"]), [], None
     if feed.cohort == "external":
         series = parse_series(feed, response["body"], now)
         if not series:
@@ -434,16 +440,17 @@ def _ingest_feeds(path, now, getter):
             _mark_hour(db, feed.key, now, not failure)
             seen = related = 0
             if not failure and response["status"] == 200:
-                if feed.channel == "hotlist":
+                if feed.channel in robot_platforms.SNAPSHOT_CHANNELS:
                     hour = now.astimezone(ZONE).strftime("%Y-%m-%dT%H")
                     _, rule = _rules(db, day_of(now))
-                    seen = len(entries)
-                    db.execute("INSERT OR IGNORE INTO hotlist_snapshots VALUES(?,?,?,?)",
-                               (feed.key, hour, day_of(now), seen))
-                    for rank, item_id, title, item_url in entries:
-                        if classify(title, "", rule, feed.key, feed.cohort)["relevant"]:
-                            related += db.execute("INSERT OR IGNORE INTO hotlist VALUES(?,?,?,?,?,?,?)",
-                                (feed.key, hour, day_of(now), item_id, rank, title, item_url)).rowcount
+                    snapshot_added = db.execute("INSERT OR IGNORE INTO hotlist_snapshots VALUES(?,?,?,?)",
+                                                (feed.key, hour, day_of(now), len(entries))).rowcount
+                    if snapshot_added:
+                        seen = len(entries)
+                        for rank, item_id, title, item_url in entries:
+                            if classify(title, "", rule, feed.key, feed.cohort)["relevant"]:
+                                related += db.execute("INSERT OR IGNORE INTO hotlist VALUES(?,?,?,?,?,?,?)",
+                                    (feed.key, hour, day_of(now), item_id, rank, title, item_url)).rowcount
                     entries = []
                 for item in entries:
                     inserted, matched = _observe(db, source=feed.key, cohort=feed.cohort, identity=item.source_item_id,
@@ -457,7 +464,7 @@ def _ingest_feeds(path, now, getter):
             failures = prior["failures"] + 1 if failure else 0
             retry = min(1440, max(feed.minutes, 10 * 2 ** min(failures, 7)))
             next_at = now + timedelta(minutes=retry if failure else feed.minutes)
-            if not failure and feed.channel == "hotlist":
+            if not failure and feed.channel in robot_platforms.SNAPSHOT_CHANNELS:
                 next_at = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
             headers = {k.lower(): v for k, v in response.get("headers", {}).items()}
             db.execute("""UPDATE sources SET checked=?,last_ok=COALESCE(?,last_ok),next_at=?,failures=?,error=?,
@@ -720,32 +727,44 @@ def view(days: int, *, path=None, now=None):
             source["success_rate"] = round(100 * ratio[1] / ratio[0], 1) if ratio[0] else None
             source["unit"] = "最近七天有记录的小时"
             sources.append(source)
-        hot_details = [dict(row) for row in db.execute("""SELECT src,title,url,MIN(rank) AS best_rank,
-            COUNT(*) AS hours FROM hotlist WHERE day=? GROUP BY src,item ORDER BY best_rank LIMIT 12""", (today,))]
+        snapshots = db.execute("SELECT 1 FROM sqlite_master WHERE name='hotlist_snapshots' AND type='table'").fetchone()
+        hot_details = [dict(row) for row in db.execute("""SELECT h.src,s.name,h.title,h.url,MIN(h.rank) AS best_rank,
+            COUNT(*) AS hours FROM hotlist h JOIN sources s ON s.key=h.src AND s.channel='hotlist'
+            JOIN hotlist_snapshots f ON f.src=h.src AND f.hour=h.hour WHERE h.day=?
+            GROUP BY h.src,h.item ORDER BY best_rank LIMIT 12""", (today,))] if snapshots else []
         hot_platforms = []
-        snapshot_table = db.execute("SELECT 1 FROM sqlite_master WHERE name='hotlist_snapshots' AND type='table'").fetchone()
-        if snapshot_table:
+        if snapshots:
             hot_platforms = [dict(row) for row in db.execute("""WITH checks AS (
-                 SELECT h.src,h.day,COUNT(*) AS tries FROM hourly h JOIN sources s
-                 ON s.key=h.src AND s.channel='hotlist' WHERE h.day>=? GROUP BY h.src,h.day
+                 SELECT h.src,h.day,s.channel AS kind,COUNT(*) AS tries FROM hourly h JOIN sources s ON s.key=h.src
+                 WHERE h.day>=? AND s.channel IN (?,?,?) GROUP BY h.src,h.day
              ), coverage AS (
                  SELECT src,day,COUNT(*) AS hours,SUM(slots) AS slots
                  FROM hotlist_snapshots WHERE day>=? GROUP BY src,day
              ), scores AS (
                  SELECT h.src,h.day,COUNT(*) AS observations,COUNT(DISTINCT h.item) AS topics,
-                     MIN(h.rank) AS best_rank,ROUND(SUM(1.0/h.rank),4) AS score
+                     MIN(NULLIF(h.rank,0)) AS best_rank,
+                     ROUND(SUM(CASE WHEN h.rank>0 THEN 1.0/h.rank END),4) AS score
                  FROM hotlist h JOIN hotlist_snapshots f ON h.src=f.src AND h.hour=f.hour
                  WHERE h.day>=? GROUP BY h.src,h.day
              )
-             SELECT c.src,c.day,c.tries AS checks,COALESCE(f.hours,0) AS hours,f.slots,
+             SELECT c.src,c.day,c.kind,c.tries AS checks,COALESCE(f.hours,0) AS hours,f.slots,
                     CASE WHEN f.hours>0 THEN COALESCE(s.topics,0) END AS topics,
                     CASE WHEN f.hours>0 THEN COALESCE(s.observations,0) END AS observations,
-                    CASE WHEN f.hours>0 THEN COALESCE(s.score,0) END AS score,s.best_rank
+                    CASE WHEN f.hours>0 AND c.kind='hotlist' THEN COALESCE(s.score,0) END AS score,s.best_rank
              FROM checks c LEFT JOIN coverage f ON f.src=c.src AND f.day=c.day
-             LEFT JOIN scores s ON s.src=c.src AND s.day=c.day ORDER BY c.day,c.src""", (start,start,start))]
+             LEFT JOIN scores s ON s.src=c.src AND s.day=c.day ORDER BY c.day,c.src""",
+                 (start, *robot_platforms.SNAPSHOT_CHANNELS, start, start))]
+        source_index = {row["key"]: row for row in sources}
+        platform_sources = [
+            {"key": feed.key, "name": feed.name, "label": feed.platform or feed.name, "url": feed.url,
+             "kind": feed.channel, "scope": feed.scope, "region": feed.region,
+             **{key: source_index.get(feed.key, {}).get(key) for key in ("checked", "last_ok", "error", "state")}}
+            for feed in FEEDS if feed.channel in robot_platforms.SNAPSHOT_CHANNELS]
+        restricted_sources = [{"key": key, "name": name, "url": url, "reason": reason}
+                              for key, name, url, reason in robot_platforms.SOURCES_REQUIRING_ACCESS]
         hotlist = {}
         for row in hot_platforms:
-            if not row["hours"]:
+            if row["kind"] != "hotlist" or not row["hours"]:
                 continue
             point = hotlist.setdefault(row["day"], {"day": row["day"], "observations": 0, "topics": 0,
                                                    "platforms": 0, "best_rank": None, "score": 0, "hours": 0})
@@ -773,6 +792,8 @@ def view(days: int, *, path=None, now=None):
                 "today_points": today_points, "series": series, "external": external, "sources": sources,
                 "hotlist": [hotlist[day] for day in sorted(hotlist)], "hot_details": hot_details,
                 "hot_platforms": hot_platforms, "opinion": robot_opinion.snapshot(db, start),
+                "platform_sources": platform_sources, "restricted_platforms": restricted_sources,
+                "youtube_configured": robot_youtube.configured(),
                 "highlights": highlights, "heat_alert": hot_alert, "latest_heat": fixed[last] if last else None,
                 "growth": {str(n): _growth(yesterday, fixed, n) for n in (1,7,20,30)},
                 "rank_trends": {field: _rank_trends(yesterday, fixed, field) for field in ("categories", "companies")}}
@@ -805,8 +826,15 @@ def opinion_evidence(day: str, *, path=None, now=None):
         if db is None:
             return {"day": day, "discussion": [], "ranked": []}
         snapshots = db.execute("SELECT 1 FROM sqlite_master WHERE name='hotlist_snapshots' AND type='table'").fetchone()
-        hot = db.execute("""SELECT h.src,s.name,h.title,h.url,MIN(h.rank) AS best_rank,COUNT(*) AS hours
-                     FROM hotlist h JOIN sources s ON h.src=s.key
-                     JOIN hotlist_snapshots f ON f.src=h.src AND f.hour=h.hour WHERE h.day=?
-                     GROUP BY h.src,h.item ORDER BY best_rank,h.src,h.item LIMIT 60""", (day,)).fetchall() if snapshots else []
+        hot = db.execute("""WITH details AS (
+                    SELECT h.src,s.name,s.channel AS kind,h.title,h.url,MIN(NULLIF(h.rank,0)) AS best_rank,
+                        COUNT(*) AS hours FROM hotlist h JOIN sources s ON h.src=s.key
+                    JOIN hotlist_snapshots f ON f.src=h.src AND f.hour=h.hour WHERE h.day=?
+                    GROUP BY h.src,h.item
+                 ), pick AS (
+                    SELECT *,ROW_NUMBER() OVER (PARTITION BY src ORDER BY COALESCE(best_rank,999),hours DESC,title) AS entry
+                    FROM details
+                 )
+                 SELECT src,name,kind,title,url,best_rank,hours FROM pick WHERE entry<=10 ORDER BY src,entry""",
+            (day,)).fetchall() if snapshots else []
         return {"day": day, "discussion": robot_opinion.sources_for_day(db, day), "ranked": [dict(row) for row in hot]}

@@ -11,8 +11,20 @@ export interface OpinionSnapshot {
   days: DiscussionDay[];
   backfill_days: number;
 }
+type SnapshotKind = 'hotlist' | 'popular-list' | 'trending-search';
+export interface SnapshotSource {
+  key: string; name: string; label: string; url: string; kind: SnapshotKind; scope: string; region: string;
+  state: string | null; error: string | null; checked: string | null; last_ok: string | null;
+}
+export interface RestrictedPlatform { key: string; name: string; url: string; reason: string }
+export interface YoutubeSnapshot {
+  state: 'needs_key' | 'busy' | 'ok' | 'partial' | 'error'; checked: string | null; message: string | null;
+  channels: Array<{id: string; name: string; url: string; available?: boolean; videos: Array<{
+    title: string; url: string; published: string; viewCount: string | null; likeCount: string | null; commentCount: string | null;
+  }> }>;
+}
 export interface PlatformHotDay {
-  src: string; day: string; checks: number; hours: number; slots: number | null;
+  src: string; kind: SnapshotKind; day: string; checks: number; hours: number; slots: number | null;
   topics: number | null; observations: number | null; score: number | null; best_rank: number | null;
 }
 export interface OpinionEvidence {
@@ -21,14 +33,17 @@ export interface OpinionEvidence {
     source: string; issue: string | null;
     examples: { kind: 'post' | 'reply'; stamp: number; title: string; url: string }[];
   }>;
-  ranked: Array<{ src: string; name: string; title: string; url: string; best_rank: number; hours: number }>;
+  ranked: Array<{ src: string; name: string; title: string; url: string; kind: SnapshotKind; best_rank: number | null; hours: number }>;
 }
 
 type Point = { value: number; partial: boolean };
 type Line = { label: string; values: Map<string, Point> };
 const DAY_MS = 86_400_000;
-const COLORS = ['#1e5fad', '#b65c11', '#207760'];
-const HOT_LABELS: Record<string, string> = { 'baidu-top': '百度热搜', 'hn-top': 'Hacker News 热榜', 'bluesky-top': 'Bluesky 热榜' };
+const COLORS = ['#1e5fad', '#b65c11', '#207760', '#9b3d68', '#5751a3', '#3d6479'];
+const KINDS: Record<SnapshotKind, string> = {
+  hotlist: '顺序热榜', 'popular-list': '公开热门列表', 'trending-search': '搜索趋势',
+};
+const STATES: Record<string, string> = { ok: '可读', error: '读取异常', stale: '更新延迟', pending: '待采集' };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -61,6 +76,13 @@ export class RobotOpinionPanel {
   private selected = '';
   private evidenceDay = '';
   private request = 0;
+  private readonly filter = new Map<SnapshotKind, string>();
+  private range = 30;
+  private setRange: ((value: number) => void) | null = null;
+  private youtube: YoutubeSnapshot | null = null;
+  private youtubeBusy = false;
+  private youtubeError = false;
+  private readonly youtubeSection = el('div', undefined, 'robot-opinion-youtube');
 
   hide(): void {
     this.observers.forEach(observer => observer.disconnect());
@@ -69,6 +91,8 @@ export class RobotOpinionPanel {
 
   render(data: RobotSnapshot, range: number, setRange: (value: number) => void): void {
     this.snapshot = data;
+    this.range = range;
+    this.setRange = setRange;
     this.hide();
     const platforms = data.opinion?.platforms ?? [];
     const dates = [
@@ -80,7 +104,10 @@ export class RobotOpinionPanel {
     const first = range ? last - (range - 1) * DAY_MS : dates.reduce((old, day) => Math.min(old, dayMs(day)), last);
     const plotDates = Array.from({ length: Math.round((last - first) / DAY_MS) + 1 },
       (_, i) => new Date(first + DAY_MS * i).toISOString().slice(0, 10));
-    if (!this.selected || this.selected > data.today) this.selected = plotDates[plotDates.length - 2] ?? data.today;
+    if (!this.selected || this.selected > data.today) {
+      const todayObserved = data.hot_platforms?.some(row => row.day === data.today && row.hours > 0);
+      this.selected = todayObserved ? data.today : plotDates[plotDates.length - 2] ?? data.today;
+    }
     this.dateInput.type = 'date';
     this.dateInput.max = data.today;
     this.dateInput.value = this.selected;
@@ -110,14 +137,16 @@ export class RobotOpinionPanel {
           ? [[row.day, {value, partial: row.state !== 'complete'}] as const] : [];
       })),
     }));
-    const hotLines = (key: 'topics' | 'observations' | 'score' | 'share') => Object.entries(HOT_LABELS).map(([id, label]) => ({
-      label,
+    const snapshotLines = (kind: SnapshotKind, key: 'topics' | 'observations' | 'score' | 'share') =>
+      (data.platform_sources ?? []).filter(source => source.kind === kind &&
+        (!this.filter.get(kind) || this.filter.get(kind) === source.key)).map(source => ({
+      label: source.label,
       values: new Map((data.hot_platforms ?? []).flatMap(row => {
         const count = key === 'share' ? row.observations : row[key];
         let value = count;
         if (key === 'share') value = count !== null && row.slots ? 100 * count / row.slots : null;
         if (key === 'score' && count !== null && row.hours > 0) value = count / row.hours;
-        return row.src === id && value !== null
+        return row.src === source.key && value !== null
           ? [[row.day, {value, partial: row.day === data.today || row.hours < 20}] as const] : [];
       })),
     }));
@@ -129,17 +158,128 @@ export class RobotOpinionPanel {
     grid.append(
       this.chart('逐日公开主帖与提问', '条', plotDates, discussionLines('posts')),
       this.chart('逐日公开评论与回答', '条', plotDates, discussionLines('replies')),
-      this.chart('逐日上榜话题数', '个', plotDates, hotLines('topics')),
-      this.chart('逐日上榜观测次数', '次', plotDates, hotLines('observations')),
-      this.chart('逐日排名热度（每观测小时）', '分／小时', plotDates, hotLines('score')),
-      this.chart('逐日机器人占观测榜位比例', '%', plotDates, hotLines('share')),
       this.chart('逐日机器人新闻占比', '%', plotDates, fixedNews),
     );
+    const ordered = this.snapshotGroup('平台热榜', 'hotlist',
+      '机器人榜位占比用匹配条目数除以实际读到的榜位。排名热度按 1 ÷ 名次加权，再除以成功观测小时。',
+      this.chart('逐日上榜话题数', '个', plotDates, snapshotLines('hotlist', 'topics')),
+      this.chart('逐日上榜观测次数', '次', plotDates, snapshotLines('hotlist', 'observations')),
+      this.chart('逐日排名热度（每观测小时）', '分／小时', plotDates, snapshotLines('hotlist', 'score')),
+      this.chart('逐日机器人占观测榜位比例', '%', plotDates, snapshotLines('hotlist', 'share')));
+    const popular = this.snapshotGroup('技术社区与开源热门列表', 'popular-list',
+      '按可观测的热门帖和热门仓库统计，保留各来源独立口径。',
+      this.chart('逐日机器人热门条目数', '个', plotDates, snapshotLines('popular-list', 'topics')),
+      this.chart('逐日机器人热门条目占比', '%', plotDates, snapshotLines('popular-list', 'share')));
+    const search = this.snapshotGroup('Google 地区热门搜索', 'trending-search',
+      '依据各地区公开 RSS 中实际返回的热门搜索词，按观察日归档。',
+      this.chart('逐日机器人热门搜索词数', '个', plotDates, snapshotLines('trending-search', 'topics')),
+      this.chart('逐日机器人热门搜索词占比', '%', plotDates, snapshotLines('trending-search', 'share')));
     const info = el('p', '北京时间逐日统计。实心点为覆盖达标的样本，空心点为当天累计或覆盖不足。曲线断开表示该日缺数。');
-    const scope = el('p', '公开讨论覆盖已接入的样本平台。百度、Hacker News、Bluesky 的榜单按实际观测小时统计。排名热度按 1 ÷ 名次加权，再除以已观测小时。');
-    this.element.replaceChildren(el('h3', '全球机器人舆情'), scope, controls, info, grid, this.details, this.evidence);
+    this.renderYoutube();
+    const shortcuts = el('div', undefined, 'robot-controls');
+    for (const [label, destination] of [['平台热榜', ordered], ['社区热门', popular], ['地区搜索', search], ['YouTube', this.youtubeSection]] as const) {
+      const button = el('button', label);
+      button.type = 'button';
+      destination.tabIndex = -1;
+      button.onclick = () => {
+        destination.scrollIntoView({ block: 'start' });
+        destination.focus({ preventScroll: true });
+      };
+      shortcuts.append(button);
+    }
+    this.element.replaceChildren(el('h3', '全球机器人舆情'), controls, shortcuts, this.coverage(data), info,
+      ordered, popular, search, grid, this.youtubeSection, this.details, this.evidence);
     this.showDay();
     if (this.evidenceDay !== this.selected) void this.loadEvidence();
+  }
+
+  private snapshotGroup(title: string, kind: SnapshotKind, note: string, ...charts: HTMLElement[]): HTMLElement {
+    const group = el('section', undefined, 'robot-opinion-group');
+    const filter = el('select');
+    filter.setAttribute('aria-label', `${title}来源筛选`);
+    const all = el('option', '全部来源');
+    all.value = '';
+    filter.append(all);
+    for (const source of this.snapshot?.platform_sources?.filter(item => item.kind === kind) ?? []) {
+      const option = el('option', source.label);
+      option.value = source.key;
+      filter.append(option);
+    }
+    filter.value = this.filter.get(kind) || '';
+    filter.onchange = () => {
+      this.filter.set(kind, filter.value);
+      this.render(this.snapshot!, this.range, this.setRange!);
+      this.element.querySelector<HTMLSelectElement>(`[aria-label="${title}来源筛选"]`)?.focus({ preventScroll: true });
+    };
+    const heading = el('div', undefined, 'robot-opinion-group-heading');
+    heading.append(el('h4', title), filter);
+    const grid = el('div', undefined, 'robot-opinion-charts');
+    grid.append(...charts);
+    group.append(heading, el('p', note), grid);
+    return group;
+  }
+
+  private coverage(data: RobotSnapshot): HTMLElement {
+    const panel = el('details', undefined, 'robot-opinion-coverage');
+    const sources = data.platform_sources ?? [];
+    panel.append(el('summary', `查看获取渠道与统计口径（${sources.length} 个快照源）`));
+    const list = el('ul', undefined, 'robot-list');
+    for (const source of sources) {
+      const row = el('li');
+      row.append(sourceLink(source.url, source.name),
+        el('small', `${KINDS[source.kind]} · ${source.scope} · ${STATES[source.state || 'pending']}`),
+        el('small', `${source.error ? source.error + ' · ' : ''}最近成功 ${source.last_ok ? stamp(source.last_ok) : '—'}`));
+      list.append(row);
+    }
+    for (const platform of data.restricted_platforms ?? []) {
+      const row = el('li');
+      row.append(sourceLink(platform.url, platform.name), el('small', platform.reason));
+      list.append(row);
+    }
+    panel.append(list);
+    return panel;
+  }
+
+  private renderYoutube(): void {
+    const stream = this.youtube;
+    const available = this.snapshot?.youtube_configured;
+    const action = el('button', '读取 YouTube 官方频道');
+    action.type = 'button';
+    action.disabled = this.youtubeBusy;
+    action.onclick = () => void this.loadYoutube();
+    const message = this.youtubeBusy ? '正在读取 YouTube 官方 API…' :
+      this.youtubeError ? '暂时无法读取频道，请稍后重试。' :
+      stream?.message || (stream?.checked ? `最近读取 ${stamp(stream.checked)}` :
+        available ? '可读取波士顿动力和宇树科技的最新公开视频。' : '等待配置 YouTube Data API 服务端凭据。');
+    this.youtubeSection.replaceChildren(el('h4', 'YouTube 官方机器人频道'),
+      el('p', '展示指定频道的公开视频、发布时间及官方返回的单条视频数据。'), action, el('p', message));
+    for (const channel of stream?.channels ?? []) {
+      const block = el('div');
+      block.append(sourceLink(channel.url, channel.name));
+      const list = el('ul', undefined, 'robot-list');
+      for (const video of channel.videos) {
+        const li = el('li');
+        li.append(sourceLink(video.url, video.title), el('small', `北京时间 ${stamp(video.published)} · 播放 ${video.viewCount ?? '—'} · 点赞 ${video.likeCount ?? '—'} · 评论 ${video.commentCount ?? '—'}`));
+        list.append(li);
+      }
+      block.append(list);
+      this.youtubeSection.append(block);
+    }
+  }
+
+  private async loadYoutube(): Promise<void> {
+    if (this.youtubeBusy) return;
+    this.youtubeBusy = true;
+    this.youtubeError = false;
+    this.renderYoutube();
+    try {
+      this.youtube = await instantApi.robotYoutube();
+    } catch {
+      this.youtubeError = true;
+    } finally {
+      this.youtubeBusy = false;
+      this.renderYoutube();
+    }
   }
 
   private select(day: string): void {
@@ -172,12 +312,14 @@ export class RobotOpinionPanel {
         el('small', `${platform.scope}${row?.checked ? ' · 最近检查 ' + stamp(row.checked) : ''}`));
       list.append(li);
     }
-    for (const [source, label] of Object.entries(HOT_LABELS)) {
-      const row = data.hot_platforms?.find(item => item.day === day && item.src === source);
+    for (const source of data.platform_sources ?? []) {
+      const row = data.hot_platforms?.find(item => item.day === day && item.src === source.key);
+      const rank = source.kind === 'hotlist';
+      const suffix = rank && row?.best_rank ? ` · 最高第 ${row.best_rank} 名` : '';
       const recorded = row?.hours
-        ? `${fmt(row.topics)} 个上榜话题 · ${fmt(row.observations)} 次观测上榜 · 采集 ${row.hours} 小时段 / 24 · 共观察 ${fmt(row.slots)} 个榜位 · 最高 ${row.best_rank == null ? '—' : '第 ' + row.best_rank + ' 名'}`
-        : row ? `缺数 · ${row.checks} 个检查时段没有完整快照` : '当日无历史榜单快照';
-      list.append(el('li', `${label} · ${recorded}`));
+        ? `${fmt(row.topics)} 个相关项 · ${fmt(row.observations)} 次匹配 / ${fmt(row.slots)} 个观测位置 · 采集 ${row.hours} 小时段 / 24${suffix}`
+        : row ? `缺数 · ${row.checks} 个检查时段没有完整快照` : '当日无历史快照';
+      list.append(el('li', `${source.label} · ${recorded}`));
     }
     this.details.replaceChildren(el('h4', `${day} 日度明细`), list);
   }
@@ -193,7 +335,7 @@ export class RobotOpinionPanel {
       const list = el('ul', undefined, 'robot-list');
       for (const row of data.ranked ?? []) {
         const li = el('li');
-        li.append(sourceLink(row.url, row.title), el('small', `${HOT_LABELS[row.src] || row.name} · 最高第 ${row.best_rank} 名 · 观察 ${row.hours} 个小时段`));
+        li.append(sourceLink(row.url, row.title), el('small', `${row.name}${row.best_rank == null ? '' : ' · 最高第 ' + row.best_rank + ' 名'} · 观察 ${row.hours} 个小时段`));
         list.append(li);
       }
       for (const platform of data.discussion ?? []) {

@@ -1028,3 +1028,25 @@ img { display: block; }
 @media (max-width: 620px) {
   .robot-opinion-charts { grid-template-columns: minmax(0, 1fr); }
 }
+
+.robot-opinion-group,
+.robot-opinion-youtube,
+.robot-opinion-coverage {
+  border: 1px solid #d1dde8;
+  border-radius: 0.65rem;
+  padding: 0.65rem;
+  min-width: 0;
+}
+.robot-opinion-group-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  justify-content: space-between;
+}
+.robot-opinion-group-heading select { max-width: 100%; }
+.robot-opinion-group + .robot-opinion-group,
+.robot-opinion-youtube { margin-top: 0.45rem; }
+.robot-opinion-legend-3 { --robot-line: #9b3d68; }
+.robot-opinion-legend-4 { --robot-line: #5751a3; }
+.robot-opinion-legend-5 { --robot-line: #3d6479; }

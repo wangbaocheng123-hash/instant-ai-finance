@@ -50,7 +50,7 @@ from .monetary_policy import dispatch_policy_signals, policy_snapshot
 from .future_events import supply_future_events
 from .calendar_notices import calendar_snapshot
 from .zijin_buybacks import collect_disclosures, dispatch_disclosures, buyback_snapshot
-from . import china_gold, robot_gpt, robot_monitor
+from . import china_gold, robot_gpt, robot_monitor, robot_youtube
 from .model_mr import MODEL_MR, ModelMrUnavailable, ModelMrWorkNotFound
 from .model_mr_audio import ModelMrAudioUnavailable, prepare_model_mr_audio
 from .model_mr_audio_queue import BLOGGER_AUDIO_QUEUES, MODEL_MR_AUDIO_QUEUES
@@ -1194,6 +1194,8 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 self._json(robot_monitor.view(int(query.get("days", ["30"])[0])))
             except ValueError as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        elif path == "/api/robots/youtube":
+            self._json(robot_youtube.view())
         elif path == "/api/robots/opinion/evidence":
             try:
                 self._json(robot_monitor.opinion_evidence(query.get("day", [""])[0]))
