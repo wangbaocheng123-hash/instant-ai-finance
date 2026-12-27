@@ -19,9 +19,9 @@ from zoneinfo import ZoneInfo
 
 from . import database
 from .paths import LIBRARY_ROOT
-from . import robot_opinion, robot_platforms, robot_youtube, topic_douyin, topic_news, topic_platforms
+from . import robot_opinion, robot_platforms, robot_social, robot_youtube, topic_douyin, topic_news, topic_platforms
 from .robot_sources import (
-    EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, INDUSTRY_DAYS, INDUSTRY_KEYS,
+    EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, INDUSTRY_DAYS, INDUSTRY_KEYS, RELEASE_FEEDS,
     fetch, parse_entries, parse_series, read_baidu_hotlist, read_bluesky,
     read_hotlist, robots_allowed, source_url,
 )
@@ -33,6 +33,7 @@ SCHEMA = 1
 TAXONOMY = json.loads(Path(__file__).with_name("robot-taxonomy.v1.json").read_text(encoding="utf-8"))
 LOG = logging.getLogger(__name__)
 POLL_LOCK = threading.Lock()
+RELEASE_KEYS = {"ros2-releases", "moveit-releases"} | {feed.key for feed in RELEASE_FEEDS}
 MAX_BODY_RECORDS = 30_000
 DEFAULT_WARNING_RATIO = 150
 STRENGTH = r"获批|正式交付|已交付|已量产|实现量产|签署.{0,8}订单|signed.{0,24}order|delivered|began mass production|started mass production|量産開始|正式受注|공급 계약|serienproduktion gestartet"
@@ -75,6 +76,7 @@ def classify(title: str, summary: str, rules: dict, source: str, cohort: str) ->
     # A general company name still needs robotics context unless it is a robotics-only product or company.
     anchors = {"特斯拉 Optimus", "宇树科技", "优必选", "Figure AI", "波士顿动力", "智元机器人", "Universal Robots", "Neura Robotics", "ABB Robotics"}
     relevant = (cohort == "professional" or any(name in anchors for name in companies)
+                or (source in INDUSTRY_KEYS and match(r"\brobotic\b", context))
                 or match(r"(?<![a-z])(?:" + TAXONOMY["anchor"] + r")(?![a-z])", context)
                 or any(term.casefold() in context for term in rules["anchors"]))
     if not relevant:
@@ -87,14 +89,14 @@ def classify(title: str, summary: str, rules: dict, source: str, cohort: str) ->
     risk = match(RISK, context)
     positive = match(POSITIVE, context)
     tone = "negative" if risk else "positive" if positive else "neutral"
-    if plan:
+    if source in RELEASE_KEYS:
+        stage = "verified_release"
+    elif plan:
         stage = "expectation"
     elif source == "ifr-press" and match(r"sales|installations?|now operate|robot density|sales volume", context):
         stage = "verified_industry_report"
     elif source == "arxiv-robotics":
         stage = "preprint"
-    elif source in {"ros2-releases", "moveit-releases"}:
-        stage = "verified_release"
     elif match(STRENGTH, context):
         stage = "commercial_claim"
     else:
@@ -208,6 +210,7 @@ def initialize(path: Path | None = None, *, now: datetime) -> None:
             PRAGMA user_version=1;
             COMMIT;
         """)
+        robot_social.initialize(db)
         db.execute("""CREATE TABLE IF NOT EXISTS hotlist_snapshots (
             src TEXT NOT NULL, hour TEXT NOT NULL, day TEXT NOT NULL, slots INTEGER NOT NULL,
             PRIMARY KEY(src,hour))""")
@@ -297,6 +300,8 @@ def _observe(db, *, source, cohort, identity, title, url, summary, publisher, pu
         return 0, 0
     version, rule = _rules(db, day)
     label = classify(title, summary or "", rule, source, cohort)
+    if source == "europe-pmc" and "/article/PPR/" in url:
+        label["stage"] = "preprint"
     relevant = label["relevant"]
     if not relevant and cohort != "fixed":
         return 0, 0
@@ -475,6 +480,8 @@ def project_topics(db, now, topic_path):
                        (now_text(seen), now_text(seen), inserted, relevant, source))
         if since:
             db.execute("INSERT OR REPLACE INTO meta VALUES('topic_cursor',?)", (str(since),))
+        if topics.execute("SELECT 1 FROM sqlite_master WHERE name='platform_items'").fetchone():
+            robot_social.project_topics(db, topics, now, _discussion_relevant)
     return changed
 
 
@@ -532,7 +539,7 @@ def _collect_feed(feed, prior, now, getter):
     host = urlsplit(url).hostname
     # Parameters give a new date range for pageviews on each successful run.
     snapshot = feed.channel in robot_platforms.SNAPSHOT_CHANNELS
-    conditional = {} if feed.adapter == "wikimedia" or snapshot else {
+    conditional = {} if feed.adapter in {"wikimedia", "europe-pmc"} or snapshot else {
         "etag": prior.get("etag") or "", "last_modified": prior.get("modified") or "",
     }
     response = getter(host, url, **conditional)
@@ -556,12 +563,18 @@ def _collect_feed(feed, prior, now, getter):
     adapter = robot_platforms.PUBLIC_SNAPSHOT_READERS.get(feed.adapter)
     if adapter:
         return robots, url, response, adapter(response["body"]), [], None
+    if feed.channel == "discussion":
+        items = robot_social.discussion(feed, response["body"], now)
+        return robots, url, response, items, [], None
     if feed.cohort == "external":
         series = parse_series(feed, response["body"], now)
         if not series:
             raise ValueError("external response lacks a complete observation")
         return robots, url, response, [], series, None
-    return robots, url, response, parse_entries(feed, response["body"]), [], None
+    entries = parse_entries(feed, response["body"])
+    if feed.key in INDUSTRY_KEYS and feed.adapter in {"rss", "headlines"}:
+        response = dict(response, citations=robot_social.feed_links(response["body"]))
+    return robots, url, response, entries, [], None
 
 
 def _ingest_feeds(path, now, getter):
@@ -574,18 +587,61 @@ def _ingest_feeds(path, now, getter):
     if not due:
         return
 
-    def collect(feed):
-        try:
-            return feed, _collect_feed(feed, states[feed.key], now, getter), ""
-        except HTTPError as error:
-            return feed, None, f"HTTP {error.code}"
-        except (OSError, ValueError, TypeError, KeyError, SyntaxError) as error:
-            return feed, None, type(error).__name__
+    # Limit same-host concurrency and parse each URL against the same policy.
+    hosts = defaultdict(list)
+    for feed in due:
+        hosts[urlsplit(feed.url).hostname].append(feed)
+
+    def visit_host(group):
+        cache = {}
+
+        def limited(host, url, **kwargs):
+            if not url.endswith("/robots.txt"):
+                return getter(host, url, **kwargs)
+            if host not in cache:
+                try:
+                    cache[host] = getter(host, url, **kwargs)
+                except HTTPError as exc:
+                    if exc.code not in (404, 410):
+                        raise
+                    # Same missing-policy response as the robots_allowed guard.
+                    exc.close()
+                    cache[host] = exc
+            if isinstance(cache[host], HTTPError):
+                raise cache[host]
+            return cache[host]
+
+        batch = []
+        deferred = None
+        resume = None
+        for feed in group:
+            if deferred:
+                batch.append((feed, None, deferred, resume))
+                continue
+            try:
+                result = _collect_feed(feed, states[feed.key], now, limited)
+                batch.append((feed, result, "", None))
+            except HTTPError as error:
+                with error:
+                    headers = {k.lower(): v for k, v in (error.headers or {}).items()}
+                    if error.code in (403, 429):
+                        deferred = f"同站 HTTP {error.code}，暂缓请求"
+                        waits = [int(headers.get("retry-after", "0"))] if re.fullmatch(
+                            r"[0-9]{1,7}", headers.get("retry-after", "")) else []
+                        reset = headers.get("x-ratelimit-reset", "")
+                        if re.fullmatch(r"[0-9]{10}", reset):
+                            waits.append(int(reset) - int(now.timestamp()) + 5)
+                        if waits or error.code == 429:
+                            resume = now + timedelta(seconds=min(86400, max([900, *waits])))
+                    batch.append((feed, None, f"HTTP {error.code}", resume))
+            except (OSError, ValueError, TypeError, KeyError, SyntaxError, AttributeError, OverflowError) as error:
+                batch.append((feed, None, type(error).__name__, None))
+        return batch
 
     with ThreadPoolExecutor(max_workers=3) as executor:
-        results = list(executor.map(collect, due))
+        results = [item for batch in executor.map(visit_host, hosts.values()) for item in batch]
     with connect(path, write=True) as db:
-        for feed, result, failure in results:
+        for feed, result, failure, resume in results:
             prior = states[feed.key]
             if result:
                 robots, url, response, entries, rows, failure = result
@@ -607,8 +663,11 @@ def _ingest_feeds(path, now, getter):
                                 related += db.execute("INSERT OR IGNORE INTO hotlist VALUES(?,?,?,?,?,?,?)",
                                     (feed.key, hour, day_of(now), item_id, rank, title, item_url)).rowcount
                     entries = []
+                if feed.channel == "discussion":
+                    related = seen = robot_social.save_posts(db, feed.platform, feed.key, entries, now)
+                    entries = []
                 cutoff = (INDUSTRY_DAYS if feed.key in INDUSTRY_KEYS else
-                          {"ifr": 365, "github": 120}.get(feed.adapter, 7))
+                          {"ifr": 365, "github": 120, "europe-pmc": 30}.get(feed.adapter, 7))
                 publisher = "IEEE Spectrum 全栏目" if feed.key == "spectrum-robot" else feed.name
                 for item in entries:
                     inserted, matched = _observe(db, source=feed.key, cohort=feed.cohort, identity=item.source_item_id,
@@ -616,12 +675,20 @@ def _ingest_feeds(path, now, getter):
                         published=item.published_at, observed=now, cutoff=cutoff)
                     seen += inserted
                     related += matched
+                    links = response.get("citations", {}).get(item.url)
+                    if links:
+                        original = db.execute("SELECT url,title,day FROM observations WHERE src=? AND url=? AND relevant=1",
+                                              (feed.key, _safe_url(item.url))).fetchone()
+                        if original:
+                            robot_social.save_references(db, links, *original, at, feed.key)
                 for day, metric, value in rows:
                     db.execute("INSERT OR IGNORE INTO series VALUES(?,?,?,?,?,?)",
                                (feed.key, day, metric, value, at, url))
             failures = prior["failures"] + 1 if failure else 0
             retry = min(1440, max(feed.minutes, 10 * 2 ** min(failures, 7)))
             next_at = now + timedelta(minutes=retry if failure else feed.minutes)
+            if resume:
+                next_at = max(resume, now + timedelta(minutes=min(1440, 10 * 2 ** min(failures, 7))))
             if not failure and feed.channel in robot_platforms.SNAPSHOT_CHANNELS:
                 next_at = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
             headers = {k.lower(): v for k, v in response.get("headers", {}).items()}
@@ -781,6 +848,10 @@ def tick(*, path=None, now=None, news_path=None, getter=fetch):
         except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError):
             LOG.warning("Topic evidence temporarily unavailable")
         _ingest_feeds(path, now, getter)
+        try:
+            robot_social.update_accounts(connect, path, ROOT, now, _discussion_relevant)
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            LOG.warning("Social account sample deferred")
         with connect(path, write=True) as db:
             rebuild_days(db, now)
             db.execute("INSERT OR REPLACE INTO meta VALUES('last_tick',?)", (now_text(now),))
@@ -977,6 +1048,7 @@ def view(days: int, *, path=None, now=None):
         composite_keys = {source["key"] for source in platform_sources if source["composite"]}
         restricted_sources = [{"key": key, "name": name, "url": url, "reason": reason}
                               for key, name, url, reason in robot_platforms.SOURCES_REQUIRING_ACCESS]
+        restricted_sources.extend(robot_social.coverage(db))
         hotlist = {}
         for row in hot_platforms:
             if row["kind"] != "hotlist" or not row["hours"]:
@@ -1067,7 +1139,9 @@ def opinion_evidence(day: str, *, path=None, now=None, topics=None):
             for row in ranked:
                 if row["src"] == DOUYIN_BOARD:
                     row["peak_heat"] = peaks.get(hash_text(row["url"]))
-        result = {"day": day, "discussion": robot_opinion.sources_for_day(db, day), "ranked": ranked}
+        posts, references = robot_social.evidence(db, day)
+        result = {"day": day, "discussion": robot_opinion.sources_for_day(db, day), "ranked": ranked,
+                  "posts": posts, "references": references}
     if topics is not None:
         try:
             result["bloggers"] = blogger_evidence(day, rule, topics)

@@ -30,6 +30,8 @@ export interface PlatformHotDay {
   topics: number | null; observations: number | null; score: number | null; best_rank: number | null;
 }
 export interface OpinionEvidence {
+  posts?: Array<{ name: string; url: string; title: string; published: string }>;
+  references?: Array<{ name: string; url: string; citing_url: string; citing_title: string }>;
   bloggers?: { online:boolean; total:number; items:Array<{kind:string;title:string;excerpt:string;url:string;at:number;author:string}> } | null;
   day: string;
   discussion: Array<{
@@ -346,6 +348,13 @@ export class RobotOpinionPanel {
       if (request !== this.request) return;
       this.onEvidence?.(data);
       const list = el('ul', undefined, 'robot-list');
+      for (const item of data.references ?? []) {
+        const li = el('li');
+        li.append(sourceLink(item.url, item.name + ' · 被引用的作品链接'),
+          el('small', '按引用日期列出，原帖内容和发布时间待核实'),
+          sourceLink(item.citing_url, '引用出处 · ' + item.citing_title));
+        list.append(li);
+      }
       for (const row of data.ranked ?? []) {
         const li = el('li');
         li.append(sourceLink(row.url, row.title), el('small', `${robotSourceLabel(row.src, row.name)}${row.best_rank == null ? '' : ' · 最高第 ' + row.best_rank + ' 名'} · 观察 ${row.hours} 个小时段`));
@@ -360,6 +369,12 @@ export class RobotOpinionPanel {
             el('small', `${label} · ${item.kind === 'reply' ? '评论或回答' : '主帖或提问'} · ${stamp(new Date(item.stamp * 1000).toISOString())}`));
           list.append(li);
         }
+      }
+      for (const item of data.posts ?? []) {
+        const li = el('li');
+        li.append(sourceLink(item.url, item.title),
+          el('small', item.name + ' · ' + stamp(item.published)));
+        list.append(li);
       }
       if (!list.childElementCount) {
         this.evidence.replaceChildren(el('p', '该日暂无可展示的舆情出处。'));

@@ -16,8 +16,6 @@ SOURCES_REQUIRING_ACCESS = (
     ("weibo", "微博直连", "https://s.weibo.com/top/summary", "热搜读取返回站点提示页，待接入合规来源。"),
     ("zhihu", "知乎", "https://www.zhihu.com/hot", "站点规则未允许当前方式访问热榜。"),
     ("reddit", "Reddit", "https://www.reddit.com/r/robotics/", "公开 RSS 路径未开放给当前采集服务，待验证授权 API。"),
-    ("x", "X", "https://developer.x.com/", "暂无授权的数据接口配置。"),
-    ("tiktok", "TikTok", "https://ads.tiktok.com/business/creativecenter/", "暂无已验证的机器人热门话题接口。"),
 )
 
 

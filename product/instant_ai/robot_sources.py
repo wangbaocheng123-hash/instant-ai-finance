@@ -8,7 +8,7 @@ from html.parser import HTMLParser
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.robotparser import RobotFileParser
 
 from .collectors import Entry, parse_feed
@@ -40,6 +40,8 @@ GDELT_QUERY = urlencode({
 # Dated metadata from limited public lists. Do not let newly added specialist
 # publishers change the denominator of the existing fixed monitoring sample.
 INDUSTRY_FEEDS = (
+    Feed("yaskawa-news", "安川电机 · 官方新闻", "https://www.yaskawa-global.com/feed",
+         "public", "expanded", "en", "日本", 180),
     Feed("robot-china", "中国机器人网 · 行业资讯", "https://www.robot-china.com/news/",
          "public", "expanded", "zh", "中国", 60, "robot-china"),
     Feed("ofweek-robot", "OFweek 机器人网", "https://robot.ofweek.com/",
@@ -72,6 +74,35 @@ INDUSTRY_FEEDS = (
 INDUSTRY_KEYS = frozenset(feed.key for feed in INDUSTRY_FEEDS)
 INDUSTRY_DAYS = 30
 
+ROBOT_PROJECTS = {
+    "isaaclab": ("NVIDIA Isaac Lab", "isaac-sim/IsaacLab"),
+    "isaacros": ("NVIDIA Isaac ROS", "NVIDIA-ISAAC-ROS/isaac_ros_common"),
+    "lerobot": ("Hugging Face LeRobot", "huggingface/lerobot"),
+    "mujoco": ("Google DeepMind MuJoCo", "google-deepmind/mujoco"),
+    "nav2": ("ROS 导航 Nav2", "ros-navigation/navigation2"),
+}
+RELEASE_FEEDS = tuple(
+    Feed(key + "-releases", name + " 官方版本",
+         f"https://api.github.com/repos/{repo}/releases?per_page=15",
+         "professional", "professional", "en", "", 1440, "github")
+    for key, (name, repo) in ROBOT_PROJECTS.items()
+)
+RESEARCH_FEED = Feed("europe-pmc", "Europe PMC · 机器人研究文献",
+                     "https://www.ebi.ac.uk/europepmc/webservices/rest/search",
+                     "professional", "professional", "多语言", "", 360, "europe-pmc")
+DISCUSSION_FEEDS = (
+    *(Feed(key + "-issues", name + " 公开问题",
+           f"https://api.github.com/repos/{repo}/issues?state=all&per_page=40&sort=created&direction=desc",
+           "discussion", "external", "多语言", "", 180, "issues", "github", repo)
+      for key, (name, repo) in ROBOT_PROJECTS.items() if key in {"lerobot", "nav2", "isaaclab"}),
+    Feed("dev-robotics", "DEV · 机器人开发者", "https://dev.to/api/articles?tag=robotics&per_page=50",
+         "discussion", "external", "多语言", "", 120, "dev", "dev"),
+    *(Feed("mastodon-" + key, "Mastodon · #" + tag,
+           "https://mastodon.social/api/v1/timelines/tag/" + quote(tag) + "?limit=40",
+           "discussion", "external", "多语言", "", 60, "mastodon", "mastodon", tag)
+      for key, tag in (("robotics", "robotics"), ("humanoid", "humanoidrobot"),
+                       ("zh", "机器人"), ("ja", "ロボット"), ("humanoid-en", "humanoid"))),
+)
 FEEDS = (
     Feed("ieee-spectrum", "IEEE Spectrum 全栏目", "https://spectrum.ieee.org/feeds/feed.rss",
          "public", "fixed", "en", "美国", 30),
@@ -116,7 +147,7 @@ FEEDS = (
     Feed("wikimedia-robotics", "英文维基百科 Robotics 阅读量（UTC）",
          "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Robotics/daily/",
          "attention", "external", "en", "", 1440, "wikimedia"),
-    *INDUSTRY_FEEDS,
+    *INDUSTRY_FEEDS, RESEARCH_FEED, *RELEASE_FEEDS, *DISCUSSION_FEEDS,
 )
 # Only broad feeds are included in the fixed denominator. Index queries remain discovery leads.
 EXISTING_FIXED = {"cnbc-top-news": ("en", "美国"), "cnbc-finance": ("en", "美国")}
@@ -135,6 +166,7 @@ def robots_allowed(url: str, getter=fetch) -> bool:
         response = getter(host, f"https://{host}/robots.txt")
     except HTTPError as error:
         if error.code in (404, 410):
+            error.close()
             return True
         raise
     if response["status"] != 200:
@@ -156,6 +188,12 @@ def robots_allowed(url: str, getter=fetch) -> bool:
 
 
 def source_url(feed: Feed, now: datetime) -> str:
+    if feed.adapter == "europe-pmc":
+        end = now.astimezone(UTC).date()
+        query = ("(TITLE:robotics OR TITLE:humanoid OR TITLE:\"surgical robot\" OR TITLE:robotic) "
+                 f"AND FIRST_PDATE:[{end - timedelta(days=29)} TO {end}]")
+        return feed.url + "?" + urlencode({"query": query, "format": "json", "pageSize": 500,
+                                          "sort": "FIRST_PDATE_D desc"})
     if feed.adapter == "crossref":
         past = now.astimezone(UTC).date() - timedelta(days=7)
         query = urlencode({"query.bibliographic": "robotics humanoid robot",
@@ -304,6 +342,21 @@ def parse_entries(feed: Feed, body: bytes) -> list[Entry]:
             day = datetime(*parts).date().isoformat()
             result.append(Entry(row["DOI"], clean_text(titles[0]), row["URL"], "", day))
         return result
+    if feed.adapter == "europe-pmc":
+        results = json.loads(body)["resultList"]["result"]
+        if not isinstance(results, list) or len(results) > 500:
+            raise ValueError("invalid Europe PMC results")
+        entries = []
+        for row in results:
+            source, uid = row.get("source"), row.get("id", "")
+            if (source not in {"MED", "PMC", "PPR"} or not re.fullmatch(r"(?:PMC|PPR)?[0-9]+", uid)
+                    or not row.get("firstPublicationDate") or not row.get("title")):
+                continue
+            entries.append(Entry(source + ":" + uid, clean_text(row["title"]),
+                                 f"https://europepmc.org/article/{source}/{uid}", "", row["firstPublicationDate"]))
+        if results and not entries:
+            raise ValueError("invalid Europe PMC metadata")
+        return entries
     if feed.adapter == "github":
         records = json.loads(body)
         if not isinstance(records, list) or len(records) > 15:

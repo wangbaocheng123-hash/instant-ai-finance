@@ -1144,7 +1144,11 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 return
             result = robot_monitor.view(7)
             points = result.get("today_points", {})
-            self._json({"state": result["state"], "last_tick": result.get("last_tick"),
+            with robot_monitor.connect() as db:
+                social = robot_monitor.robot_social.diagnostics(db)
+            self._json({"social": social,
+                "source_matches": {row["key"]: row["relevant"] for row in result.get("sources", [])},
+                "state": result["state"], "last_tick": result.get("last_tick"),
                 "source_states": {row["key"]: row["state"] for row in result.get("sources", [])},
                 "today_effective": {key: point["effective"] for key, point in points.items()},
                 "external_points": len(result.get("external", [])),

@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
+from . import robot_social
 from .robot_sources import robots_allowed
 from .rules import clean_text
 
@@ -112,6 +113,7 @@ def _hn(platform, start, end, getter, relevant):
                     continue
                 entries[identity] = {
                     "url": f"https://news.ycombinator.com/item?id={identity}",
+                    "references": robot_social.references(item.get("comment_text") if reply else item.get("url")),
                     "title": title[:230] or ("与机器人相关的评论" if reply else "与机器人相关的帖子"),
                     "kind": "reply" if reply else "post", "stamp": stamp,
                 }
@@ -233,6 +235,10 @@ def _save(db, platform, day, now, result, issue, backoff, *, today):
     if keep:
         values = [prior[k] for k in ("observed", "state", "posts", "replies", "evidence")]
     elif result:
+        for entry in result["evidence"]:
+            links = entry.pop("references", [])
+            if links:
+                robot_social.save_references(db, links, entry["url"], entry["title"], day.isoformat(), at, platform.key)
         values = [at, result["state"], result["posts"], result["replies"], json.dumps(result["evidence"], ensure_ascii=False)]
     db.execute("INSERT OR REPLACE INTO opinion_days VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                (*key, at, deadline, failure, issue, *values))
@@ -277,7 +283,7 @@ def _forum_page(before, today, now, getter):
             route = f"/t/-/{topic}/{number}"
         link = FORUM.url.rstrip("/") + route
         batches.setdefault(day, {})[post_id] = {
-            "id": post_id,
+            "id": post_id, "references": robot_social.references(post.get("cooked")),
             "url": link, "title": title, "stamp": int(stamp.timestamp()),
             "kind": "post" if number == 1 else "reply",
         }
