@@ -5,7 +5,7 @@ import json
 import math
 import re
 from html.parser import HTMLParser
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
@@ -30,12 +30,48 @@ class Feed:
     platform: str = ""
     scope: str = ""
     geo: str = ""
+    naive_offset: int = 0
 
 
 GDELT_QUERY = urlencode({
     "query": '("humanoid robot" OR "industrial robot" OR "robotics")',
     "mode": "TimelineVolRaw", "format": "json", "timespan": "1month",
 })
+# Dated metadata from limited public lists. Do not let newly added specialist
+# publishers change the denominator of the existing fixed monitoring sample.
+INDUSTRY_FEEDS = (
+    Feed("robot-china", "中国机器人网 · 行业资讯", "https://www.robot-china.com/news/",
+         "public", "expanded", "zh", "中国", 60, "robot-china"),
+    Feed("ofweek-robot", "OFweek 机器人网", "https://robot.ofweek.com/",
+         "public", "expanded", "zh", "中国", 60, "ofweek"),
+    Feed("ithome-tech", "IT之家 · 科技资讯", "https://www.ithome.com/rss/",
+         "public", "expanded", "zh", "中国", 30, "headlines"),
+    Feed("cnbeta-tech", "cnBeta · 科技资讯", "https://www.cnbeta.com.tw/backend.php",
+         "public", "expanded", "zh", "", 60, "headlines"),
+    Feed("robot-start", "日本 Robot Start", "https://robotstart.info/rss20/index.rdf",
+         "public", "expanded", "ja", "日本", 60),
+    Feed("robot-news-kr", "韩国机器人新闻", "https://www.irobotnews.com/rss/allArticle.xml",
+         "public", "expanded", "ko", "韩国", 60, naive_offset=540),
+    Feed("ai-times-kr", "韩国 AI Times", "https://www.aitimes.com/rss/allArticle.xml",
+         "public", "expanded", "ko", "韩国", 60, "headlines", naive_offset=540),
+    Feed("heise-tech", "德国 Heise 科技新闻", "https://www.heise.de/rss/heise-atom.xml",
+         "public", "expanded", "de", "德国", 60, "headlines"),
+    Feed("techxplore-robot", "Tech Xplore · 机器人研究", "https://techxplore.com/rss-feed/robotics-news/",
+         "public", "expanded", "en", "", 60),
+    Feed("robohub", "Robohub · 机器人研究与产业", "https://robohub.org/feed/",
+         "public", "expanded", "en", "", 120),
+    Feed("automation-news", "Robotics & Automation News · 机器人与自动化",
+         "https://roboticsandautomationnews.com/feed/", "public", "expanded", "en", "", 60),
+    Feed("spectrum-robot", "IEEE Spectrum · 机器人专栏", "https://spectrum.ieee.org/feeds/topic/robotics.rss",
+         "public", "expanded", "en", "美国", 120),
+    Feed("techcrunch-robot", "TechCrunch · 机器人专栏", "https://techcrunch.com/category/robotics/feed/",
+         "public", "expanded", "en", "美国", 120),
+    Feed("nvidia-robot", "英伟达 · 机器人技术发布", "https://blogs.nvidia.com/blog/category/robotics/feed/",
+         "public", "expanded", "en", "美国", 120),
+)
+INDUSTRY_KEYS = frozenset(feed.key for feed in INDUSTRY_FEEDS)
+INDUSTRY_DAYS = 30
+
 FEEDS = (
     Feed("ieee-spectrum", "IEEE Spectrum 全栏目", "https://spectrum.ieee.org/feeds/feed.rss",
          "public", "fixed", "en", "美国", 30),
@@ -80,6 +116,7 @@ FEEDS = (
     Feed("wikimedia-robotics", "英文维基百科 Robotics 阅读量（UTC）",
          "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user/Robotics/daily/",
          "attention", "external", "en", "", 1440, "wikimedia"),
+    *INDUSTRY_FEEDS,
 )
 # Only broad feeds are included in the fixed denominator. Index queries remain discovery leads.
 EXISTING_FIXED = {"cnbc-top-news": ("en", "美国"), "cnbc-finance": ("en", "美国")}
@@ -172,7 +209,75 @@ class _IfrPressList(HTMLParser):
             self.list_active = False
 
 
+class _IndustryList(HTMLParser):
+    """Only read dated cards. Never follow any link supplied by a listing."""
+
+    def __init__(self, adapter):
+        super().__init__()
+        self.adapter = adapter
+        self.entries = {}
+        self.card_depth = 0
+        self.link = self.title = self.capture = self.label = ""
+
+    def add(self, url, title, day):
+        try:
+            datetime.strptime(day, "%Y-%m-%d")
+        except ValueError:
+            return
+        title = clean_text(title)
+        if title and len(self.entries) < 200:
+            self.entries[url] = Entry(url, title, url, "", day)
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        href = values.get("href") or ""
+        if self.adapter == "robot-china":
+            if tag == "a":
+                match = re.fullmatch(r"https://www\.robot-china\.com/news/(\d{4})(\d{2})/(\d{2})/\d+\.html", href)
+                if match:
+                    self.add(href, values.get("title") or "", "-".join(match.groups()))
+            return
+        classes = (values.get("class") or "").split()
+        if tag == "div" and {"deep_read_cont_info", "deep_read_cont_info_noimg"}.intersection(classes):
+            self.card_depth = 1
+            self.link = self.title = self.capture = self.label = ""
+        elif self.card_depth:
+            if tag == "div":
+                self.card_depth += 1
+            elif tag == "a" and re.fullmatch(r"https://robot\.ofweek\.com/\d{4}-\d{2}/ART-\d+-\d+-\d+\.html", href):
+                self.link, self.title, self.capture = href, "", "a"
+            elif tag == "span" and "deep_read_title" in classes:
+                self.label, self.capture = "", "span"
+
+    def handle_data(self, data):
+        if self.capture == "a":
+            self.title += data
+        elif self.capture == "span":
+            self.label += data
+
+    def handle_endtag(self, tag):
+        if tag == "div" and self.card_depth:
+            self.card_depth -= 1
+        if tag != self.capture:
+            return
+        self.capture = ""
+        if tag == "span" and self.card_depth and self.link:
+            # OFweek prints MM-DD. Require agreement with the URL's YYYY-MM.
+            month = urlsplit(self.link).path.split("/")[1]
+            label = self.label.strip()
+            if re.fullmatch(r"\d{2}-\d{2}", label) and month[-2:] == label[:2]:
+                self.add(self.link, self.title, month[:5] + label)
+                self.link = ""
+
+
 def parse_entries(feed: Feed, body: bytes) -> list[Entry]:
+    if feed.adapter in {"robot-china", "ofweek"}:
+        reader = _IndustryList(feed.adapter)
+        reader.feed(body.decode("gb18030" if feed.adapter == "ofweek" else "utf-8-sig"))
+        reader.close()
+        if not reader.entries:
+            raise ValueError("no dated industry headlines")
+        return list(reader.entries.values())
     if feed.adapter == "ifr":
         reader = _IfrPressList()
         reader.feed(body.decode("utf-8"))
@@ -210,9 +315,18 @@ def parse_entries(feed: Feed, body: bytes) -> list[Entry]:
         ]
     if re.search(br"<!DOCTYPE|<!ENTITY", body, re.I):
         raise ValueError("unsupported RSS declaration")
-    entries = parse_feed(body, max_entries=101, infer_missing_dates=False)
-    if len(entries) > 100:
+    limit = 200 if feed.adapter == "headlines" else 100
+    entries = parse_feed(body, max_entries=limit + 1, naive_timezone_offset_minutes=feed.naive_offset,
+                         infer_missing_dates=False)
+    if len(entries) > limit:
         raise ValueError("feed exceeds entry budget")
+    if feed.key in INDUSTRY_KEYS and not any(row.published_at for row in entries):
+        raise ValueError("no dated RSS items")
+    if feed.adapter == "headlines":
+        # On broad technology feeds mentions in unrelated snippets, chatbot
+        # software and the video game Astro Bot are not robotics stories.
+        entries = [replace(row, summary="") for row in entries
+                   if not re.search(r"聊天机器人|《宇宙机器人", row.title)]
     return entries
 
 

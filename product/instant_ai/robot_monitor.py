@@ -20,7 +20,11 @@ from zoneinfo import ZoneInfo
 from . import database
 from .paths import LIBRARY_ROOT
 from . import robot_opinion, robot_platforms, robot_youtube, topic_douyin, topic_news, topic_platforms
-from .robot_sources import EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, fetch, parse_entries, parse_series, read_baidu_hotlist, read_bluesky, read_hotlist, robots_allowed, source_url
+from .robot_sources import (
+    EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, INDUSTRY_DAYS, INDUSTRY_KEYS,
+    fetch, parse_entries, parse_series, read_baidu_hotlist, read_bluesky,
+    read_hotlist, robots_allowed, source_url,
+)
 from .rules import clean_text, normalized_url
 
 ZONE = ZoneInfo("Asia/Shanghai")
@@ -603,10 +607,13 @@ def _ingest_feeds(path, now, getter):
                                 related += db.execute("INSERT OR IGNORE INTO hotlist VALUES(?,?,?,?,?,?,?)",
                                     (feed.key, hour, day_of(now), item_id, rank, title, item_url)).rowcount
                     entries = []
+                cutoff = (INDUSTRY_DAYS if feed.key in INDUSTRY_KEYS else
+                          {"ifr": 365, "github": 120}.get(feed.adapter, 7))
+                publisher = "IEEE Spectrum 全栏目" if feed.key == "spectrum-robot" else feed.name
                 for item in entries:
                     inserted, matched = _observe(db, source=feed.key, cohort=feed.cohort, identity=item.source_item_id,
-                        title=item.title, url=item.url, summary=item.summary, publisher=feed.name,
-                        published=item.published_at, observed=now, cutoff=365 if feed.adapter == "ifr" else 120 if feed.adapter == "github" else 7)
+                        title=item.title, url=item.url, summary=item.summary, publisher=publisher,
+                        published=item.published_at, observed=now, cutoff=cutoff)
                     seen += inserted
                     related += matched
                 for day, metric, value in rows:
@@ -704,11 +711,11 @@ def rebuild_days(db, now, *, expanded_days=None):
     started = db.execute("SELECT value FROM meta WHERE key='started'").fetchone()[0]
     earliest = today - timedelta(days=7)
     dates = {(earliest + timedelta(days=i)).isoformat() for i in range(8)}
-    # Give dated professional archives their own provenance and actual read
+    # Give dated professional and specialist news archives their own provenance and actual read
     # time. Their coverage never populates the comparable news baseline.
     dates.update(row[0] for row in db.execute("""SELECT DISTINCT o.day FROM observations o
         LEFT JOIN days d ON d.day=o.day AND d.cohort=o.cohort
-        WHERE o.cohort='professional' AND o.day<? AND (d.day IS NULL OR o.seen>d.observed_at)""", (earliest.isoformat(),)))
+        WHERE o.cohort IN ('professional','expanded') AND o.day<? AND (d.day IS NULL OR o.seen>d.observed_at)""", (earliest.isoformat(),)))
     for day in sorted(dates if expanded_days is None else expanded_days):
         rows = db.execute("""SELECT o.*, s.region FROM observations o JOIN sources s ON o.src=s.key
             WHERE day=? ORDER BY published,src,identity""", (day,)).fetchall()

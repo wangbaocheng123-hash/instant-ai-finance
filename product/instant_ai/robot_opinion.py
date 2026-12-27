@@ -35,6 +35,9 @@ class Platform:
     scope: str
 
 
+FORUM = Platform("ros-forum", "Open Robotics 开发社区", "https://discourse.openrobotics.org/",
+                 "https://discourse.openrobotics.org/posts.json", "机器人开发社区公开主帖与回复，分页抽样")
+
 PLATFORMS = (
     Platform("hn", "Hacker News", "https://hn.algolia.com/api",
              "https://hn.algolia.com/api/v1/search_by_date",
@@ -235,11 +238,122 @@ def _save(db, platform, day, now, result, issue, backoff, *, today):
                (*key, at, deadline, failure, issue, *values))
 
 
+def _forum_page(before, today, now, getter):
+    """One public page. Retain links and thread titles, never user profiles or post bodies."""
+    url = FORUM.endpoint + (f"?before={before}" if before else "")
+    if not robots_allowed(url, getter=getter):
+        raise PermissionError("forum access unavailable")
+    response = getter(urlsplit(url).hostname, url)
+    if response["status"] != 200:
+        raise ValueError("invalid forum response")
+    posts = json.loads(response["body"])["latest_posts"]
+    if not isinstance(posts, list) or not 1 <= len(posts) <= 50:
+        raise ValueError("invalid forum page")
+    first = today - timedelta(days=BACKFILL_DAYS)
+    batches = {}
+    oldest_day = today
+    smallest = None
+    highest = 0
+    for post in posts:
+        post_id, topic, number = post["id"], post["topic_id"], post["post_number"]
+        if (not all(type(n) is int and 0 < n < 2**63 for n in (post_id, topic, number))
+                or (before and post_id >= before)):
+            raise ValueError("invalid forum cursor")
+        stamp = datetime.fromisoformat(post["created_at"].replace("Z", "+00:00"))
+        if stamp.tzinfo is None or stamp > now + timedelta(minutes=5):
+            raise ValueError("invalid forum date")
+        day = stamp.astimezone(ZONE).date()
+        oldest_day = min(oldest_day, day)
+        smallest = min(smallest or post_id, post_id)
+        highest = max(highest, post_id)
+        if (not first <= day <= today or post.get("post_type") != 1 or post.get("hidden")
+                or post.get("deleted_at") or post.get("user_deleted")):
+            continue
+        title = clean_text(post.get("topic_title") or "")[:230]
+        if not title:
+            continue
+        route = post.get("post_url") or ""
+        if not re.fullmatch(rf"/t/[^/?#\\]{{1,300}}/{topic}/{number}", route):
+            route = f"/t/-/{topic}/{number}"
+        link = FORUM.url.rstrip("/") + route
+        batches.setdefault(day, {})[post_id] = {
+            "id": post_id,
+            "url": link, "title": title, "stamp": int(stamp.timestamp()),
+            "kind": "post" if number == 1 else "reply",
+        }
+    return batches, smallest if oldest_day >= first else 0, highest
+
+
+def _update_forum(connect, path, now, getter, today):
+    # The forum paginates by ID, not by day. Refresh the head hourly and use
+    # intervening ticks to fill older pages without fetching one page per day.
+    stamp = int(now.timestamp())
+    with connect(path) as db:
+        row = db.execute("SELECT value FROM meta WHERE key='ros-forum'").fetchone()
+        state = json.loads(row[0]) if row else {}
+    if stamp < state.get("retry", 0):
+        return
+    head = stamp >= state.get("next_head", 0)
+    gaps = state.setdefault("gaps", [])
+    before = None if head else (gaps[0][0] if gaps else state.get("before"))
+    if not head and not before:
+        return
+    try:
+        batches, cursor, highest = _forum_page(before, today, now, getter)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        delay = 43200 if isinstance(error, PermissionError) or getattr(error, "code", 0) in (403, 429) else 1800
+        state["retry"] = stamp + delay
+        issue = "社区受限或分页暂不可读"
+        if isinstance(error, HTTPError):
+            issue = f"HTTP {error.code}"
+            error.close()
+        with connect(path, write=True) as db:
+            _save(db, FORUM, today, now, None, issue, False, today=today)
+            db.execute("INSERT OR REPLACE INTO meta VALUES('ros-forum',?)", (json.dumps(state),))
+        return
+    if head:
+        state["next_head"] = stamp + 3600
+        state.setdefault("before", cursor)
+        # A full new page may no longer overlap the last head. Close that
+        # gap first, then resume the slower archive pass at its saved ID.
+        if state.get("highest") and cursor > state["highest"]:
+            gaps.append([cursor, state["highest"]])
+        state["highest"] = max(state.get("highest", 0), highest)
+    elif gaps:
+        if cursor <= gaps[0][1]:
+            gaps.pop(0)
+        else:
+            gaps[0][0] = cursor
+    else:
+        state["before"] = cursor
+    state["retry"] = stamp + 900
+    with connect(path, write=True) as db:
+        if head and today not in batches:
+            # A recent head containing no posts today does not establish a
+            # zero. Clear any prior check error without inventing a reading.
+            db.execute("UPDATE opinion_days SET issue=NULL, failures=0, checked=? "
+                       "WHERE source=? AND day=? AND version=?",
+                       (now.astimezone(UTC).isoformat(timespec="seconds"), FORUM.key,
+                        today.isoformat(), QUERY_VERSION))
+        for day, entries in batches.items():
+            prior = db.execute("SELECT evidence FROM opinion_days WHERE source=? AND day=? AND version=?",
+                               (FORUM.key, day.isoformat(), QUERY_VERSION)).fetchone()
+            for row in json.loads(prior[0] or "[]") if prior else ():
+                entries.setdefault(row["id"], row)
+            evidence = sorted(entries.values(), key=lambda item: (-item["stamp"], item["url"]))
+            counts = Counter(item["kind"] for item in evidence)
+            result = {"state": "partial", "posts": counts["post"] or None, "replies": counts["reply"] or None,
+                      "evidence": evidence}
+            _save(db, FORUM, day, now, result, None, False, today=today)
+        db.execute("INSERT OR REPLACE INTO meta VALUES('ros-forum',?)", (json.dumps(state),))
+
+
 def update(connect, *, path, now, getter, relevant):
     today = now.astimezone(ZONE).date()
     with connect(path, write=True) as db:
         initialize(db)
         plan = list(_planned(db, today, now))
+    _update_forum(connect, path, now, getter, today)
     if not plan:
         return
 
@@ -260,7 +374,7 @@ def snapshot(db, start):
     if exists:
         rows = [dict(row) for row in db.execute("""SELECT source,day,version,checked,issue,observed,state,posts,replies
                     FROM opinion_days WHERE day>=? AND version=? ORDER BY day,source""", (start, QUERY_VERSION))]
-    return {"platforms": [{"key": p.key, "name": p.title, "url": p.url, "scope": p.scope} for p in PLATFORMS],
+    return {"platforms": [{"key": p.key, "name": p.title, "url": p.url, "scope": p.scope} for p in (*PLATFORMS, FORUM)],
             "days": rows, "backfill_days": BACKFILL_DAYS}
 
 
