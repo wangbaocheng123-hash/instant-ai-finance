@@ -400,7 +400,7 @@ def _upsert_entry(
     return is_new, is_updated
 
 
-def run_collection() -> dict[str, Any]:
+def run_collection(observer=None) -> dict[str, Any]:
     started = utc_now()
     started_at = datetime.fromisoformat(started).astimezone(UTC)
     with transaction() as connection:
@@ -426,6 +426,8 @@ def run_collection() -> dict[str, Any]:
     details: list[dict[str, Any]] = []
 
     for source, source_row in sources:
+        if observer:
+            observer(source.key)
         source_detail: dict[str, Any] = {"source": source.name, "key": source.key}
         _group, success_interval, _limit = _source_schedule(source)
         next_success_at = _next_source_fetch_at(started_at, success_interval)
@@ -443,6 +445,8 @@ def run_collection() -> dict[str, Any]:
                         (utc_now(), started, next_success_at, utc_now(), source.id),
                     )
                 source_detail.update(status="not_modified", items=0)
+                if observer:
+                    observer(source.key, source_detail)
                 details.append(source_detail)
                 continue
             new_count = 0
@@ -495,6 +499,8 @@ def run_collection() -> dict[str, Any]:
                     (message, started, retry_at, failure_count, utc_now(), source.id),
                 )
             source_detail.update(status="error", error=message, retry_at=retry_at)
+        if observer:
+            observer(source.key, source_detail)
         details.append(source_detail)
 
     status = "success" if totals["error_count"] == 0 else ("partial" if totals["fetched_count"] else "failed")

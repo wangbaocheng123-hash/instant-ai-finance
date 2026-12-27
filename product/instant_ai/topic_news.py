@@ -40,6 +40,12 @@ for source in DEFAULT_SOURCES:
         FEEDS[source["key"]] = source["url"]
         CHANNELS[source["key"]] = source["config"]["publisher"]
 
+# Only allow pre-reviewed public subscriptions from the shared source registry.
+EXTRA = {s["key"]:s for s in DEFAULT_SOURCES if s["kind"]=="rss" and s["key"] in {
+    "openai-news","nvidia-blog","google-company-news","apple-newsroom",
+    "microsoft-company-news","eia-today-in-energy","federal-reserve-speeches"}}
+CHANNELS.update({k:s["name"] for k,s in EXTRA.items()})
+
 
 def stamp(value) -> int:
     dt = datetime.fromisoformat(str(value))
@@ -136,6 +142,7 @@ def sources(cfg):
     bing_query = " ".join(en + cfg["include"])[:160]
     urls = {**FEEDS, "google": _google_news(query + " when:7d", chinese=zh),
             "bing": _bing_news(bing_query, language="en-us" if bing_query.isascii() else "zh-cn")}
+    urls.update({k:EXTRA[k]["url"] for k in cfg.get("feeds",[]) if k in EXTRA})
     scope = cfg["scope"]
     return {k: url for k, url in urls.items() if scope == "all" or
             (scope == "fixed" and k in FIXED) or (scope == "search" and k in ("google", "bing"))}

@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit, quote
 from urllib.request import build_opener, HTTPRedirectHandler
 
-from . import collectors, robot_youtube
+from . import collectors, robot_youtube, topic_channels as channels
 from .topic_news import clean_text, digest, iso, match, stamp
 
 NAMES = {"youtube":"YouTube", "facebook":"Facebook", "xiaohongshu":"小红书", "kuaishou":"快手", "weibo":"微博"}
@@ -174,19 +174,24 @@ def collect(monitor,job,key,account):
     now=int(time.time())
     code=cache_key(key,account,job)
     key_id="platform:"+key
+    ident=key+":"+account
     with monitor.open(True) as db:
         limit=db.execute("SELECT due,failures FROM limits WHERE key=?",(key_id,)).fetchone()
         cached=db.execute("SELECT * FROM social_cache WHERE key=?",(code,)).fetchone()
         cursor=db.execute("SELECT * FROM platform_cursor WHERE key=?",(code,)).fetchone()
         if limit and limit["due"]>now:
+            if not job["id"]:
+                return
             if cached:
                 project(db,job,key,json.loads(cached["body"]),cached["checked"])
             db.execute("REPLACE INTO platform_results VALUES(?,?,?,?,?)",
                        (job["id"],key,"cached" if cached else "limited","限速或退避至 "+iso(limit["due"]),now))
             return
+        channels.start(db,ident,now)
         db.execute("REPLACE INTO limits VALUES(?,?,?)",(key_id,now+INTERVAL[key],limit["failures"] if limit else 0))
     try:
         data,etag,modified=DRIVERS[key](account,job,cursor["etag"] if cursor else None,cursor["modified"] if cursor else None)
+        now=int(time.time())
         with monitor.open(True) as db:
             valid,hits=project(db,job,key,data,now)
             if data is None and cached:
@@ -196,14 +201,22 @@ def collect(monitor,job,key,account):
             db.execute("REPLACE INTO platform_cursor VALUES(?,?,?,?)",(code,now,etag,modified))
             db.execute("UPDATE limits SET failures=0 WHERE key=?",(key_id,))
             note="订阅未变化 · HTTP 304" if data is None else f"读取 {valid} 条 · 本次新增命中 {hits} 条"
+            channels.finish(db,ident,now,"ok",("检测成功 · 读取 "+str(valid)+" 条" if not job["id"] and data is not None else note),valid)
+            if not job["id"]:
+                db.execute("DELETE FROM platform_items WHERE job=''")
+                return
             db.execute("REPLACE INTO platform_results VALUES(?,?,'ok',?,?)",(job["id"],key,note,now))
     except Exception as exc:
         note=str(exc) if isinstance(exc,Unavailable) else f"HTTP {exc.code} · 平台暂不可读" if isinstance(exc,HTTPError) else "接口未连接或数据格式异常"
+        now=int(time.time())
         config=note==TIPS[key]
         failures=(limit["failures"] if limit else 0)+1
         with monitor.open(True) as db:
             db.execute("UPDATE limits SET failures=?,due=? WHERE key=?",
                        (failures,now if config else now+min(21600,INTERVAL[key]*2**min(4,failures-1)),key_id))
+            channels.finish(db,ident,now,"setup" if config else "limited" if "429" in note else "failed",note)
+            if not job["id"]:
+                return
             db.execute("REPLACE INTO platform_results VALUES(?,?,'failed',?,?)",(job["id"],key,note,now))
 
 
@@ -250,8 +263,34 @@ def project(db,job,key,data,now):
     return valid,len(rows)
 
 
+def _board_data(value,key,now):
+    platform=key.removesuffix("_hot")
+    board=next((b for b in value.get("boards",[]) if isinstance(b,dict) and b.get("platform")==platform),{})
+    if "限流" in str(board.get("error","")) or "429" in str(board.get("error","")):
+        raise Unavailable("上游报告限流 · 缺采")
+    if not board.get("ok"):
+        raise Unavailable("上游未提供本平台榜单")
+    when=stamp(board["fetched_at"])
+    if not 0<=now-when<=7200:
+        raise Unavailable("快照超出两小时或时间异常")
+    rows=[]
+    for entry in board["items"][:100]:
+        url=entry["url"]
+        parts=urlsplit(url)
+        host=parts.hostname or ""
+        domain=platform+".com"
+        if parts.scheme!="https" or parts.username or not (host==domain or host.endswith("."+domain)):
+            continue
+        title=clean_text(entry["title"])[:200]
+        if title:
+            rows.append((title,url,int(entry["rank"])))
+    if not rows:
+        raise Unavailable("没有可核验的榜位")
+    return when,rows
+
+
 def boards(monitor,job,keys):
-    """Read one public snapshot per TTL. Never send the owner's query or author list."""
+    """One network request, independent board receipts, separate query-window checks."""
     import time
     now=int(time.time())
     with monitor.open(True) as db:
@@ -260,51 +299,56 @@ def boards(monitor,job,keys):
         request=not limit or limit[0]<=now
         if request:
             db.execute("REPLACE INTO limits VALUES('hot_snapshot',?,0)",(now+600,))
+            for key in BOARDS:
+                channels.start(db,key,now)
+    value=json.loads(cached["body"]) if cached else {}
     state="cached"
     if request:
         try:
             res=collectors.fetch(collectors.Source(0,"hot_snapshot","公开榜单","rss",SNAPSHOT,2,[],{}),timeout=10)
-            value=json.loads(res.body)
-            if value.get("schema_version")!=1 or not isinstance(value.get("boards"),list):
+            fresh=json.loads(res.body)
+            if fresh.get("schema_version")!=1 or not isinstance(fresh.get("boards"),list):
                 raise ValueError
-            state="ok"
-            with monitor.open(True) as db:
-                db.execute("REPLACE INTO social_cache VALUES('hot_snapshot',?,?)",(now,json.dumps(value)))
-        except Exception:
-            state="failed"
-    if state!="ok":
-        value=json.loads(cached["body"]) if cached else {}
+            state,value="ok",fresh
+        except Exception as exc:
+            state,reason=channels.error_label(str(exc))
+    now=int(time.time())
     with monitor.open(True) as db:
-        for key in keys:
-            platform=key.removesuffix("_hot")
-            board=next((b for b in value.get("boards",[]) if isinstance(b,dict) and b.get("platform")==platform),{})
+        if state=="ok":
+            db.execute("REPLACE INTO social_cache VALUES('hot_snapshot',?,?)",(now,json.dumps(value)))
+        for key in BOARDS:
             try:
-                when=stamp(board["fetched_at"])
-                if not board.get("ok") or not job["start"]<=when<job["end"] or now-when>7200:
-                    raise ValueError
-                valid=hits=0
-                for entry in board["items"][:100]:
-                    url=entry["url"]
-                    parts=urlsplit(url)
-                    host=parts.hostname or ""
-                    domain=platform+".com"
-                    if parts.scheme!="https" or parts.username or not (host==domain or host.endswith("."+domain)):
-                        continue
-                    valid+=1
-                    title=clean_text(entry["title"])[:200]
+                when,rows=_board_data(value,key,now)
+                note=f"第三方快照 · {len(rows)} 个可核对榜位"
+            except (ValueError,KeyError,TypeError,OverflowError,AttributeError,Unavailable) as exc:
+                rows,when=[],0
+                note=str(exc) if isinstance(exc,Unavailable) else "榜单格式或时间异常"
+            if request:
+                if state!="ok":
+                    channels.finish(db,key,now,state,reason)
+                elif rows:
+                    channels.finish(db,key,now,"ok",note,len(rows),when)
+                else:
+                    channels.finish(db,key,now,"limited" if "限流" in note else "failed",note)
+            if not job or key not in keys:
+                continue
+            status=state
+            if rows and job["start"]<=when<job["end"]:
+                hits=0
+                for title,url,rank in rows:
                     basis=match(title,job["cfg"])
                     if basis:
                         hits+=1
                         db.execute("INSERT OR IGNORE INTO platform_items VALUES(?,?,?,?,?,NULL,?,?)",
-                                   (job["id"],key,digest(url),f"第 {int(entry['rank'])} 名 · {title}",url,when,basis))
-                if not valid:
-                    raise ValueError
-                note=f"第三方快照 · {valid} 个可核对榜位 · 命中 {hits} 条 · 观察 {iso(when)}"
-                db.execute("REPLACE INTO platform_results VALUES(?,?,?,?,?)",(job["id"],key,state,note,when))
-            except (ValueError,KeyError,TypeError,OverflowError):
-                db.execute("DELETE FROM platform_items WHERE job=? AND platform=?",(job["id"],key))
-                note = "上游报告限流 · 缺采" if "限流" in str(board.get("error","")) else "未取得两小时内、窗口内的有效榜单"
-                db.execute("REPLACE INTO platform_results VALUES(?,?,'failed',?,0)",(job["id"],key,note))
+                                   (job["id"],key,digest(url),f"第 {rank} 名 · {title}",url,when,basis))
+                note+=f" · 命中 {hits} 条 · 观察 {iso(when)}"
+                if state in ("failed","limited"):
+                    note="连接异常，沿用旧"+note
+            else:
+                if rows:
+                    note="榜单观察时间不在本次查询时段"
+                status,when="failed",0
+            db.execute("REPLACE INTO platform_results VALUES(?,?,?,?,?)",(job["id"],key,status,note,when))
 
 
 def board_view(db,job,key):

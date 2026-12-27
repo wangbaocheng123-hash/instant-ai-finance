@@ -1,6 +1,7 @@
 import {instantApi} from './api';
 import {bars, btn, cards, chart, delay, dt, empty, esc, icon, num, pct, type Point} from './TopicCharts';
 import './topic.css';
+import {ChannelPanel} from './ChannelPanel';
 
 type Author = {id:string; name:string};
 type Plan = {q:string; aliases:string[]; include:string[]; exclude:string[]; groups:string[][]; entities:string[]};
@@ -56,6 +57,13 @@ export class TopicPanel {
   private savedEnd='';
   private dialog=document.createElement('dialog');
 
+  readonly channels=new ChannelPanel((key,account)=>{
+    this.platforms={...this.platforms,[key]:account};
+    if(this.val('mode')==='dy'){this.field('mode').value='both';this.tab='news';}
+    this.render();
+    this.q.focus();
+  },()=>this.authors());
+
   constructor() {
     this.rail.className='tm-rail';
     this.element.className='finance-panel tm-panel';
@@ -89,6 +97,7 @@ export class TopicPanel {
         </div>
         <div class="tm-msg" role="alert"></div><div class="tm-result"></div>
       </div>`;
+    this.el('.tm-result').before(this.channels.element);
     this.dialog.className='tm-dialog';
     this.element.append(this.dialog);
     this.el('form').onsubmit=e=>{e.preventDefault();void this.run();};
@@ -139,6 +148,7 @@ export class TopicPanel {
   }
   show(on:boolean){
     this.element.hidden=!on;
+    this.channels.show(on);
     this.element.classList.toggle('is-active',on);
     this.element.closest('.terminal-shell')?.classList.toggle('topic-open',on);
     if(on){
@@ -170,6 +180,7 @@ export class TopicPanel {
     this.rail.innerHTML=`<div class="tm-brand"><img src="/app-icon-192.png" width="35" height="35" alt="">即时 AI</div>
       ${btn('new','＋　新查询','','tm-primary')}
       ${btn('search',icon('search')+'即时抓取','','on')}
+      ${btn('channels',icon('source')+'采集渠道')}
       ${btn('watches',icon('watch')+'持续监测')}
       ${btn('history',icon('time')+'历史查询')}
       ${btn('authors',icon('people')+'博主分组')}
@@ -180,6 +191,7 @@ export class TopicPanel {
     return this.catalog.history.slice(0,n).map(h=>btn('load',icon('time')+`<span>${esc(h.q)}</span>${n>7?'<small>'+short(h.end)+'</small>':''}`,h.id,h.id===this.active?.id?'on':'')).join('')||'<small>暂无查询记录</small>';
   }
   async refresh(){
+    void this.channels.reload();
     try{
       await this.loadCatalog();
       if(this.active) await this.read(this.active.id,false);
@@ -285,6 +297,7 @@ export class TopicPanel {
   }
   private async action(op:string,k:string):Promise<void>{
     const job=this.active;
+    if(op==='channels')return this.channels.open();
     if(op==='close') return this.dialog.close();
     if(op==='back')return document.querySelector<HTMLButtonElement>('#sectionNav [data-target=global]')?.click();
     if(op==='new'||op==='search'){
@@ -442,6 +455,7 @@ export class TopicPanel {
   }
   private render(){
     const j=this.active, dy=this.tab==='dy';
+    this.channels.result(!!j);
     this.el('.tm-authors').innerHTML=icon('people')+(this.selected.length?this.selected.length+' 位博主':'选择博主');
     this.el('.tm-platforms').innerHTML=icon('layers')+'平台通道'+(Object.keys(this.platforms).length?' · '+Object.keys(this.platforms).length:'');
     for(const b of this.element.querySelectorAll<HTMLElement>('[data-tm=tab]')){

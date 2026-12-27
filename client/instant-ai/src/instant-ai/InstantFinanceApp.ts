@@ -782,7 +782,15 @@ export class InstantFinanceApp {
       const list = document.createElement('div');
       list.className = 'source-list';
       sources.forEach((source) => list.append(this.sourceRow(source)));
-      card.append(close, title, note, list);
+      const channels = document.createElement('button');
+      channels.type = 'button';
+      channels.textContent = '查看全部采集渠道、异常记录和新增渠道';
+      channels.onclick = () => {
+        this.required('#overlay').classList.add('hidden');
+        this.navigateToSection(TOPIC_SECTION.id);
+        this.topicPanel.channels.open();
+      };
+      card.append(close, title, channels, note, list);
       this.required('#overlay').classList.remove('hidden');
     } catch (error) {
       this.toast(error instanceof Error ? error.message : '采集通道状态读取失败', true);

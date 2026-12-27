@@ -32,7 +32,7 @@ from .service import (
     raw_evidence,
     reclassify_items,
     recent_runs,
-    run_collection,
+    run_collection as collect_finance,
     save_web_push_subscription,
     set_item_flag,
     stats,
@@ -170,6 +170,11 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._request_slots.release()
+
+
+def run_collection():
+    from . import topic_channels
+    return collect_finance(lambda key, result=None: topic_channels.financial(TOPICS, key, result))
 
 
 def _collect_in_background() -> None:

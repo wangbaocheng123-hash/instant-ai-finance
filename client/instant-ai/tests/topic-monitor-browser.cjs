@@ -1,4 +1,4 @@
-/* Run with built dist and two isolated responses from the live topic acceptance harness. */
+/* Run with built dist, isolated actual0..2.json and a channels.json check including the NVIDIA feed. */
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
 const path = require('node:path');
@@ -15,10 +15,26 @@ async function main(){
   page.setDefaultTimeout(5000);
   page.on('pageerror',e=>errors.push(String(e)));
   let requestCount=0;
+  const channels=JSON.parse(fs.readFileSync(path.join(out,'channels.json'),'utf8'));
   await page.route('http://topic.test/**',async r=>{
     const u=new URL(r.request().url());
     if(u.pathname==='/api/topics'){
       const p=r.request().postDataJSON();
+      if(p.action==='channels')return r.fulfill({json:channels});
+      if(p.action==='channel_feed'){
+        const row=channels.items.find(i=>i.id===p.id);
+        assert.equal(row.name,channels.feeds[p.id]);
+        return r.fulfill({json:{id:p.id}});
+      }
+      if(p.action==='channel_save'){
+        const id=p.platform+':'+p.account;
+        channels.items.push({id,name:p.label,platform:p.platform,account:p.account,saved:true,probe:true,state:'idle',group:'平台账号',note:'等待检测'});
+        return r.fulfill({json:{id}});
+      }
+      if(p.action==='channel_check'){
+        Object.assign(channels.items.find(i=>i.id===p.id),{state:'ok',note:'检测成功',success:channels.now});
+        return r.fulfill({json:{id:p.id}});
+      }
       if(p.action==='catalog')return r.fulfill({json:catalog});
       if(p.action==='view')return r.fulfill({json:jobs.find(j=>j.id===p.id)});
       if(p.action==='query'){
@@ -49,12 +65,34 @@ async function main(){
     await tm.locator('.tm-cards').waitFor();
     assert.equal(await q.inputValue(),jobs[i].cfg.q);
   };
-  await history(0);
   const shot=async name=>{
     const overflow=await page.evaluate(()=>document.documentElement.scrollWidth);
     assert.equal(overflow,width);
     if(width!==320) await page.screenshot({path:path.join(out,name+'-'+width+'.png')});
   };
+  const ch=tm.locator('.ch-panel');
+  await ch.getByText('谷歌新闻',{exact:true}).waitFor();
+  await ch.getByText('抖音热榜',{exact:true}).waitFor();
+  await shot('channels');
+  assert(await ch.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await ch.locator('[data-ch=filter][data-id="异常"]').click();
+  await ch.getByText('上游限流',{exact:true}).waitFor();
+  await ch.locator('[data-ch=add]').click();
+  await ch.getByLabel('公开新闻订阅',{exact:true}).selectOption('nvidia-blog');
+  await ch.getByText('保存渠道',{exact:true}).click();
+  await ch.locator('.ch-picked').getByText('NVIDIA 官方博客',{exact:true}).waitFor();
+  await ch.locator('[data-ch=add]').click();
+  await ch.getByLabel('新增渠道类型').selectOption('youtube');
+  await ch.getByLabel('公开账号 ID').fill('UC'+'a'.repeat(22));
+  await ch.getByLabel('显示名称').fill('独立测试号');
+  await ch.getByText('保存渠道',{exact:true}).click();
+  const added=ch.locator('.ch-picked');
+  await added.getByText('独立测试号',{exact:true}).waitFor();
+  await added.getByText('立即检测').click();
+  await added.getByText('传输成功').waitFor();
+  await added.getByText('用于查询').click();
+  assert.equal(requestCount,0);
+  await history(0);
   await shot('news');
   await page.reload({waitUntil:'networkidle'});
   await tm.locator('.tm-cards').waitFor();

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 from . import topic_news as news, topic_douyin as dy
-from . import topic_platforms as platforms
+from . import topic_platforms as platforms, topic_channels as channels
 from .blogger_library import BLOGGER_LIBRARY
 from .paths import DATABASE_PATH
 from .topic_news import DAY, digest, stamp
@@ -87,7 +87,7 @@ class Monitor:
             if not self.initialized:
                 db.execute("PRAGMA journal_mode=WAL")
                 db.execute("PRAGMA dy.journal_mode=WAL")
-                db.executescript(SCHEMA + dy.SCHEMA + platforms.SCHEMA)
+                db.executescript(SCHEMA + dy.SCHEMA + platforms.SCHEMA + channels.SCHEMA)
                 self.initialized = True
         try:
             with db:
@@ -170,6 +170,8 @@ class Monitor:
 
     def dispatch(self, p):
         op, now = p.get("action"), int(time.time())
+        if op in ("channels","channel_save","channel_remove","channel_check","channel_feed"):
+            return channels.command(self,p,now)
         if op == "plan":
             return news.plan(p)
         if op == "catalog":
@@ -179,6 +181,8 @@ class Monitor:
         with self.open(True) as db:
             if op == "query":
                 cfg = configuration(p)
+                if cfg["scope"]=="all" and cfg["mode"]!="dy":
+                    cfg["feeds"]=[s[0] for s in db.execute("SELECT id FROM channel_profiles ORDER BY id") if s[0] in news.EXTRA]
                 end = stamp(p["end"]) if p.get("end") else now-now%60
                 start = end-cfg["days"]*DAY if cfg["days"] else stamp(p["start"])
                 key = self._queue(db, cfg, now, start, end)
@@ -196,6 +200,8 @@ class Monitor:
                 return {"ok":True}
             elif op == "watch":
                 cfg = configuration(p)
+                if cfg["scope"]=="all" and cfg["mode"]!="dy":
+                    cfg["feeds"]=[s[0] for s in db.execute("SELECT id FROM channel_profiles ORDER BY id") if s[0] in news.EXTRA]
                 minutes = int(p.get("minutes",60))
                 if minutes not in (15,30,60,180,360,720,1440) or not cfg["days"]:
                     raise ValueError("请选择滚动时间窗和监测频率")
@@ -236,9 +242,23 @@ class Monitor:
         now = int(time.time())
         with self.open(True) as db:
             if p["action"] == "claim":
-                return dy.claim(db,now)
+                previous=db.execute("SELECT value FROM dy.state WHERE key='heartbeat'").fetchone()
+                if previous and now-previous[0]>=300:
+                    channels.finish(db,"worker",previous[0]+300,"offline","心跳超时")
+                    db.execute("INSERT INTO channel_events VALUES('worker',?,'recovered','心跳恢复，等待作品回执')",(now,))
+                    db.execute("UPDATE channel_health SET state='online',trouble=NULL,recovered=?,note='心跳已恢复' WHERE id='worker'",(now,))
+                result=dy.claim(db,now)
+                if result["job"]:
+                    channels.start(db,"worker",now)
+                return result
             if p["action"] == "submit":
-                return dy.submit(db,p,now)
+                result=dy.submit(db,p,now)
+                count=sum(s["ok"] for s in result["items"])
+                status=result["status"]
+                state="ok" if status=="complete" else "failed" if status=="failed" else "partial"
+                note={"ok":"检查完整","failed":"采集端报告失败","partial":"本次检查未覆盖完整时段"}[state]
+                channels.finish(db,"worker",now,state,f"{note} · {count} 件作品通过校验",count)
+                return result
             raise ValueError("未知采集操作")
 
     def _fetch(self, job, channel, url):
@@ -255,12 +275,15 @@ class Monitor:
                            ("cached" if current else "limited","限速或退避至 "+news.iso(limit["due"]),now,key,channel))
                 return
             db.execute("REPLACE INTO limits VALUES(?,?,?)", (channel,now+wait+POLL.get(channel,600),limit["failures"] if limit else 0))
+            channels.start(db,channel,now)
         try:
             if wait:
                 time.sleep(wait)
             res, entries = news.fetch(channel,url,current["etag"] if current else None,current["modified"] if current else None)
             now = int(time.time())
             found = news.project(channel,entries,now)
+            if res.status != 304 and not found:
+                raise ValueError("未取得标题和链接")
             full_from = min((r["published"] for r in found), default=now) if len(found)==len(entries) else now
             if res.status == 304 and current:
                 full_from = current["full_from"]
@@ -270,6 +293,10 @@ class Monitor:
                 # Cache the whole permitted interval for later 304s and changed windows.
                 cache = rows if channel=="hn" else [r for r in found if r["published"] >= now-3*DAY]
                 self._save(db,key,cursor,cache)
+                if not key:
+                    db.execute("DELETE FROM hits WHERE job=''")
+                channels.finish(db,channel,now,"ok",("连通检测 · " if not key else "")+
+                                (f"HTTP {res.status} · 读取 {len(found)} 条" if res.status!=304 else "HTTP 304 · 未变化"),len(found))
                 db.execute("""DELETE FROM hits WHERE job=? AND article IN
                             (SELECT id FROM headlines WHERE cursor=? AND source!='hn' AND (published<? OR published>=?))""",
                            (key,cursor,job["start"],job["end"]))
@@ -279,11 +306,14 @@ class Monitor:
                             WHERE job=? AND key=?""", (f"HTTP {res.status} · 读取 {len(entries)} 条",now,len(rows),
                                                      int(full),now,key,channel))
         except Exception as exc:
+            now=int(time.time())
             failures = (limit["failures"] if limit else 0)+1
             status = exc.code if isinstance(exc,HTTPError) else 0
             delay = min(21600,(3600 if status==429 else 300)*2**min(6,failures-1))
             note = (f"HTTP {status}" if status else "来源连接或格式异常") + " · 退避至 "+news.iso(now+delay)
             with self.open(True) as db:
+                state,reason=channels.error_label(str(exc))
+                channels.finish(db,channel,now,state,reason)
                 db.execute("UPDATE limits SET failures=?,due=? WHERE key=?", (failures,now+delay,channel))
                 db.execute("UPDATE results SET state='failed',note=?,done=? WHERE job=? AND key=?", (note,now,key,channel))
 
@@ -351,6 +381,9 @@ class Monitor:
 
     def cleanup(self, now):
         with self.open(True) as db:
+            db.execute("DELETE FROM channel_events WHERE at<?",(now-7*DAY,))
+            db.execute("""DELETE FROM channel_health WHERE finished<? AND id LIKE '%:%' AND id NOT LIKE 'wire:%'
+                       AND id NOT IN (SELECT id FROM channel_profiles)""",(now-30*DAY,))
             db.execute("DELETE FROM social_cache WHERE checked<?",(now-3*DAY,))
             db.execute("DELETE FROM platform_items WHERE observed<? OR published<?",(now-3*DAY,now-3*DAY))
             db.execute("DELETE FROM platform_results WHERE checked<?",(now-7*DAY,))
@@ -374,11 +407,14 @@ class Monitor:
                 now = int(time.time())
                 if not last:
                     with self.open(True) as db:
+                        channels.interrupted(db,now)
+                        channels.first_checks(db,now)
                         db.execute("UPDATE jobs SET state='pending' WHERE state='running'")
                 if now-last >= 900:
                     self.cleanup(now)
                     last = now
-                if self.run_one():
+                worked=self.run_one()
+                if channels.probe(self) or worked:
                     continue
             except Exception as exc:
                 LOG.warning("topic scheduler: %s", type(exc).__name__)
