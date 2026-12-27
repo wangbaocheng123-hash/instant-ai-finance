@@ -13,7 +13,6 @@ export interface RobotGptSnapshot {
   days: number;
   target: string;
   target_status: Job;
-  schedule?: { state: 'enabled' | 'active' | 'inactive' | 'unknown'; next: string | null };
   status: Job;
   latest: { day: string; received: string; revision: number } | null;
   revision: number | null;
@@ -97,7 +96,6 @@ export class RobotGptPanel {
   readonly element = el('section', undefined, 'robot-section robot-gpt');
   private readonly content = el('div', undefined, 'robot-gpt-content');
   private readonly status = el('p', '正在读取 GPT 监测状态。');
-  private readonly scheduleStatus = el('p', '正在读取日更定时状态。');
   private readonly recent = el('div', undefined, 'robot-gpt-recent');
   private readonly detail = el('div');
   private readonly calendar = el('input');
@@ -125,7 +123,13 @@ export class RobotGptPanel {
     this.status.setAttribute('role', 'status');
     const tools = el('div', undefined, 'robot-controls');
     tools.append(this.calendar, this.range, button('刷新状态', () => void this.refresh()));
-    this.content.append(this.scheduleStatus, this.status, this.recent, tools, this.detail);
+    const scheduled = el('a', '在 ChatGPT 查看定时和运行记录');
+    scheduled.href = 'https://chatgpt.com/scheduled';
+    scheduled.target = '_blank';
+    scheduled.rel = 'noopener noreferrer';
+    const schedule = el('p', 'GPT 全球机器人产业日更 · ');
+    schedule.append(scheduled);
+    this.content.append(schedule, this.status, this.recent, tools, this.detail);
     this.element.append(el('h3', 'GPT 全球产业信息监测'), this.content);
   }
 
@@ -166,9 +170,6 @@ export class RobotGptPanel {
     const target = data.target_status;
     const last = data.latest ? `最近有效报告 ${data.latest.day}，收到于北京时间 ${timeLabel(data.latest.received)}。` : '正在等待首份有效报告。';
     this.status.textContent = `${data.target} 最近完整自然日 · ${states[target.state] ?? target.state}${target.message ? `（${target.message}）` : ''}。${last}`;
-    const schedule = data.schedule;
-    const scheduleLabels = {enabled:'已启用', active:'当前运行，开机启用待核实', inactive:'未运行', unknown:'暂无法核实服务器定时状态'};
-    this.scheduleStatus.textContent = `GPT 全球机器人产业日更 · ${scheduleLabels[schedule?.state ?? 'unknown']} · 每天北京时间 08:15 统计上一完整日${schedule?.next ? ` · 下次 ${timeLabel(schedule.next)}` : ''}`;
     this.recent.replaceChildren(this.recentDays(data));
     const controls = el('div', undefined, 'robot-controls');
     const submitted = button('请求更新所选日期', () => void this.queue(submitted, data.day));

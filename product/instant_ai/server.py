@@ -50,7 +50,7 @@ from .monetary_policy import dispatch_policy_signals, policy_snapshot
 from .future_events import supply_future_events
 from .calendar_notices import calendar_snapshot
 from .zijin_buybacks import collect_disclosures, dispatch_disclosures, buyback_snapshot
-from . import china_gold, robot_gpt, robot_monitor, robot_youtube
+from . import china_gold, robot_gpt, robot_gpt_mcp, robot_monitor, robot_youtube
 from .model_mr import MODEL_MR, ModelMrUnavailable, ModelMrWorkNotFound
 from .model_mr_audio import ModelMrAudioUnavailable, prepare_model_mr_audio
 from .model_mr_audio_queue import BLOGGER_AUDIO_QUEUES, MODEL_MR_AUDIO_QUEUES
@@ -69,11 +69,12 @@ from .blogger_mcp import authorize as authorize_blogger_mcp
 from .blogger_mcp_oauth import (
     AUTHORIZATION_METADATA_PATH,
     AUTHORIZE_PATH,
+    PUBLIC_ORIGIN,
     PROTECTED_RESOURCE_PATHS,
-    REGISTER_PATH,
-    TOKEN_PATH,
+    ROBOT_OAUTH_TARGET,
     BloggerMcpOAuth,
     BloggerOAuthError,
+    BloggerOAuthStore,
 )
 from .blogger_mcp_protocol import attach_oauth_challenge, handle_message as handle_mcp_message
 from .model_mr_mcp import MODEL_MR_MCP
@@ -98,6 +99,9 @@ COLLECTION_STATE: dict[str, object] = {
     "interval_seconds": SCHEDULER_INTERVAL_SECONDS,
 }
 BLOGGER_MCP_OAUTH = BloggerMcpOAuth(AUTH)
+ROBOT_MCP_OAUTH = BloggerMcpOAuth(
+    AUTH, BloggerOAuthStore(robot_monitor.ROOT / "robot-oauth.db"), target=ROBOT_OAUTH_TARGET
+)
 LOCAL_OAUTH_DIAGNOSTICS_PATH = "/api/internal/oauth-diagnostics"
 LOCAL_MCP_EVENT_DIAGNOSTICS_PATH = "/api/internal/mcp-event-diagnostics"
 LOCAL_CALENDAR_DIAGNOSTICS_PATH = "/api/internal/calendar-diagnostics"
@@ -357,6 +361,17 @@ class InstantAIHandler(BaseHTTPRequestHandler):
 
     def _oauth_authorize_page(self, request, *, error: str = "") -> str:
         owner_session = AUTH.session(self.headers.get("Cookie", ""))
+        is_robot = request.scope == ROBOT_OAUTH_TARGET.scope
+        title = robot_gpt_mcp.TITLE if is_robot else "即时 AI 资料智能体（云端）"
+        action_url = ROBOT_OAUTH_TARGET.endpoint("authorize") if is_robot else AUTHORIZE_PATH
+        scope_text = (
+            "日报权限：允许 ChatGPT 领取、提交机器人产业公开信息日报并登记失败。"
+            "所有报告使用即时 AI 的现有日期和版本校验。"
+            if is_robot else
+            "资料权限：只读查询新加坡即时 AI 中的博主与模型先生作品、原文、投资思路和已保存评论。"
+            "在主人主动订阅后，可向 ChatGPT 回调发送模型先生新原文就绪的最小作品索引。"
+            "不会由 MCP 采集、转写、调用 AI、修改作品、回填报告或传输视频文件。"
+        )
         hidden = {
             "response_type": "code",
             "client_id": request.client_id,
@@ -387,7 +402,7 @@ class InstantAIHandler(BaseHTTPRequestHandler):
         error_html = f'<p class="error" role="alert" aria-live="assertive">{html.escape(error)}</p>' if error else ""
         return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>授权即时 AI 资料智能体（云端）</title><style>
+<title>授权{title}</title><style>
 body{{font-family:system-ui,sans-serif;background:#f4f7fb;color:#152033;margin:0;padding:24px}}
 main{{max-width:430px;margin:8vh auto;background:#fff;border-radius:18px;padding:28px;box-shadow:0 14px 40px #17304a1f}}
 h1{{font-size:22px;margin:0 0 12px}}p{{line-height:1.65;color:#526172}}label{{display:block;margin:14px 0;color:#334155}}
@@ -395,9 +410,9 @@ input{{box-sizing:border-box;width:100%;margin-top:7px;padding:12px;border:1px s
 input[readonly]{{background:#f8fafc;color:#475569}}small{{display:block;margin:-6px 0 14px;color:#64748b;line-height:1.5}}
 button{{width:100%;border:0;border-radius:11px;padding:13px;background:#2563eb;color:white;font-size:16px;font-weight:700}}
 .scope{{background:#eff6ff;border-radius:10px;padding:12px;color:#1e40af}}.error{{border:1px solid #fecaca;border-radius:10px;background:#fef2f2;padding:12px;color:#b91c1c;font-weight:700}}
-</style></head><body><main><h1>授权即时 AI 资料智能体（云端）</h1>
-<p>{identity}</p><p class="scope">资料权限：只读查询新加坡即时 AI 中的博主与模型先生作品、原文、投资思路和已保存评论。在主人主动订阅后，可向 ChatGPT 回调发送模型先生新原文就绪的最小作品索引。不会由 MCP 采集、转写、调用 AI、修改作品、回填报告或传输视频文件。</p>
-{error_html}<form method="post" action="{AUTHORIZE_PATH}">{hidden_html}{credentials}<button type="submit">确认授权</button></form>
+</style></head><body><main><h1>授权{title}</h1>
+<p>{identity}</p><p class="scope">{scope_text}</p>
+{error_html}<form method="post" action="{action_url}">{hidden_html}{credentials}<button type="submit">确认授权</button></form>
 </main></body></html>"""
 
     @staticmethod
@@ -420,16 +435,26 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
 </main></body></html>"""
 
     def _handle_oauth_get(self, path: str, query: Mapping[str, list[str]]) -> bool:
+        if path == ROBOT_OAUTH_TARGET.protected_metadata_path:
+            self._json(ROBOT_MCP_OAUTH.protected_resource_metadata())
+            return True
+        if path == ROBOT_OAUTH_TARGET.authorization_metadata_path:
+            self._json(ROBOT_MCP_OAUTH.authorization_server_metadata())
+            return True
         if path in PROTECTED_RESOURCE_PATHS:
             self._json(BLOGGER_MCP_OAUTH.protected_resource_metadata())
             return True
         if path == AUTHORIZATION_METADATA_PATH:
             self._json(BLOGGER_MCP_OAUTH.authorization_server_metadata())
             return True
-        if path != AUTHORIZE_PATH:
+        if path == ROBOT_OAUTH_TARGET.endpoint("authorize"):
+            oauth = ROBOT_MCP_OAUTH
+        elif path == AUTHORIZE_PATH:
+            oauth = BLOGGER_MCP_OAUTH
+        else:
             return False
         try:
-            request = BLOGGER_MCP_OAUTH.parse_authorization_request(query)
+            request = oauth.parse_authorization_request(query)
         except BloggerOAuthError as error:
             record_oauth_event(
                 "authorize",
@@ -451,23 +476,37 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         return True
 
     def _handle_oauth_post(self, path: str) -> bool:
-        if path not in {REGISTER_PATH, TOKEN_PATH, AUTHORIZE_PATH}:
+        is_robot = path.startswith(f"{ROBOT_OAUTH_TARGET.issuer_path}/")
+        oauth = ROBOT_MCP_OAUTH if is_robot else BLOGGER_MCP_OAUTH
+        register_path = oauth.target.endpoint("register")
+        token_path = oauth.target.endpoint("token")
+        authorize_path = oauth.target.endpoint("authorize")
+        if path not in {register_path, token_path, authorize_path}:
             return False
         if not self._host_allowed():
             self._json({"error": "invalid_host"}, HTTPStatus.BAD_REQUEST)
             return True
+        if is_robot and path == authorize_path:
+            origin = self.headers.get("Origin")
+            # A same-origin form under no-referrer can send an opaque Origin.
+            same_origin = origin == PUBLIC_ORIGIN or (
+                origin in {None, "null"} and self.headers.get("Sec-Fetch-Site") == "same-origin"
+            )
+            if not same_origin:
+                self._json({"error": "request_rejected"}, HTTPStatus.FORBIDDEN)
+                return True
         body = self._read_limited_body(maximum=32 * 1024)
         if body is None:
             return True
         oauth_error: BloggerOAuthError | None = None
         try:
-            if path == REGISTER_PATH:
+            if path == register_path:
                 if self.headers.get("Content-Type", "").split(";", 1)[0].strip().casefold() != "application/json":
                     raise BloggerOAuthError("invalid_client_metadata", "DCR 需要 JSON。")
                 payload = json.loads(body or b"{}")
                 if not isinstance(payload, dict):
                     raise BloggerOAuthError("invalid_client_metadata", "DCR 请求必须是对象。")
-                registration = BLOGGER_MCP_OAUTH.register(payload)
+                registration = oauth.register(payload)
                 callback_mode = self._oauth_callback_mode(
                     str(registration["redirect_uris"][0])
                 )
@@ -483,8 +522,8 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             if content_type != "application/x-www-form-urlencoded":
                 raise BloggerOAuthError("invalid_request", "OAuth 请求需要表单编码。")
             payload = parse_qs(body.decode("utf-8"), keep_blank_values=True, max_num_fields=32)
-            if path == TOKEN_PATH:
-                token_result = BLOGGER_MCP_OAUTH.exchange(payload)
+            if path == token_path:
+                token_result = oauth.exchange(payload)
                 record_oauth_event(
                     "token",
                     "issued",
@@ -493,7 +532,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 self._json(token_result)
                 return True
 
-            request = BLOGGER_MCP_OAUTH.parse_authorization_request(payload)
+            request = oauth.parse_authorization_request(payload)
             session = AUTH.session(self.headers.get("Cookie", ""))
             session_cookie = ""
             if session is None:
@@ -526,7 +565,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 AUTH.clear_failed_logins(client_key)
                 token, session = AUTH.create_session(username)
                 session_cookie = AUTH.session_cookie(token, secure=self._secure_request())
-            location = BLOGGER_MCP_OAUTH.authorization_redirect(request, session.username)
+            location = oauth.authorization_redirect(request, session.username)
             callback_mode = self._oauth_callback_mode(request.redirect_uri)
             if callback_mode == "callback_id":
                 record_oauth_event(
@@ -556,7 +595,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             oauth_error = caught
         assert oauth_error is not None
         record_oauth_event(
-            "token" if path == TOKEN_PATH else "register" if path == REGISTER_PATH else "authorize",
+            "token" if path == token_path else "register" if path == register_path else "authorize",
             f"error_{oauth_error.code}",
             client_id=self._oauth_client_id(payload) if "payload" in locals() and isinstance(payload, dict) else "",
         )
@@ -567,12 +606,13 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         return True
 
     def _handle_mcp(self, path: str) -> bool:
-        if path != "/mcp":
+        is_robot = path == robot_gpt_mcp.MCP_PATH
+        if path != "/mcp" and not is_robot:
             return False
         if not self._host_allowed():
             self._json({"error": "invalid_host"}, HTTPStatus.BAD_REQUEST)
             return True
-        body = self._read_limited_body(maximum=64 * 1024)
+        body = self._read_limited_body(maximum=robot_gpt.MAX_BODY if is_robot else 64 * 1024)
         if body is None:
             return True
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().casefold()
@@ -581,23 +621,28 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             return True
         try:
             message = json.loads(body or b"{}")
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
             self._json({"error": "invalid_json"}, HTTPStatus.BAD_REQUEST)
             return True
         if not isinstance(message, dict):
             self._json({"error": "json_object_required"}, HTTPStatus.BAD_REQUEST)
             return True
-        session = BLOGGER_MCP_OAUTH.bearer_session(self.headers.get("Authorization", ""))
-        authenticated = session is not None
-        response = handle_mcp_message(
-            message,
-            library=BLOGGER_LIBRARY,
-            model_mr_library=MODEL_MR_MCP,
-            version=__version__,
-            authenticated=authenticated,
-            events=MODEL_MR_MCP_EVENTS,
-            principal=session.username if session is not None else "",
-        )
+        oauth = ROBOT_MCP_OAUTH if is_robot else BLOGGER_MCP_OAUTH
+        session = oauth.bearer_session(self.headers.get("Authorization", ""))
+        if is_robot:
+            response = robot_gpt_mcp.handle_message(
+                message, version=__version__, authenticated=session is not None
+            )
+        else:
+            response = handle_mcp_message(
+                message,
+                library=BLOGGER_LIBRARY,
+                model_mr_library=MODEL_MR_MCP,
+                version=__version__,
+                authenticated=session is not None,
+                events=MODEL_MR_MCP_EVENTS,
+                principal=session.username if session is not None else "",
+            )
         if response is None:
             self.send_response(HTTPStatus.ACCEPTED)
             self.send_header("Content-Length", "0")
@@ -607,7 +652,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         error = response.get("error")
         oauth_required = isinstance(error, dict) and int(error.get("code", 0)) == -32001
         if oauth_required:
-            challenge = BLOGGER_MCP_OAUTH.challenge()
+            challenge = oauth.challenge()
             response = attach_oauth_challenge(response, challenge)
             self._json(
                 response,
@@ -619,7 +664,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         return True
 
     def _handle_mcp_get(self, path: str) -> bool:
-        if path != "/mcp":
+        if path not in {"/mcp", robot_gpt_mcp.MCP_PATH}:
             return False
         if not self._host_allowed():
             self._json({"error": "invalid_host"}, HTTPStatus.BAD_REQUEST)

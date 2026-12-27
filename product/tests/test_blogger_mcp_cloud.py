@@ -9,16 +9,20 @@ import re
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from instant_ai import robot_monitor
 from instant_ai.auth import OwnerAuth, SESSION_COOKIE_NAME, configure_owner
 from instant_ai.blogger_mcp_oauth import (
     MCP_RESOURCE,
     MCP_SCOPE,
+    PUBLIC_ORIGIN,
+    ROBOT_OAUTH_TARGET,
     AuthorizationRequest,
     BloggerMcpOAuth,
     BloggerOAuthError,
@@ -224,6 +228,72 @@ class BloggerMcpCloudTests(unittest.TestCase):
         ):
             getattr(handler, f"do_{method}")()
         return statuses[-1], response_headers, handler.wfile.getvalue()
+
+    def test_robot_mcp_oauth_isolated_from_library_and_web_session(self) -> None:
+        target = ROBOT_OAUTH_TARGET
+        root = Path(self.temporary.name)
+        oauth = BloggerMcpOAuth(self.auth, BloggerOAuthStore(root / "robot-oauth.db"), target=target)
+        json_headers = {"Content-Type": "application/json"}
+        form_headers = {"Content-Type": "application/x-www-form-urlencoded", "Origin": PUBLIC_ORIGIN}
+        day = (datetime.now(robot_monitor.ZONE).date() - timedelta(days=1)).isoformat()
+        call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": "claim_robot_report", "arguments": {"day": day}}}).encode()
+        with patch("instant_ai.server.ROBOT_MCP_OAUTH", oauth), patch.object(robot_monitor, "ROOT", root):
+            status, headers, _ = self.handler_request("POST", target.resource_path, call, json_headers)
+            self.assertEqual(status, 401)
+            self.assertIn(target.protected_metadata_path, headers["WWW-Authenticate"])
+            status, _, body = self.handler_request("GET", target.protected_metadata_path)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["authorization_servers"], [target.issuer])
+            status, _, body = self.handler_request("GET", target.authorization_metadata_path)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["scopes_supported"], [target.scope])
+
+            registration = json.dumps({"redirect_uris": [CALLBACK_ID]}).encode()
+            status, _, body = self.handler_request("POST", target.endpoint("register"), registration, json_headers)
+            self.assertEqual(status, 201)
+            client_id = json.loads(body)["client_id"]
+            verifier = "r" * 43
+            authorize = {
+                "response_type": "code", "client_id": client_id, "redirect_uri": CALLBACK_ID,
+                "state": "robot-test", "code_challenge": pkce(verifier), "code_challenge_method": "S256",
+                "resource": target.resource, "scope": target.scope,
+            }
+            status, _, body = self.handler_request("GET", target.endpoint("authorize") + "?" + urlencode(authorize))
+            self.assertEqual(status, 200)
+            self.assertIn("授权即时 AI 机器人日报回传".encode(), body)
+            session, _ = self.auth.create_session("amu")
+            owner_headers = {**form_headers, "Cookie": f"{SESSION_COOKIE_NAME}={session}"}
+            form = urlencode(authorize).encode()
+            wrong_origin = {**owner_headers, "Origin": "null", "Sec-Fetch-Site": "cross-site"}
+            status, _, _ = self.handler_request("POST", target.endpoint("authorize"), form, wrong_origin)
+            self.assertEqual(status, 403)
+            same_origin = {**owner_headers, "Origin": "null", "Sec-Fetch-Site": "same-origin"}
+            status, _, body = self.handler_request("POST", target.endpoint("authorize"), form, same_origin)
+            self.assertEqual(status, 200)
+            callback = re.search(rb'id="oauth-callback"[^>]+href="([^"]+)"', body)
+            code = parse_qs(urlparse(html.unescape(callback[1].decode())).query)["code"][0]
+            token_form = {"grant_type": "authorization_code", "client_id": client_id,
+                          "redirect_uri": CALLBACK_ID, "code_verifier": verifier,
+                          "resource": target.resource, "code": code}
+            status, _, body = self.handler_request(
+                "POST", target.endpoint("token"), urlencode(token_form).encode(), form_headers
+            )
+            self.assertEqual(status, 200)
+            token = json.loads(body)["access_token"]
+
+            library_token, _ = self.auth.create_oauth_token("amu", audience=MCP_RESOURCE, scopes=(MCP_SCOPE,))
+            for rejected in (library_token, session):
+                status, _, _ = self.handler_request("POST", target.resource_path, call,
+                                                     {**json_headers, "Authorization": f"Bearer {rejected}"})
+                self.assertEqual(status, 401)
+            self.assertIsNone(self.oauth.bearer_session(f"Bearer {token}"))
+            self.assertFalse((root / "gpt-monitor.db").exists())
+
+            status, _, body = self.handler_request("POST", target.resource_path, call,
+                                                    {**json_headers, "Authorization": f"Bearer {token}"})
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["result"]["structuredContent"]["state"], "claimed")
 
     def test_dcr_pkce_owner_flow_issues_scoped_non_cookie_token(self) -> None:
         registration = self.oauth.register(

@@ -8,25 +8,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from instant_ai import robot_gpt, robot_monitor
+from instant_ai import robot_gpt, robot_gpt_mcp, robot_monitor
 
 
 NOW = datetime(2026, 12, 26, 1, tzinfo=timezone.utc)
 TARGET = date(2026, 12, 25)
-
-
-class RobotGptScheduleTests(unittest.TestCase):
-    def test_reads_the_existing_timer_and_normalizes_next_run(self):
-        with patch.object(Path, "is_dir", return_value=True), patch.object(robot_gpt.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            run.return_value.stdout = (
-                "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
-                "NextElapseUSecRealtime=Mon 2026-12-28 00:15:00 UTC\n"
-            )
-            self.assertEqual(robot_gpt._schedule(), {"state": "enabled", "next": "2026-12-28T00:15:00+00:00"})
-            self.assertIn("instant-ai-robot-gpt.timer", run.call_args.args[0])
-            run.return_value.stdout = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
-            self.assertEqual(robot_gpt._schedule(), {"state": "inactive", "next": None})
 
 
 def report(day=TARGET, state="partial", relevant=True):
@@ -126,11 +112,36 @@ class RobotGptTests(unittest.TestCase):
         self.assertTrue(late_retry["superseded"])
         self.assertEqual(late_retry["revision"], 1)
         current = robot_gpt.view(now=NOW)
+        self.assertEqual(current["schedule"], {"state": "managed_in_chatgpt", "next": None})
         self.assertEqual(current["revision"], 2)
         self.assertEqual(current["metrics"]["news_count"], 1)
         self.assertIsNone(current["metrics"]["share"])
         self.assertIsNone(current["metrics"]["heat"]["value"])
         self.assertEqual(robot_gpt.view(focus=TARGET.isoformat(), revision=1, now=NOW)["revision"], 1)
+
+    def test_mcp_preserves_delivery_receipt_and_last_report_on_failure(self):
+        def call(name, arguments):
+            message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": name, "arguments": arguments}}
+            response = robot_gpt_mcp.handle_message(message, version="test", authenticated=True)
+            self.assertFalse(response["result"]["isError"])
+            return response["result"]["structuredContent"]
+
+        dispatch = robot_gpt.dispatch
+        with patch.object(robot_gpt, "dispatch", side_effect=lambda payload, worker: dispatch(payload, worker, NOW)):
+            day = TARGET.isoformat()
+            claim = call("claim_robot_report", {"day": day})
+            arguments = {"run_id": claim["run_id"], "base_revision": claim["base_revision"], "report": report()}
+            first = call("submit_robot_report", arguments)
+            duplicate = call("submit_robot_report", arguments)
+            self.assertEqual(duplicate, {**first, "duplicate": True})
+            self.assertEqual(first["revision"], 1)
+            missed_day = (TARGET - timedelta(days=1)).isoformat()
+            missed = call("claim_robot_report", {"day": missed_day})
+            failure = call("fail_robot_report", {"day": missed_day, "run_id": missed["run_id"],
+                                                "reason": "search_unavailable"})
+            self.assertEqual(failure["state"], "failed")
+        self.assertEqual(robot_gpt.view(now=NOW)["latest"]["day"], day)
 
     def test_default_due_and_manual_priority(self):
         old_day = TARGET - timedelta(days=2)

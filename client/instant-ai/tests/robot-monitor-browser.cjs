@@ -46,7 +46,7 @@ async function main() {
           selectedReport = url.searchParams.get('day');
           return route.fulfill({json:{
             day:selectedReport || '2026-12-25',days:30,target:'2026-12-25',target_status:{state:'delivered'},status:{state:'delivered'},
-            schedule:{state:'enabled',next:'2026-12-27T00:15:00+00:00'},selected:null,latest:null,versions:[],
+            schedule:{state:'managed_in_chatgpt',next:null},selected:null,latest:null,versions:[],
             points:[{day:'2026-12-25',state:'partial',news_count:3,event_count:2,heat:null,heat_reason:'缺少完整固定样本',
               revision:1,received:'2026-12-26T00:15:40+00:00'}],
           }});
@@ -76,7 +76,9 @@ async function main() {
       assert.equal(await page.locator('.robot-activity-score').textContent(),'6.85 / 100');
       assert.equal(await page.locator('.robot-opinion-legend').getByText('黑客新闻科技热榜',{exact:true}).count(),4);
       assert.equal(await page.locator('.robot-opinion-legend').getByText('GitHub Trending',{exact:true}).count(),0);
-      await page.getByText(/GPT 全球机器人产业日更 · 已启用/).waitFor();
+      const scheduled = page.getByRole('link',{name:'在 ChatGPT 查看定时和运行记录'});
+      await scheduled.waitFor();
+      assert.equal(await scheduled.getAttribute('href'),'https://chatgpt.com/scheduled');
       assert.equal(await page.locator('.robot-gpt-daily-table tbody tr').count(),3);
       await page.getByRole('button',{name:'查看 2026-12-24 的 GPT 日报和出处'}).click();
       await page.waitForFunction(()=>document.querySelector('[aria-label="查看报告日期"]')?.value==='2026-12-24');

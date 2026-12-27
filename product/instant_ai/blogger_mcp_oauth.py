@@ -41,6 +41,37 @@ _CHATGPT_CALLBACK = re.compile(r"https://chatgpt\.com/connector/oauth/[A-Za-z0-9
 _STABLE_CHATGPT_CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
 
 
+@dataclass(frozen=True)
+class McpOAuthTarget:
+    resource_path: str
+    scope: str
+    issuer_path: str = ""
+
+    @property
+    def resource(self) -> str:
+        return f"{PUBLIC_ORIGIN}{self.resource_path}"
+
+    @property
+    def issuer(self) -> str:
+        return f"{PUBLIC_ORIGIN}{self.issuer_path}"
+
+    @property
+    def protected_metadata_path(self) -> str:
+        base = "/.well-known/oauth-protected-resource"
+        return f"{base}{self.resource_path}" if self.issuer_path else base
+
+    @property
+    def authorization_metadata_path(self) -> str:
+        return f"{AUTHORIZATION_METADATA_PATH}{self.issuer_path}"
+
+    def endpoint(self, action: str) -> str:
+        return f"{self.issuer_path or '/oauth'}/{action}"
+
+
+BLOGGER_OAUTH_TARGET = McpOAuthTarget("/mcp", MCP_SCOPE)
+ROBOT_OAUTH_TARGET = McpOAuthTarget("/mcp/robot-gpt", "robot.reports.write", "/oauth/robot-gpt")
+
+
 class BloggerOAuthError(ValueError):
     def __init__(self, code: str, description: str) -> None:
         super().__init__(description)
@@ -221,34 +252,39 @@ class BloggerOAuthStore:
 
 
 class BloggerMcpOAuth:
-    def __init__(self, owner_auth: OwnerAuth, store: BloggerOAuthStore | None = None) -> None:
+    def __init__(
+        self,
+        owner_auth: OwnerAuth,
+        store: BloggerOAuthStore | None = None,
+        *,
+        target: McpOAuthTarget = BLOGGER_OAUTH_TARGET,
+    ) -> None:
         self.owner_auth = owner_auth
         self.store = store or BloggerOAuthStore()
+        self.target = target
 
-    @staticmethod
-    def protected_resource_metadata() -> dict[str, Any]:
+    def protected_resource_metadata(self) -> dict[str, Any]:
         return {
-            "resource": MCP_RESOURCE,
-            "authorization_servers": [ISSUER],
-            "scopes_supported": [MCP_SCOPE],
+            "resource": self.target.resource,
+            "authorization_servers": [self.target.issuer],
+            "scopes_supported": [self.target.scope],
             "resource_documentation": f"{PUBLIC_ORIGIN}/",
         }
 
-    @staticmethod
-    def authorization_server_metadata() -> dict[str, Any]:
+    def authorization_server_metadata(self) -> dict[str, Any]:
         # Do not advertise RFC 9207 issuer identification for new connectors.
         # ChatGPT then assigns a callback-id-specific redirect URI instead of
         # routing every development connector through its shared stable callback.
         return {
-            "issuer": ISSUER,
-            "authorization_endpoint": f"{PUBLIC_ORIGIN}{AUTHORIZE_PATH}",
-            "token_endpoint": f"{PUBLIC_ORIGIN}{TOKEN_PATH}",
-            "registration_endpoint": f"{PUBLIC_ORIGIN}{REGISTER_PATH}",
+            "issuer": self.target.issuer,
+            "authorization_endpoint": f"{PUBLIC_ORIGIN}{self.target.endpoint('authorize')}",
+            "token_endpoint": f"{PUBLIC_ORIGIN}{self.target.endpoint('token')}",
+            "registration_endpoint": f"{PUBLIC_ORIGIN}{self.target.endpoint('register')}",
             "token_endpoint_auth_methods_supported": ["none"],
             "grant_types_supported": ["authorization_code"],
             "response_types_supported": ["code"],
             "code_challenge_methods_supported": ["S256"],
-            "scopes_supported": [MCP_SCOPE],
+            "scopes_supported": [self.target.scope],
         }
 
     def register(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -280,7 +316,7 @@ class BloggerMcpOAuth:
             state=one("state"),
             code_challenge=one("code_challenge"),
             resource=one("resource"),
-            scope=one("scope") or MCP_SCOPE,
+            scope=one("scope") or self.target.scope,
         )
         if one("response_type") != "code" or one("code_challenge_method") != "S256":
             raise BloggerOAuthError("invalid_request", "只支持 authorization_code + PKCE S256。")
@@ -288,7 +324,7 @@ class BloggerMcpOAuth:
             raise BloggerOAuthError("invalid_request", "缺少有效 state。")
         if not _PKCE_CHALLENGE.fullmatch(request.code_challenge):
             raise BloggerOAuthError("invalid_request", "缺少有效 PKCE challenge。")
-        if request.resource != MCP_RESOURCE or request.scope != MCP_SCOPE:
+        if request.resource != self.target.resource or request.scope != self.target.scope:
             raise BloggerOAuthError("invalid_scope", "请求的资源或权限范围无效。")
         if not self.store.validate_client(request.client_id, request.redirect_uri):
             raise BloggerOAuthError("invalid_client", "OAuth 客户端未登记。")
@@ -300,7 +336,7 @@ class BloggerMcpOAuth:
         # Preserve already registered stable-callback clients while new clients
         # use callback-id redirects selected from the metadata above.
         if request.redirect_uri == _STABLE_CHATGPT_CALLBACK:
-            parameters["iss"] = ISSUER
+            parameters["iss"] = self.target.issuer
         return f"{request.redirect_uri}?{urlencode(parameters)}"
 
     def exchange(self, payload: Mapping[str, list[str]]) -> dict[str, Any]:
@@ -310,16 +346,18 @@ class BloggerMcpOAuth:
 
         if one("grant_type") != "authorization_code":
             raise BloggerOAuthError("unsupported_grant_type", "只支持 authorization_code。")
+        if one("resource") != self.target.resource:
+            raise BloggerOAuthError("invalid_grant", "授权码与资源不匹配。")
         row = self.store.consume_code(
             one("code"),
             client_id=one("client_id"),
             redirect_uri=one("redirect_uri"),
             code_verifier=one("code_verifier"),
-            resource=one("resource"),
+            resource=self.target.resource,
         )
         token, _session = self.owner_auth.create_oauth_token(
             str(row["username"]),
-            audience=MCP_RESOURCE,
+            audience=self.target.resource,
             scopes=(str(row["scope"]),),
         )
         return {
@@ -335,15 +373,14 @@ class BloggerMcpOAuth:
             return None
         return self.owner_auth.oauth_session(
             token.strip(),
-            audience=MCP_RESOURCE,
-            required_scope=MCP_SCOPE,
+            audience=self.target.resource,
+            required_scope=self.target.scope,
         )
 
-    @staticmethod
-    def challenge() -> str:
-        metadata = f"{PUBLIC_ORIGIN}/.well-known/oauth-protected-resource"
+    def challenge(self) -> str:
+        metadata = f"{PUBLIC_ORIGIN}{self.target.protected_metadata_path}"
         return (
-            f'Bearer resource_metadata="{metadata}", scope="{MCP_SCOPE}", '
+            f'Bearer resource_metadata="{metadata}", scope="{self.target.scope}", '
             'error="invalid_token", error_description="Owner authorization required"'
         )
 
