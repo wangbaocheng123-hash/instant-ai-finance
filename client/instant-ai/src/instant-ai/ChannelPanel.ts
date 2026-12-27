@@ -1,20 +1,14 @@
+import {bad,busy,states} from './ChannelHealth';
 import {instantApi} from './api';
 import {esc,icon,delay} from './TopicCharts';
 
-type Channel = {
+export type Channel = {
   id:string; name:string; group:string; state:string; note:string; success?:number; attempted?:number;
-  observed?:number; finished?:number; trouble?:number; failed?:number; failures?:number; recovered?:number;
+  projected?:number; observed?:number; finished?:number; trouble?:number; failed?:number; failures?:number; recovered?:number;
   waiting?:number; heartbeat?:number; due?:number; available?:number; probe?:boolean;
   platform?:string; account?:string; saved?:boolean; feed?:boolean;
 };
-type Snapshot={feeds?:Record<string,string>;now:number;items:Channel[];events:{id:string;at:number;state:string;note:string}[]};
-const states:Record<string,string>={
-  running:'传输中',queued:'等待检测',ok:'传输成功',receipt:'已有回执',online:'心跳正常',pending:'等待传完',
-  limited:'上游限流',failed:'传输失败',offline:'已断开',stale:'已停滞',idle:'待检测',setup:'待接入',
-  partial:'部分完成',recovered:'已恢复',paused:'已停用'
-};
-const bad=(v:Channel)=>['failed','limited','partial','stale','offline'].includes(v.state);
-const busy=(v:Channel)=>['running','pending','queued'].includes(v.state);
+export type ChannelSnapshot={feeds?:Record<string,string>;now:number;items:Channel[];events:{id:string;at:number;state:string;note:string}[]};
 const stamp=(t?:number)=>t?new Date((t+28800)*1000).toISOString().slice(0,19).replace('T',' '):'暂无记录';
 const button=(op:string,label:string,id='',cls='')=>`<button type="button" data-ch="${op}" data-id="${esc(id)}" class="${cls}">${label}</button>`;
 const templates:Record<string,[string,string]>={
@@ -27,15 +21,35 @@ const templates:Record<string,[string,string]>={
   douyin:['抖音博主','选择资料库博主或填写稳定 ID 和名称，保存分组，再创建题材监测。']
 };
 const top=['google','douyin_hot','worker','library','weibo_hot','xiaohongshu_hot'];
-const groups=['重点','全部','异常','新闻检索','公开热榜','博主','平台账号','财经定时','机器人','变动记录'];
+const groups=['重点','全部','异常','已停用','待接入','社交平台','社区讨论','新闻检索','公开热榜','博主','平台账号','财经定时','机器人','变动记录'];
 
 export class ChannelPanel {
   readonly element=document.createElement('section');
-  private snapshot?:Snapshot;
+  private snapshot?:ChannelSnapshot;
   private filter='重点';
   private timer=0;
   private version=0;
   private visible=false;
+  private watching=false;
+  private controller?:AbortController;
+  onStatus?:(snapshot:ChannelSnapshot|undefined, stale:boolean)=>void;
+  private visibility=()=>{this.stop();if(!document.hidden)void this.reload();};
+  private stop(){
+    this.version++;
+    clearTimeout(this.timer);
+    this.controller?.abort();
+  }
+  watch(on:boolean){
+    if(this.watching===on)return;
+    this.watching=on;
+    if(on){
+      document.addEventListener('visibilitychange',this.visibility);
+      if(!this.visible)void this.reload();
+    }else{
+      document.removeEventListener('visibilitychange',this.visibility);
+      if(!this.visible)this.stop();
+    }
+  }
   private expanded=true;
   private explicit=false;
   private selected='';
@@ -118,8 +132,7 @@ export class ChannelPanel {
   }
   show(on:boolean){
     this.visible=on;
-    clearTimeout(this.timer);
-    this.version++;
+    if(!on && !this.watching)this.stop();
     if(on && new URL(location.href).searchParams.has('query'))void this.reload();
   }
   private async send(action:string,params:object){
@@ -141,14 +154,17 @@ export class ChannelPanel {
     }catch(e){this.message(e instanceof Error?e.message:'暂时无法保存操作');}
   }
   async reload(){
-    if(!this.visible)return;
-    clearTimeout(this.timer);
-    const turn=++this.version;
+    if((!this.visible&&!this.watching)||document.hidden)return;
+    this.stop();
+    const turn=this.version;
+    const controller=this.controller=new AbortController();
+    const timeout=window.setTimeout(()=>controller.abort(),12000);
     try{
-      if(document.hidden)return;
-      const data=await instantApi.topics<Snapshot>({action:'channels'});
+      const data=await instantApi.topics<ChannelSnapshot>({action:'channels'},controller.signal);
+      if(!Array.isArray(data.items)||!Number.isFinite(data.now))throw Error('Invalid channel status');
       if(turn!==this.version)return;
       this.snapshot=data;
+      this.onStatus?.(data,false);
       const feed=this.el('.ch-feed') as HTMLSelectElement;
       if(!feed.options.length)feed.innerHTML=Object.entries(data.feeds||{}).map(([id,title])=>`<option value="${esc(id)}">${esc(title)}</option>`).join('');
       this.el('.ch-alert').textContent='';
@@ -157,11 +173,16 @@ export class ChannelPanel {
         this.message(result.name+' · '+states[result.state]+' · '+result.note);
         this.pending='';
       }
-      this.paint();
+      if(this.visible)this.paint();
     }catch{
-      if(turn===this.version)this.el('.ch-alert').textContent='状态读取失败。下方仅保留上次结果，正在重试。';
+      if(turn===this.version){
+        this.el('.ch-alert').textContent='状态读取失败。下方仅保留上次结果，正在重试。';
+        this.onStatus?.(this.snapshot,true);
+      }
     }finally{
-      if(turn===this.version && this.visible)this.timer=window.setTimeout(()=>void this.reload(),this.pending?2000:10000);
+      clearTimeout(timeout);
+      if(turn===this.version && (this.visible||this.watching))
+        this.timer=window.setTimeout(()=>void this.reload(),this.pending?2000:this.visible?10000:30000);
     }
   }
   private paint(){
@@ -170,7 +191,7 @@ export class ChannelPanel {
     const {items,events,now}=data;
     const failures=items.filter(bad);
     this.el('.ch-summary').innerHTML=`<span>共 ${items.length} 条</span><span class="ch-green">成功 ${items.filter(i=>i.state==='ok').length}</span>
-      <span>进行中 ${items.filter(busy).length}</span><span class="${failures.length?'ch-red':''}">异常 ${failures.length}</span><span>待接入 ${items.filter(i=>i.state==='setup').length}</span>`;
+      <span>进行中 ${items.filter(busy).length}</span><span class="${failures.length?'ch-red':''}">异常 ${failures.length}</span><span>待接入 ${items.filter(i=>['setup','auth'].includes(i.state)).length}</span><span>已停用 ${items.filter(i=>i.state==='paused').length}</span>`;
     const filters=this.el('.ch-filters');
     const tabs=groups.map(g=>button('filter',g+(g==='异常'?' '+failures.length:''),g,g===this.filter?'on':'')).join('');
     if(filters.innerHTML!==tabs)filters.innerHTML=tabs;
@@ -178,6 +199,8 @@ export class ChannelPanel {
     let rows=items.filter(i=>(i.name+' '+i.id).toLowerCase().includes(q));
     if(this.filter==='重点')rows=top.map(id=>items.find(v=>v.id===id)!).filter(Boolean);
     else if(this.filter==='异常')rows=rows.filter(bad);
+    else if(this.filter==='已停用')rows=rows.filter(v=>v.state==='paused');
+    else if(this.filter==='待接入')rows=rows.filter(v=>['setup','auth'].includes(v.state));
     else if(this.filter!=='全部')rows=rows.filter(v=>v.group===this.filter);
     if(this.filter==='平台账号'||this.filter==='新闻检索')rows.sort((a,b)=>Number(b.id===this.selected)-Number(a.id===this.selected)||Number(!!b.saved)-Number(!!a.saved));
     const list=this.el('.ch-rows');
@@ -199,7 +222,7 @@ export class ChannelPanel {
       <div><span class="ch-tag ch-${tone}">${states[r.state]}</span>
         ${r.failures?`<small>连续 ${r.failures} 次异常</small>`:''}</div>
       <div><span>${esc(r.note)}</span>
-        ${info('榜单时间',r.observed)}${info('最近心跳',r.heartbeat)}
+        ${info('榜单时间',r.observed)}${info('机器人库最近样本',r.projected)}${info('最近心跳',r.heartbeat)}
         ${r.trouble?`<small class="ch-red">${r.state==='offline'?'判定断开':'异常始于'} ${stamp(r.trouble)} · ${delay(now-r.trouble)}</small>`:''}
         ${info('等待始于',r.waiting)}${info('最近完成',r.finished && r.finished!==r.success && !busy(r)?r.finished:undefined)}${!r.trouble?info('上次异常',r.failed)+info('最近恢复',r.recovered):''}
         ${r.due?info('计划时间',r.due):due && due>now?info(bad(r)?'暂停请求至':'可再检测',due):''}

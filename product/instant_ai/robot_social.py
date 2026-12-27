@@ -325,7 +325,8 @@ def coverage(db):
     result = []
     for key, name in NAMES.items():
         row = db.execute("SELECT value FROM meta WHERE key=?", ("social:" + key,)).fetchone()
-        status = json.loads(row[0])["status"] if row else "未配置授权样本"
+        state = json.loads(row[0]) if row else {}
+        status = state.get("status", "未配置授权样本")
         reason = f"{status}。" if row or not direct.get(key) else ""
         if direct.get(key):
             reason += f"授权样本累计 {direct[key]} 条。"
@@ -333,7 +334,8 @@ def coverage(db):
             reason += f"另有 {counts[key]} 条公开引用链接，未计入原帖数。"
         else:
             reason += "暂无可核验的公开引用链接。"
-        result.append(dict(key=key, name=name, url=HOME[key], reason=reason))
+        result.append(dict(key=key, name=name, url=HOME[key], reason=reason, status=status,
+                           checked=state.get("checked"), last_ok=state.get("last_ok"), next_at=state.get("next")))
     return result
 
 

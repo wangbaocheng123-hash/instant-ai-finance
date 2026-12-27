@@ -313,11 +313,14 @@ def _update_forum(connect, path, now, getter, today):
         if isinstance(error, HTTPError):
             issue = f"HTTP {error.code}"
             error.close()
+        if head:
+            state.update(head_checked=stamp, head_issue=issue)
         with connect(path, write=True) as db:
             _save(db, FORUM, today, now, None, issue, False, today=today)
             db.execute("INSERT OR REPLACE INTO meta VALUES('ros-forum',?)", (json.dumps(state),))
         return
     if head:
+        state.update(head_checked=stamp, head_ok=stamp, head_issue=None)
         state["next_head"] = stamp + 3600
         state.setdefault("before", cursor)
         # A full new page may no longer overlap the last head. Close that

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from instant_ai import robot_gpt, robot_gpt_mcp, robot_monitor
+from instant_ai import robot_channels, robot_gpt, robot_gpt_mcp, robot_monitor
 
 
 NOW = datetime(2026, 12, 26, 1, tzinfo=timezone.utc)
@@ -53,6 +53,18 @@ class RobotGptTests(unittest.TestCase):
         if lease:
             payload.update(run_id=lease["run_id"], base_revision=lease["base_revision"])
         return robot_gpt.dispatch(payload, worker=bool(lease), now=now)
+
+    def test_daily_channel_state_is_readonly_and_reports_partial_samples(self):
+        def channel():
+            return robot_channels._gpt(self.root / "gpt-monitor.db", int(NOW.timestamp()))
+
+        self.assertEqual(channel()["state"], "waiting")
+        self.assertFalse((self.root / "gpt-monitor.db").exists())
+        lease = self.claim()
+        self.assertEqual(channel()["state"], "running")
+        self.submit(report(), lease)
+        self.assertEqual(channel()["state"], "partial")
+        self.assertNotIn("source.example.org", str(channel()))
 
     def test_fail_closed_and_private_token(self):
         path = self.root / "token"

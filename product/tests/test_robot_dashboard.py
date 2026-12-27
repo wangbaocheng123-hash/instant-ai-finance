@@ -131,6 +131,9 @@ class DashboardTests(unittest.TestCase):
     def test_scheduled_probe_projects_and_preserves_earlier_evidence_on_outage(self):
         value = dict(schema_version=1,boards=[dict(platform="douyin",ok=True,fetched_at=NOW.isoformat(),
                      items=[dict(url="https://www.douyin.com/hot/123",rank=1,title="人形机器人比赛")])])
+        for platform in ("weibo","xiaohongshu"):
+            value["boards"].append(dict(platform=platform,ok=True,fetched_at=NOW.isoformat(),
+                items=[dict(url=f"https://www.{platform}.com/hot/123",rank=1,title="音乐比赛")]))
         res = FetchResult(200,"",json.dumps(value).encode(),None,None)
         self.topics.on_news_ready = lambda p: monitor.refresh_topic_results(p, path=self.file, now=NOW)
         with patch("time.time",return_value=STAMP), patch.object(topic_platforms.collectors,"fetch",return_value=res) as fetch:
@@ -141,7 +144,11 @@ class DashboardTests(unittest.TestCase):
         with patch("time.time",return_value=STAMP+601), patch.object(topic_platforms.collectors,"fetch",side_effect=TimeoutError):
             self.assertTrue(topic_channels.probe(self.topics))
         data = self.view()
-        self.assertEqual(data["platform_sources"][2]["state"],"error")
+        for item in data["platform_sources"]:
+            if item["key"] in topic_platforms.BOARDS:
+                self.assertEqual(item["state"], "error")
+                self.assertTrue(item["last_ok"])
+                self.assertIn("获取失败", item["error"])
         self.assertEqual(data["hotlist"][0]["observations"],1)
 
     def test_author_only_no_unverified_text_or_cross_day_reply(self):

@@ -141,6 +141,21 @@ def _expire(cache):
             CACHED = None
 
 
+def receipt():
+    """Use only a fresh response from an owner-initiated read. Do not spend API quota."""
+    key = _key()
+    if not key:
+        return dict(state="auth", note="等待配置官方频道读取授权")
+    cached = CACHED
+    if not cached or cached[1] <= monotonic() or cached[0] != sha256(key.encode()).digest():
+        return dict(state="idle", note="按需读取，暂无有效期内的检查记录")
+    last = cached[2]
+    checked = int(datetime.fromisoformat(last["checked"]).timestamp())
+    state = "failed" if last["state"] == "error" else last["state"]
+    return dict(state=state, attempted=checked, success=checked if state == "ok" else None,
+                note={"ok": "最近一次按需读取成功", "partial": "部分频道不可读"}.get(state, "频道读取失败"))
+
+
 def view(*, requester=None):
     global CACHED
     key = _key()

@@ -116,7 +116,7 @@ def library_row(library,now):
         if pending:
             row.update(state="stale" if now-pending>=900 else "pending",
                        note=f"{n} 件已收到清单，尚未传完",waiting=pending)
-    except BloggerLibraryUnavailable:
+    except (BloggerLibraryUnavailable,OSError,sqlite3.Error):
         row.update(state="setup",note="未连接既有博主资料库")
     return row
 
@@ -144,36 +144,15 @@ def platform_row(key, account, label):
                 note=p.TIPS[key],probe=bool(ready and (account or key=="weibo")),platform=key,account=account)
 
 
-def robot_rows(path):
-    if not path.is_file():
-        return []
-    try:
-        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=1)) as db:
-            db.row_factory=sqlite3.Row
-            items=[]
-            for r in db.execute("""SELECT key,name,checked,last_ok,next_at,failures,error FROM sources
-                      WHERE channel NOT IN ('instant-ai', 'topic') AND key NOT IN ('weibo_hot','douyin_hot','xiaohongshu_hot','efunds-159530') ORDER BY name"""):
-                state,note=("ok","机器人监测最近采集成功") if r["last_ok"] else ("idle","等待采集")
-                if r["error"]:
-                    state,note=error_label(r["error"])
-                    note+=" · 首次异常时间未记录"
-                items.append(dict(id="robot:"+r["key"],name=r["name"],group="机器人",
-                                  state=state,note=note,attempted=news.stamp(r["checked"]) if r["checked"] else None,
-                                  due=news.stamp(r["next_at"]) if r["next_at"] else None,
-                                  success=news.stamp(r["last_ok"]) if r["last_ok"] else None,failures=r["failures"]))
-            return items
-    except (sqlite3.Error,ValueError,OSError):
-        return [dict(id="robot",name="机器人来源目录",group="机器人",state="failed",note="暂时无法读取来源状态")]
-
-
 def view(monitor,now):
-    from . import topic_platforms as p
+    from . import robot_channels, topic_platforms as p
     items=[dict(id=k,name=name,group="新闻检索",state="idle",note="按题材采集，可单独检测",probe=True)
            for k,name in news.CHANNELS.items() if k!="archive" and k not in news.EXTRA]
     items.extend(dict(id=k,name=n+"热榜",group="公开热榜",state="idle",note="第三方榜单，每 10 分钟检查",probe=True,platform=k)
                  for k,n in p.BOARDS.items())
     wires=finance_rows(monitor.finance,now)
-    wires.extend(robot_rows(monitor.finance.parent.parent/"robot-monitor"/"monitor.db"))
+    robots,shared=robot_channels.rows(monitor.finance.parent.parent/"robot-monitor"/"monitor.db",now)
+    wires.extend(robots)
     lib=library_row(monitor.library,now)
     with monitor.open() as db:
         health={r["id"]:dict(r) for r in db.execute("SELECT * FROM channel_health")}
@@ -204,20 +183,24 @@ def view(monitor,now):
                     item.update(state=state,note=note,trouble=item["heartbeat"]+300)
                 if state=="setup" and not item.get("probe"):
                     item.update(state=state,note=note)
+            if key in shared:
+                item["projected"]=shared[key]
+                if not old and item["state"]=="idle":
+                    item.update(state="receipt", note="机器人库有历史记录，当前采集状态待核实")
             if key in p.BOARDS:
                 item["due"]=limits.get("hot_snapshot")
             elif item.get("probe"):
                 item["available"]=limits.get("platform:"+item["platform"] if item.get("platform") else key)
-            if key in queue:
+            if item.get("paused"):
+                item.update(state="paused",note="当前来源已停用",due=None)
+            elif key in queue:
                 item.update(state="queued",waiting=queue[key],note="等待后台检测")
-            elif item.get("paused"):
-                item.update(state="paused",note="当前来源已停用")
-            elif item["state"]=="running":
+            elif item["state"]=="running" and key!="robot-gpt":
                 if now-item["attempted"]>(240 if key=="worker" else 120):
                     item.update(state="stale",note="传输超时，尚未收到完成回执",waiting=item["attempted"])
                 else:
                     item.update(note="等待传输结果")
-            elif item.get("due") and now>item["due"]+600 and item["state"] in ("ok","idle"):
+            elif item["group"] in ("公开热榜","财经定时") and item.get("due") and now>item["due"]+600 and item["state"] in ("ok","idle"):
                 item.update(state="stale",waiting=item["due"],note="超过预计调度时间 10 分钟，等待下一轮")
             if key in p.BOARDS and item.get("observed") and now-item["observed"]>7200 and item["state"]=="ok":
                 item.update(state="stale",waiting=item["observed"]+7200,note="榜单观察时间已超过两小时")

@@ -119,7 +119,7 @@ const CHANNELS: Record<string,string> = { 'instant-ai':'即时 AI', topic:'题�
   database:'国际新闻数据库', attention:'关注度辅助', hotlist:'平台热榜', 'popular-list':'公开热门列表', 'trending-search':'地区搜索趋势', search:'主动检索' };
 const STAGES: Record<string,string> = { preprint:'预印本', verified_release:'官方开源发布', expectation:'规划或预期',
   commercial_claim:'经营进展报道待核', verified_industry_report:'IFR 官方产业经营统计', reported:'报道线索' };
-const SHOW_STATE: Record<string,string> = { ok:'正常', error:'暂停或异常', pending:'待检查', stale:'更新延迟',
+const SHOW_STATE: Record<string,string> = { ok:'正常', error:'异常', paused:'已停用', pending:'待检查', stale:'更新延迟',
   complete:'覆盖达标', live:'今日累计', partial:'覆盖不足', observed:'已观测' };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, value?: string, className?: string): HTMLElementTagNameMap[K] {
@@ -170,6 +170,8 @@ export class RobotPanel {
   private zoom = 0;
 
   constructor(private topics:TopicPanel) {
+    this.overview.health.onRefresh=()=>void topics.channels.reload();
+    topics.channels.onStatus=(data,stale)=>this.overview.health.update(data,stale);
     this.watches=new WatchStatus(topics.element.querySelector<HTMLElement>('.tm-watch-strip')!, (id,job)=>{
       this.openTopics('restore');
       topics.openWatch(id,job);
@@ -222,6 +224,7 @@ export class RobotPanel {
       this.inspectEvidence = undefined;
     }
     this.watches.show(active);
+    this.topics.channels.watch(active);
     if(this.tools.open)this.topics.show(active);
     if (!active) this.chartObserver?.disconnect();
     else void this.refresh();
@@ -233,6 +236,7 @@ export class RobotPanel {
     if (!force && this.body.querySelector('form:focus-within')) return;
     if(force)this.watches.refresh();
     if(force && this.tools.open)void this.topics.refresh();
+    else if(force)void this.topics.channels.reload();
     const request = ++this.request;
     this.busy = true;
     try {
@@ -241,7 +245,7 @@ export class RobotPanel {
       if(!data.today)throw new Error('统计日期缺失');
       if(this.day===this.snapshot?.today)this.day=data.today;
       this.snapshot = data;
-      this.badge.textContent = data.state === 'starting' ? '首次采集中' : data.state === 'stale' ? '更新延迟' : '产业采集正常';
+      this.badge.textContent = data.state === 'starting' ? '首次采集中' : data.state === 'stale' ? '更新延迟' : '汇总任务正常';
       this.render();
     } catch {
       if (request !== this.request || !this.active) return;

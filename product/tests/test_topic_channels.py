@@ -9,6 +9,8 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from instant_ai import topic_channels as ch, topic_news as news, topic_platforms as social
+from instant_ai import robot_monitor, robot_opinion, robot_youtube
+from datetime import datetime, UTC, timedelta
 from instant_ai.blogger_library import BloggerLibrary
 from instant_ai.collectors import Entry, FetchResult
 from instant_ai.topic_monitor import Monitor
@@ -134,6 +136,9 @@ class ChannelTest(unittest.TestCase):
             self.assertEqual(self.get("wire:test")["state"],"limited")
             self.assertNotIn("private",str(self.m.dispatch(dict(action="channels"))))
             self.assertEqual(db.execute("SELECT last_error FROM sources").fetchone()[0],"private")
+            db.execute("UPDATE sources SET enabled=0")
+            db.commit()
+            self.assertEqual(self.get("wire:test")["state"],"paused")
         finally:
             db.close()
 
@@ -162,6 +167,54 @@ class ChannelTest(unittest.TestCase):
             for key in queue:ch.finish(db,key,self.now,"failed","测试")
             ch.first_checks(db,self.now+60)
             self.assertFalse(db.execute("SELECT * FROM channel_checks").fetchall())
+
+    def test_cold_start_and_unreadable_catalog_are_not_success(self):
+        path=self.path.parent.parent/"robot-monitor"/"monitor.db"
+        self.assertEqual(self.get("robot:baidu-top")["state"],"idle")
+        self.assertFalse(path.exists())
+        path.parent.mkdir()
+        path.write_bytes(b"unreadable store content"*50)
+        self.assertEqual(self.get("robot:baidu-top")["state"],"unknown")
+        self.assertEqual(self.get("robot")["state"],"failed")
+
+    def test_live_channels_age_separately_from_selected_day_and_legacy_success(self):
+        path=self.path.parent.parent/"robot-monitor"/"monitor.db"
+        now=datetime.fromtimestamp(self.now,UTC)
+        robot_monitor.initialize(path,now=now)
+        with robot_monitor.connect(path,write=True) as db:
+            db.executemany("""INSERT OR REPLACE INTO sources(key,name,channel,checked,last_ok,next_at,failures,error)
+                VALUES(?,?,'hotlist',?,?,?,?,?)""",
+                [(k,k,news.iso(self.now),news.iso(self.now-300),news.iso(self.now+600),int(bool(e)),e)
+                 for k,e in (("baidu-top",None),("toutiao-top","HTTP 403 private"),("disabled","暂停"),
+                             ("douyin_hot",None))])
+            robot_opinion.initialize(db)
+            day=now.astimezone(robot_opinion.ZONE).date()
+            robot_opinion._save(db,robot_opinion.PLATFORMS[0],day,now,
+                dict(state="live",evidence=[],posts=0,replies=0),None,False,today=day)
+            robot_opinion._save(db,robot_opinion.PLATFORMS[0],day-timedelta(days=2),now,None,"HTTP 503",False,today=day)
+            db.execute("REPLACE INTO meta VALUES('ros-forum',?)",(json.dumps(
+                dict(head_checked=self.now,head_ok=self.now-3600,head_issue="HTTP 429",retry=self.now+3600)),))
+        rows=ch.view(self.m,self.now)["items"]
+        current={r["id"]:r for r in rows}
+        self.assertEqual(len(rows),len(current))
+        self.assertNotIn("robot:douyin_hot",current)
+        self.assertEqual(current["robot:disabled"]["state"],"paused")
+        self.assertEqual(current["robot:baidu-top"]["state"],"ok")
+        self.assertEqual(current["robot:toutiao-top"]["state"],"restricted")
+        self.assertNotIn("private",str(rows))
+        self.assertEqual(current["discussion:hn"]["state"],"ok")
+        self.assertEqual(current["discussion:ros-forum"]["state"],"limited")
+        self.assertEqual(self.get("robot:baidu-top",self.now+2401)["state"],"stale")
+        self.assertEqual(self.get("robot:baidu-top",self.now+1250)["state"],"ok")
+        self.assertEqual(current["social:tiktok"]["state"],"auth")
+
+    def test_youtube_channel_status_does_not_initiate_a_request(self):
+        with patch.object(robot_youtube,"_key",return_value=None), patch.object(robot_youtube,"view") as fetch:
+            self.assertEqual(self.get("youtube-official")["state"],"auth")
+            fetch.assert_not_called()
+        with patch.object(robot_youtube,"_key",return_value="placeholder"), patch.object(robot_youtube,"_request") as fetch:
+            self.assertEqual(self.get("youtube-official")["state"],"idle")
+            fetch.assert_not_called()
 
     def test_readonly_robot_metadata_no_urls(self):
         path=self.path.parent.parent/"robot-monitor"/"monitor.db"

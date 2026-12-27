@@ -442,14 +442,16 @@ def project_topics(db, now, topic_path):
                 _shared_snapshot(db, key, name, payload, now)
         # A usable cached edition can coexist with a failed network check.
         if topics.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_health'").fetchone():
-            receipt = topics.execute("SELECT state,finished FROM channel_health WHERE id=?", (DOUYIN_BOARD,)).fetchone()
-            if receipt and receipt["finished"] and receipt["state"] in {"failed","limited","offline"}:
-                _source(db, DOUYIN_BOARD, "抖音热榜 · 第三方快照", topic_platforms.SNAPSHOT,
+            for key, name in topic_platforms.BOARDS.items():
+                receipt = topics.execute("SELECT state,finished FROM channel_health WHERE id=?", (key,)).fetchone()
+                if not (receipt and receipt["finished"] and receipt["state"] in {"failed","limited","offline"}):
+                    continue
+                _source(db, key, name + "热榜 · 第三方快照", topic_platforms.SNAPSHOT,
                         "hotlist", "external", "zh", "中国", now_text(now))
                 checked = datetime.fromtimestamp(receipt["finished"], UTC)
-                _mark_hour(db, DOUYIN_BOARD, checked, False)
+                _mark_hour(db, key, checked, False)
                 issue = "上游限流" if receipt["state"] == "limited" else "最近一次热榜获取失败"
-                db.execute("UPDATE sources SET checked=?,error=? WHERE key=?", (now_text(checked), issue, DOUYIN_BOARD))
+                db.execute("UPDATE sources SET checked=?,error=? WHERE key=?", (now_text(checked), issue, key))
         # Only public headlines cross the boundary. Never persist the owner's search terms.
         cursor = db.execute("SELECT value FROM meta WHERE key='topic_cursor'").fetchone()
         since = int(cursor[0]) if cursor else 0
@@ -983,7 +985,9 @@ def view(days: int, *, path=None, now=None):
         for row in db.execute("SELECT * FROM sources WHERE key!='efunds-159530' ORDER BY cohort,key"):
             source = {key: row[key] for key in ("key","name","url","channel","cohort","language","region",
                                                 "enabled_at","checked","last_ok","next_at","error","seen","relevant")}
-            if row["error"]:
+            if row["error"] == "暂停":
+                source["state"] = "paused"
+            elif row["error"]:
                 source["state"] = "error"
             elif not row["last_ok"]:
                 source["state"] = "pending"

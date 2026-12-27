@@ -12,7 +12,7 @@ async function main() {
       const page = await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
       const errors = [];
       const apiRequests = [];
-      let statusError=false;
+      let statusError=false, channelError=false, recovered=false;
       let selectedRange = null;
       let selectedReport = null;
       let saved = null;
@@ -42,6 +42,17 @@ async function main() {
         const state = {required:true,authenticated:true};
         if (url.pathname === '/api/auth/status') return route.fulfill({json:state});
         if (url.pathname === '/api/topics') {
+          if(route.request().postDataJSON().action==='channels'){
+            if(channelError)return route.fulfill({status:503,json:{error:'unavailable'}});
+            return route.fulfill({json:{now:1798272000,events:[],items:[
+              {id:'robot:baidu-top',name:'百度热搜',group:'机器人',state:'ok',note:'读取成功',success:1798271800},
+              {id:'douyin_hot',name:'抖音热榜',group:'公开热榜',state:recovered?'ok':'limited',note:'最近检查 <img src=x>',success:1798271640,attempted:1798271990,due:1798272500},
+              {id:'social:instagram',name:'Instagram',group:'社交平台',state:'auth',note:'仅有引用'},
+              {id:'direct:douyin',name:'抖音直连',group:'社交平台',state:'setup',note:'待接入'},
+              {id:'wire:test',name:'停用渠道',group:'财经定时',state:'paused',note:'已停用'},
+              {id:'google',name:'谷歌新闻',group:'新闻检索',state:'ok',note:'最近检查通过'},
+            ]}});
+          }
           assert.equal(route.request().postDataJSON().action,'watch_status');
           if(statusError)return route.fulfill({status:503,json:{error:'unavailable'}});
           const now=1798272000;
@@ -110,6 +121,33 @@ async function main() {
       assert.equal(await page.locator('.robot-activity-score').textContent(),'6.85 / 100');
       assert.equal(await page.locator('.robot-opinion-legend').getByText('黑客新闻科技热榜',{exact:true}).count(),4);
       assert.equal(await page.locator('.robot-opinion-legend').getByText('GitHub Trending',{exact:true}).count(),0);
+      const health=page.locator('.rc');
+      const channel=id=>health.locator('[data-channel="'+id+'"]');
+      await channel('douyin_hot').waitFor();
+      assert.match(await channel('social:instagram').textContent(),/待授权/);
+      assert.match(await channel('google').textContent(),/上次成功/);
+      assert.match(await channel('direct:douyin').textContent(),/待接入/);
+      assert.match(await page.locator('.ro-douyin .rc-tag').textContent(),/上游限流/);
+      await channel('douyin_hot').click();
+      assert.match(await health.locator('.rc-detail').textContent(),/最近检查.*最近成功.*预计重试/s);
+      assert.equal(await health.locator('img').count(),0);
+      channelError=true;
+      await health.locator('.rc-clock button').click();
+      await health.locator('.rc-error').first().waitFor();
+      await health.getByText(/读取失败/).waitFor();
+      assert.equal(await health.locator('.good').count(),0);
+      assert.equal(await page.locator('.ro-douyin .rc-tag').textContent(),'状态待核');
+      channelError=false;
+      recovered=true;
+      await health.locator('.rc-clock button').click();
+      await channel('douyin_hot').locator('.good').waitFor();
+      assert.equal(await channel('douyin_hot').getAttribute('aria-pressed'),'true');
+      await health.locator('[data-filter="已停用"]').click();
+      assert.equal(await health.locator('.rc-list button').count(),1);
+      assert.match(await channel('wire:test').textContent(),/已停用/);
+      await health.getByLabel('查找平台或渠道').fill('insta');
+      assert.equal(await health.locator('.rc-list button').count(),1);
+      await health.locator('[data-filter="常用"]').click();
       const dy=page.locator('.ro-douyin');
       assert.deepEqual((await page.locator('.ro-sources .ro-row b').allTextContents()).slice(2,5),['百度热搜','今日头条','抖音热榜']);
       assert.match(await dy.locator('summary').textContent(),/2 \/ 40.*5%/s);
@@ -119,6 +157,7 @@ async function main() {
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
       await page.locator('.ro-canvas canvas').press('ArrowLeft');
       assert.match(await dy.locator('summary').textContent(),/缺采/);
+      assert.equal(await page.locator('.ro-row .rc-tag').count(),0);
       assert.match(await dy.textContent(),/未纳入综合热度/);
       assert.doesNotMatch(await dy.textContent(),/15:35|123,456/);
       assert.equal(await page.locator('.ro-fund,.ro-quote,.ro-watch img').count(),0);

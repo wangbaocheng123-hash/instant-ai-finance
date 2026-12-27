@@ -161,3 +161,42 @@
 .ro-douyin-info .ro-warning {color:#92430b}
 .ro-douyin-info article {display:grid;gap:4px;margin-bottom:10px;overflow-wrap:anywhere}
 .ro-douyin-info button {background:white;margin-top:4px}
+
+/* Live collection receipts stay separate from the chart's selected date. */
+.rc-clock,.rc-tools,.rc-tabs,.rc-detail div {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.rc-clock button,.rc-tabs button {padding:6px 9px;border-radius:6px;font-size:13px}
+.rc-clock button {color:var(--brand);border:1px solid #d5e0f2}
+.rc .rc-error {color:#b7382b}
+.rc-tools {justify-content:space-between;margin:12px 0 8px}
+.rc-tools input {background:#fff;border:1px solid #d6dfeb;font-size:13px;padding:7px 10px;border-radius:7px;min-width:0;width:178px;color:var(--deep)}
+.rc-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));gap:6px;max-height:255px;overflow:auto;align-items:stretch}
+.rc-common .rc-list {max-height:none;overflow:visible}
+.rc-list button {display:flex;align-items:center;justify-content:space-between;gap:5px;border-radius:7px;background:#f6f8fc;padding:8px 10px;color:var(--deep);text-align:left;font-size:13px;overflow-wrap:anywhere;line-height:1.45;min-width:0}
+.rc-list button[aria-pressed=true] {box-shadow:inset 0 0 0 1px #8aaef9}
+.ro .rc-tag {display:inline-flex;align-items:center;width:fit-content;flex:none;font-size:12px;font-weight:500;gap:4px;white-space:nowrap}
+.ro .rc-tag:before {content:'';display:block;width:6px;height:6px;border-radius:50%;background:currentColor}
+.ro .rc-tag.good {color:#077858}
+.ro .rc-tag.warn {color:#b63625}
+.ro .rc-tag.active {color:#2059d8}
+.ro .rc-tag.neutral {color:#5e6d83}
+.ro-row .rc-tag {margin-left:7px}
+.rc-detail {background:#f0f5ff;color:#274169;font-size:13px;padding:10px 12px;margin:0 0 8px;border-radius:7px;overflow-wrap:anywhere}
+.rc-detail div {gap:2px 14px;color:#465e7d;font-size:12px;margin-top:4px}
+.rc-caption {display:block;margin-top:9px}
+@media(max-width:720px) {
+  .rc .ro-top {gap:4px}
+  .rc-clock {gap:3px}
+  .rc-tabs {gap:3px}
+  .rc-clock button,.rc-tabs button {padding:6px;font-size:12px}
+  .rc-tools input {width:100%;font-size:16px}
+  .rc-tools input::placeholder {font-size:13px}
+  .rc-list {grid-template-columns:repeat(2,minmax(0,1fr));max-height:250px}
+  .rc-list button {min-height:42px;padding:7px;font-size:12px}
+  .ro-row .rc-tag {display:flex;margin:3px 0 0}
+  .rc-common .rc-list {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .rc-common .rc-list button,.rc-stale .rc-list button {flex-direction:column;align-items:flex-start;gap:2px}
+  .rc-common .rc-list button {padding:6px 8px}
+}
+@media(max-width:360px) {
+  .rc-list button {flex-direction:column;align-items:flex-start}
+}

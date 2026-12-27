@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from instant_ai import robot_monitor as monitor, robot_social as social, robot_sources as sources
+from instant_ai import robot_channels, robot_monitor as monitor, robot_social as social, robot_sources as sources
 
 NOW = datetime(2026, 12, 27, 10, tzinfo=UTC)
 POST_TIME = "2026-12-26T16:20:00Z"
@@ -58,6 +58,28 @@ class SocialSamples(unittest.TestCase):
         p = self.root / "authorized" / (key + ".json")
         p.write_text(json.dumps(dict(platform=key, collected_at=NOW.isoformat(), items=items)))
         p.chmod(0o600)
+
+    def test_channel_receipts_distinguish_citation_zero_match_outage_and_stopped(self):
+        def row(hours):
+            stamp = int(NOW.timestamp()) + hours*3600
+            return next(r for r in robot_channels.rows(self.path, stamp)[0] if r["id"] == "social:x")
+
+        with monitor.connect(self.path, write=True) as db:
+            social.save_references(db, [social.canonical(LINKS["x"])], "https://example.org", "source",
+                                   "2026-12-27", NOW.isoformat(), "dev")
+        self.assertEqual(row(0)["state"], "auth")
+        self.assertIn("1 条公开引用", row(0)["note"])
+        self._write("x", [metadata("x")])
+        social.update_accounts(monitor.connect, self.path, self.root, NOW, lambda text: False)
+        self.assertEqual(row(0)["state"], "ok")
+        self.assertEqual(row(2)["state"], "stale")
+        self._write("x", [metadata("instagram")])
+        social.update_accounts(monitor.connect, self.path, self.root, NOW + timedelta(hours=1), lambda text: True)
+        self.assertEqual(row(1)["state"], "failed")
+        self.assertEqual(row(1)["success"], int(NOW.timestamp()))
+        (self.root / "authorized" / "x.json").unlink()
+        social.update_accounts(monitor.connect, self.path, self.root, NOW + timedelta(hours=2), lambda text: True)
+        self.assertEqual(row(2)["state"], "paused")
 
     def test_export_and_direct_dedup_are_separate_from_news(self):
         for key in LINKS:

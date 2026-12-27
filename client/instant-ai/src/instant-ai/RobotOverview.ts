@@ -1,3 +1,4 @@
+import { ChannelHealth } from './ChannelHealth';
 import { dt, esc, icon } from './TopicCharts';
 import type { RobotSnapshot, RobotEvidencePage } from './RobotPanel';
 import type { OpinionEvidence } from './RobotOpinionPanel';
@@ -149,6 +150,7 @@ export class RobotOverview {
   private rows:Trace[]=[];
   private selected = -1;
   private metric = 0;
+  readonly health:ChannelHealth;
   private tab = 0;
   private snapshot!:RobotSnapshot;
   private opinion?:OpinionEvidence;
@@ -176,6 +178,8 @@ export class RobotOverview {
         <div class="ro-tabs"></div>
         <div class="ro-sources"></div>
       </section>`;
+    this.health=new ChannelHealth(this.element);
+    this.get('.ro-day').before(this.health.element);
     this.chart.tabIndex=0;
     this.chart.setAttribute('role','img');
     this.get('.ro-canvas').append(this.chart);
@@ -285,7 +289,7 @@ export class RobotOverview {
       `<article>${source(r.url,r.title)}<small>最高第 ${fmt(r.best_rank)} 名 · ${r.hours} 个小时段${r.peak_heat==null?'':' · 榜单峰值 '+fmt(r.peak_heat)}</small></article>`);
     const open=this.get('.ro-sources').querySelector<HTMLDetailsElement>('.ro-douyin')?.open;
     return `<details class="ro-douyin" ${open?'open':''}>
-      <summary class="ro-row"><b>抖音热榜</b><span>${has?fmt(row.observations)+' / '+fmt(row.slots):'—'}</span>
+      <summary class="ro-row"><div><b>抖音热榜</b>${live?'<small data-receipt="douyin_hot"></small>':''}</div><span>${has?fmt(row.observations)+' / '+fmt(row.slots):'—'}</span>
         <strong>${value}</strong><span class="${issue||!has?'ro-missing':''}">${state}</span></summary>
       <div class="ro-douyin-info">
         <div>${source(s.url,'第三方公开榜单')}${time?' · 最近一期 '+esc(time)+' 北京时间':''}</div>
@@ -304,10 +308,12 @@ export class RobotOverview {
     const menu=['热榜','新闻','讨论','博主','搜索与社区','热度构成'];
     this.get('.ro-tabs').innerHTML=[5,0,1,2,3,4].map(i=>`<button data-tab="${i}" aria-pressed="${this.tab===i}">${menu[i]}</button>`).join('');
     let table='', items='', hint='';
-    const line=(name:string, label:string, value:string, info:string, missing=false)=>{
-      table+=`<div class="ro-row"><b>${esc(name)}</b><span>${esc(label)}</span><strong>${esc(value)}</strong>
+    const line=(name:string, label:string, value:string, info:string, missing=false,id='')=>{
+      const status=id && day===data.today?`<small data-receipt="${esc(id)}"></small>`:'';
+      table+=`<div class="ro-row"><div><b>${esc(name)}</b>${status}</div><span>${esc(label)}</span><strong>${esc(value)}</strong>
         <span class="${missing?'ro-missing':''}">${esc(info)}</span></div>`;
     };
+    const board=(key:string)=>key.endsWith('_hot')?key:'robot:'+key;
     const article=(label:string,title:string,url:string,text='')=>{
       items+=`<article><small>${esc(label)}</small>${source(url,title)}${text?'<p>'+esc(text)+'</p>':''}</article>`;
     };
@@ -323,7 +329,7 @@ export class RobotOverview {
         const r=data.hot_platforms?.find(h=>h.day===day&&h.src===s.key);
         const title=s.kind==='trending-search'?'谷歌热搜 · '+s.label:s.label;
         line(title,ratio(r?.observations,r?.slots),pct(r?.slots&&r.observations!=null?100*r.observations/r.slots:null),
-          r?.hours?r.hours+' 小时段':'缺采',!r?.hours);
+          r?.hours?r.hours+' 小时段':'缺采',!r?.hours,board(s.key));
       }
       for(const r of this.news?.items??[])if(r.cohort==='fixed')article(r.name,r.title,r.url);
       for(const r of this.opinion?.ranked??[])if(data.platform_sources?.some(s=>s.key===r.src && s.composite!==false && (!s.composite_from || day>=s.composite_from)))
@@ -337,27 +343,29 @@ export class RobotOverview {
         const r=data.hot_platforms?.find(h=>h.day===day && h.src===s.key);
         const issue=day===data.today && s.error;
         const status=issue?(issue.includes('限流')?'限流':'异常'):r?.hours?r.hours+' 小时段':'缺采';
-        line(s.kind==='trending-search'?'谷歌热搜 · '+s.label:s.label,r?.slots?`${r.observations} / ${r.slots}`:'—',r?.topics==null?'—':r.topics+' 个',status,!!issue||!r?.hours);
+        line(s.kind==='trending-search'?'谷歌热搜 · '+s.label:s.label,r?.slots?`${r.observations} / ${r.slots}`:'—',r?.topics==null?'—':r.topics+' 个',status,!!issue||!r?.hours,board(s.key));
       }
       for(const r of this.opinion?.ranked??[])if((r.kind==='hotlist')===ranked){
         article(r.name+(r.best_rank?' · 最高第 '+r.best_rank+' 名':'')+' · '+r.hours+' 个小时段',r.title,r.url);
       }
       hint='渠道|命中 / 观测位|去重话题|覆盖';
     }else if(this.tab===1){
-      const seen=new Map<string,number>();
+      const seen=new Map<string,{name:string,count:number}>();
       for(const r of this.news?.items??[]){
         if(!['fixed','expanded'].includes(r.cohort))continue;
         const name=r.name;
-        seen.set(name,(seen.get(name)??0)+1);
+        const channel=data.sources?.find(s=>s.key===r.src)?.channel;
+        const id=channel==='topic'?r.src.slice(6):channel==='instant-ai'?'wire:'+r.src:'robot:'+r.src;
+        seen.set(id,{name,count:(seen.get(id)?.count??0)+1});
         article([r.publisher,name,r.published.length>10?dt(Date.parse(r.published)/1000).slice(11):''].filter(Boolean).join(' · '),r.title,r.url);
       }
-      for(const [name,n] of seen)line(name,'出处',n+' 条','已读');
+      for(const [id,v] of seen)line(v.name,'出处',v.count+' 条','已读',false,id);
       hint='本页渠道|口径|记录量|状态';
     }else if(this.tab===2){
       for(const platform of data.opinion?.platforms??[]){
         const row=data.opinion?.days.find(r=>r.day===day && r.source===platform.key);
         const state=row?.observed?(row.issue?'部分':row.state==='live'?'累计':row.state==='partial'?'部分':'已采'):'缺采';
-        line(platform.name,fmt(row?.posts),fmt(row?.replies),state,!row?.observed||!!row.issue);
+        line(platform.name,fmt(row?.posts),fmt(row?.replies),state,!row?.observed||!!row.issue,'discussion:'+platform.key);
         for(const e of this.opinion?.discussion?.find(d=>d.source===platform.key)?.examples??[]){
           article(platform.name+' · '+(e.kind==='reply'?'回复所在话题':'主帖')+' · '+dt(e.stamp).slice(11),e.title,e.url);
         }
@@ -374,5 +382,6 @@ export class RobotOverview {
         !this.opinion?'当日来源待加载':this.tab===3?(this.opinion.bloggers?'暂无符合条件的作品或本人回复':'博主资料暂不可读取'):'当日样本暂无可展示的相关条目';
     this.get('.ro-sources').innerHTML=`<div>${headers}${table||'<p>当日样本待补充</p>'}</div>
       <div class="ro-links"><h4>当日出处</h4>${items||'<p>'+empty+'</p>'}</div>`;
+    this.health.labels();
   }
 }
