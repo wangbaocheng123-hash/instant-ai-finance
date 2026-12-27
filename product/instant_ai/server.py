@@ -1249,7 +1249,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
             self._json(robot_youtube.view())
         elif path == "/api/robots/opinion/evidence":
             try:
-                self._json(robot_monitor.opinion_evidence(query.get("day", [""])[0]))
+                self._json(robot_monitor.opinion_evidence(query.get("day", [""])[0], topics=getattr(self.server, "topic_monitor", TOPICS)))
             except ValueError as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
             except sqlite3.OperationalError:
@@ -1827,6 +1827,7 @@ def run_server(collect_on_start: bool = True) -> None:
         ).start()
     threading.Thread(target=_calendar_scheduler_loop, name="instant-ai-future-calendar", daemon=True).start()
     threading.Thread(target=_buyback_scheduler_loop, name="instant-ai-zijin-buybacks", daemon=True).start()
+    TOPICS.on_news_ready = robot_monitor.refresh_topic_results
     threading.Thread(target=TOPICS.loop, name="instant-ai-topic-monitor", daemon=True).start()
     threading.Thread(target=robot_monitor.run_monitor, name="instant-ai-robot-monitor", daemon=True).start()
     threading.Thread(target=china_gold.run_monitor, name="instant-ai-china-gold", daemon=True).start()

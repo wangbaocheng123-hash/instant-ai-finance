@@ -152,7 +152,7 @@ def robot_rows(path):
             db.row_factory=sqlite3.Row
             items=[]
             for r in db.execute("""SELECT key,name,checked,last_ok,next_at,failures,error FROM sources
-                      WHERE channel!='instant-ai' ORDER BY name"""):
+                      WHERE channel NOT IN ('instant-ai', 'topic') AND key NOT IN ('weibo_hot','douyin_hot','xiaohongshu_hot') ORDER BY name"""):
                 state,note=("ok","机器人监测最近采集成功") if r["last_ok"] else ("idle","等待采集")
                 if r["error"]:
                     state,note=error_label(r["error"])

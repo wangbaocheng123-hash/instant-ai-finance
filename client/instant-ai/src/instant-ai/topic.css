@@ -1,22 +1,12 @@
-.tm-rail,.tm-mobile,.topic-open .ticker-board,.topic-open .terminal-header,.topic-open .headline-notice { display:none }
-.topic-open .terminal-body { background:#f3f6fb;grid-template-columns:205px minmax(0,1fr);min-height:100vh }
-.topic-open .workspace {padding:0}
-.topic-open .rail {top:0; height:100vh; padding:0 15px 15px;border-color:#dee6f1}
-.topic-open .tm-rail {display:flex; flex-direction:column;min-height:100vh;gap:5px; padding-bottom:16px}
-.tm-brand {display:flex;align-items:center;gap:11px;height:66px;font-weight:750;font-size:22px;margin:0 -15px 20px;padding-left:22px;border-bottom:1px solid #dce5f2}
-.tm-panel,.tm-rail {--tm-blue:#235bec;--tm-line:#dfe7f3;--tm-dim:#637794;--tm-label:#526887;color:#15253e}
+.tm-mobile{ display:none }
+.tm-panel{--tm-blue:#235bec;--tm-line:#dfe7f3;--tm-dim:#637794;--tm-label:#526887;color:#15253e}
 .finance-panel.tm-panel {border:0;box-shadow:none;background:transparent;border-radius:0;height:auto;overflow:visible}
-.tm-panel button,.tm-rail button,.tm-panel select {cursor:pointer;border:0;background:transparent;color:var(--tm-label);padding:8px;border-radius:8px;font-size:14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1.5;font-weight:500;white-space:nowrap}
-.tm-panel button:hover,.tm-rail button:hover,.tm-panel select:hover,.tm-panel button.on,.tm-rail button.on,.tm-panel button.tm-soft {background:#ebf2ff;color:var(--tm-blue)}
-.tm-rail button {justify-content:flex-start; font-size:15px;padding:11px 13px;gap:12px}
-.tm-rail button span,.tm-history button span {overflow:hidden;text-overflow:ellipsis}
-.tm-rail button.on,.tm-panel button.on,.tm-panel button.tm-soft {font-weight:650}
-.tm-panel button.tm-primary,.tm-rail button.tm-primary {background:var(--tm-blue);color:#fff;font-weight:650;justify-content:center}
+.tm-panel button,.tm-panel select {cursor:pointer;border:0;background:transparent;color:var(--tm-label);padding:8px;border-radius:8px;font-size:14px;display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:1.5;font-weight:500;white-space:nowrap}
+.tm-panel button:hover,.tm-panel select:hover,.tm-panel button.on,.tm-panel button.tm-soft {background:#ebf2ff;color:var(--tm-blue)}
+.tm-history button span {overflow:hidden;text-overflow:ellipsis}
+.tm-panel button.on,.tm-panel button.tm-soft {font-weight:650}
+.tm-panel button.tm-primary{background:var(--tm-blue);color:#fff;font-weight:650;justify-content:center}
 .tm-primary:hover {filter:brightness(.94)}
-.tm-rail .tm-primary {margin-bottom:14px}
-.tm-recent,.tm-bottom {border-top:1px solid var(--tm-line);padding:17px 10px 8px;margin-top:21px;color:var(--tm-dim);font-size:13px;font-weight:600}
-.tm-recent~button {font-size:14px; padding:10px}
-.tm-bottom {margin-top:auto;padding:8px 0 0}
 .tm-icon {width:20px;height:20px;flex:none}
 .tm-panel .tm-header {background:white;height:66px;flex-basis:66px;padding:0 2vw;gap:12px;border-bottom-color:#dce5f2}
 .tm-panel .panel-heading {flex:0 1 auto}
@@ -55,7 +45,7 @@
 .tm-cards i {float:right;display:grid;place-items:center;border-radius:10px;background:#edf3ff;color:var(--tm-blue);width:36px;height:36px}
 .tm-cards>div:nth-child(3) i {color:#008a81;background:#e2f7f3}
 .tm-cards>div:nth-child(4) i {color:#7351cc;background:#f1edff}
-.tm-cards span,.tm-panel small,.tm-rail small,.tm-panel p {color:var(--tm-dim);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.tm-cards span,.tm-panel small,.tm-panel p {color:var(--tm-dim);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
 .tm-panel p {margin:8px 0}
 .tm-panel small {display:block}
 .tm-grid {display:grid;grid-template-columns:minmax(0,1.62fr) minmax(335px,1fr);gap:18px;margin:18px 0}
@@ -115,14 +105,9 @@
   .tm-panel .tm-range button {padding:4px 6px}
   .tm-search button {padding:9px;font-size:13px}
   .tm-cards span {font-size:12px}
-  .topic-open .terminal-body {grid-template-columns:176px minmax(0,1fr)}
 }
 @media(max-width:900px) {
-  .topic-open .terminal-body {display:block}
-  .topic-open .rail {position:relative; height:auto; padding:7px 10px;overflow:hidden}
-  .topic-open .rail nav {display:flex;flex-direction:row;overflow-x:auto}
-  .topic-open .rail nav button {flex:none}
-  .topic-open .tm-rail,.topic-open .rail-title,.topic-open .translation-note,.topic-open .local-only,.tm-panel .tm-desktop {display:none}
+.tm-panel .tm-desktop {display:none}
   .tm-mobile {display:flex;justify-content:space-between;margin:0 0 6px}
   .tm-mobile button {font-size:12px;padding:5px 2px}
   .tm-grid {grid-template-columns:minmax(0,1fr)}

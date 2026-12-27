@@ -79,8 +79,9 @@ test('main shell retains an independent blogger entry alongside robotics', async
   assert.match(app, /panel\.element\.hidden\) panel\.pauseRefresh\(\);\s*else void panel\.refresh\(\)/u);
   assert.ok(app.indexOf('data-target="model-mr"') < app.indexOf('data-target="blogger-library"'));
   assert.ok(app.indexOf('grid.append(this.modelMrPanel.element)') < app.indexOf('grid.append(this.bloggerPanel.element)'));
-  assert.match(app, /data-target="topic-monitor"/u);
-  assert.match(styles, /repeat\(10, minmax\(44px, 1fr\)\)/u);
+  assert.doesNotMatch(app, /data-target="topic-monitor"/u);
+  assert.match(app, /new RobotPanel\(this.topicPanel\)/u);
+  assert.match(styles, /repeat\(9, minmax\(40px, 1fr\)\)/u);
 });
 
 test('Model Mr loads automatic processing state on entry and describes the two-step pipeline', async () => {

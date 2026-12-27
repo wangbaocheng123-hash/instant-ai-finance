@@ -54,6 +54,8 @@ async function main(){
     return fs.existsSync(file)?r.fulfill({path:file}):r.fulfill({status:404});
   });
   await page.goto('http://topic.test/acheng/?section=topic-monitor',{waitUntil:'networkidle'});
+  await page.locator('[data-target="robot-monitor"][aria-current="page"]').first().waitFor({state:'attached'});
+  assert.equal(await page.locator('[data-target="topic-monitor"]').count(),0);
   const q=page.getByLabel('自由题材');
   const tm=page.locator('#topic-monitor');
   assert.equal(await q.inputValue(),'');
@@ -62,7 +64,11 @@ async function main(){
   const history=async i=>{
     await page.locator('[data-tm="history"]:visible').first().click();
     await tm.locator('dialog [data-tm="load"]').nth(i).click();
-    await tm.locator('.tm-cards').waitFor();
+    if(jobs[i].cfg.scope==='platform'){
+      await tm.getByText('平台通道 · 单独计量').waitFor();
+    }else{
+      await tm.locator('.tm-cards').waitFor();
+    }
     assert.equal(await q.inputValue(),jobs[i].cfg.q);
   };
   const shot=async name=>{
@@ -107,15 +113,21 @@ async function main(){
   await q.fill(jobs[1].cfg.q);await q.press('Enter');
   await page.waitForTimeout(550);
   assert.equal(await q.inputValue(),jobs[1].cfg.q);
-  assert.equal(await tm.locator('.tm-cards strong').first().textContent(),jobs[1].news.total+'篇');
+  assert.equal(await tm.locator('.tm-cards strong').first().textContent(),jobs[1].news?.total==null?'—':jobs[1].news.total+'篇');
   assert(requestCount===2);
   await history(1);
   await tm.locator('[data-tm="tab"][data-key="dy"]').click();
   assert.equal(await q.inputValue(),jobs[1].cfg.q);
   assert.equal(await tm.locator('.tm-cards strong').nth(1).textContent(),'—');
   await shot('blogger');
-  await action('focus').click();
-  await tm.getByText('单人查看').waitFor();
+  if(jobs[1].dy?.complete){
+    await action('focus').click();
+    await tm.getByText('单人查看').waitFor();
+  }else{
+    await tm.getByText('此指标暂无可比数据').waitFor();
+    await tm.getByText('逐人核对作品、原文和观点变化').click();
+    await tm.getByText(jobs[1].cfg.authors[0].name+' · '+jobs[1].cfg.authors[0].id,{exact:true}).waitFor();
+  }
   await action('authors').click();
   await tm.locator('textarea').fill('A1,同名\nB2,同名');
   await action('close').click();

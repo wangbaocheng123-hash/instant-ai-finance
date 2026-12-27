@@ -155,6 +155,7 @@ def signal_fingerprint(body: bytes, content_type: str, expected_terms: list[str]
 
 
 def _fetch_official_channel(url: str, *, etag: str = "", last_modified: str = "",
+                            query_body: bytes | None = None,
                             exact_hosts: frozenset[str] | None = None) -> dict[str, Any]:
     validate_official_url(url, resolve_dns=True, exact_hosts=exact_hosts)
     headers = {
@@ -165,7 +166,9 @@ def _fetch_official_channel(url: str, *, etag: str = "", last_modified: str = ""
         headers["If-None-Match"] = etag
     if last_modified:
         headers["If-Modified-Since"] = last_modified
-    request = Request(url, headers=headers)
+    if query_body is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    request = Request(url, data=query_body, headers=headers)
     opener = build_opener(_SafeRedirectHandler(exact_hosts))
     try:
         response = opener.open(request, timeout=10)  # noqa: S310 - URL is curated and DNS-validated

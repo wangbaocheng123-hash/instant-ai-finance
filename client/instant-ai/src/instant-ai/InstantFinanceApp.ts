@@ -36,14 +36,11 @@ const MODEL_MR_SECTION: SectionDefinition = {
 const BLOGGER_SECTION: SectionDefinition = {
   id: 'blogger-library', title: '博主资料', subtitle: 'CREATORS · WORKS · TRANSFER STATUS', accent: '#0f8a7b',
 };
-const TOPIC_SECTION: SectionDefinition = {
-  id: 'topic-monitor', title: '新闻抓取与监测', subtitle: '自由题材', accent: '#245df4',
-};
 const ROBOT_SECTION: SectionDefinition = {
   id: 'robot-monitor', title: '机器人信息监测', subtitle: 'ROBOTICS MONITOR', accent: '#247c8b',
 };
 const NAV_SECTIONS = SECTIONS.flatMap((section) => section.id === 'ai'
-  ? [section, TOPIC_SECTION, ROBOT_SECTION, WATCH_SECTION, MODEL_MR_SECTION, BLOGGER_SECTION]
+  ? [section, ROBOT_SECTION, WATCH_SECTION, MODEL_MR_SECTION, BLOGGER_SECTION]
   : [section]);
 
 const formatFullTime = (value: string | null): string => {
@@ -60,7 +57,7 @@ export class InstantFinanceApp {
   private readonly modelMrPanel = new ModelMrPanel();
   private readonly bloggerPanel = new BloggerPanel();
   private readonly topicPanel = new TopicPanel();
-  private readonly robotPanel = new RobotPanel();
+  private readonly robotPanel = new RobotPanel(this.topicPanel);
   private readonly sectionItems = new Map<string, FinanceItem[]>();
   private readonly sectionRefreshes = new Map<string, Promise<void>>();
   private latestItems: FinanceItem[] = [];
@@ -116,7 +113,11 @@ export class InstantFinanceApp {
     this.renderShell();
     this.createPanels();
     const section = new URLSearchParams(window.location.search).get('section');
-    this.selectSection(NAV_SECTIONS.find((entry) => entry.id === section)?.id ?? 'global', false);
+    const legacy = section === 'topic-monitor';
+    this.selectSection(legacy ? ROBOT_SECTION.id : NAV_SECTIONS.find(entry => entry.id === section)?.id ?? 'global', false);
+    if (legacy || (section === ROBOT_SECTION.id && new URLSearchParams(location.search).has('query'))) {
+      this.robotPanel.openTopics('restore');
+    }
     this.bindEvents();
     await this.refresh();
     void this.refreshPushButton();
@@ -172,7 +173,6 @@ export class InstantFinanceApp {
         <button type="button" data-target="china"><span>中</span><b>中国</b></button>
         <button type="button" data-target="gold"><span>金</span><b>黄金</b></button>
         <button type="button" data-target="ai"><span>AI</span><b>科技</b></button>
-        <button type="button" data-target="topic-monitor" aria-label="新闻抓取与监测"><span>搜</span><b>抓取</b></button>
         <button type="button" data-target="robot-monitor" aria-label="机器人信息监测"><span>机</span><b>机器人</b></button>
         <button type="button" data-target="watch-events"><span>重</span><b>重点</b></button>
         <button type="button" data-target="model-mr"><span>模</span><b>模型先生</b></button>
@@ -207,9 +207,8 @@ export class InstantFinanceApp {
     grid.append(this.watchPanel.element);
     grid.append(this.modelMrPanel.element);
     grid.append(this.bloggerPanel.element);
-    grid.append(this.robotPanel.element, this.topicPanel.element);
-    this.required('.rail').prepend(this.topicPanel.rail);
-    grid.querySelectorAll('.finance-panel > .panel-header').forEach((header) => {
+    grid.append(this.robotPanel.element);
+    grid.querySelectorAll(':scope > .finance-panel > .panel-header').forEach((header) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'panel-refresh';
@@ -367,7 +366,7 @@ export class InstantFinanceApp {
     else url.searchParams.set('section', sectionId);
     // A notification link should not reopen its article after selecting a section.
     url.searchParams.delete('item');
-    if (sectionId !== TOPIC_SECTION.id) url.searchParams.delete('query');
+    if (sectionId !== ROBOT_SECTION.id) url.searchParams.delete('query');
     if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
     this.selectSection(sectionId);
   }
@@ -396,7 +395,7 @@ export class InstantFinanceApp {
     const bloggerActive = sectionId === BLOGGER_SECTION.id;
     this.bloggerPanel.element.hidden = !bloggerActive;
     this.bloggerPanel.element.classList.toggle('is-active', bloggerActive);
-    this.topicPanel.show(sectionId === TOPIC_SECTION.id);
+    this.required('.terminal-shell').classList.toggle('research-open', sectionId === ROBOT_SECTION.id);
     this.robotPanel.show(sectionId === ROBOT_SECTION.id);
 
     if (resetViewport) window.scrollTo({ top: 0, behavior: 'auto' });
@@ -417,10 +416,8 @@ export class InstantFinanceApp {
     button.textContent = '刷新中…';
     button.setAttribute('aria-busy', 'true');
     try {
-      if (sectionId === TOPIC_SECTION.id) {
-        await this.topicPanel.refresh();
-      } else if (sectionId === ROBOT_SECTION.id) {
-        await this.robotPanel.refresh();
+      if (sectionId === ROBOT_SECTION.id) {
+        await this.robotPanel.refresh(true);
       } else if (sectionId === MODEL_MR_SECTION.id || sectionId === BLOGGER_SECTION.id) {
         const panel = sectionId === MODEL_MR_SECTION.id ? this.modelMrPanel : this.bloggerPanel;
         panel.pauseRefresh();
@@ -787,8 +784,8 @@ export class InstantFinanceApp {
       channels.textContent = '查看全部采集渠道、异常记录和新增渠道';
       channels.onclick = () => {
         this.required('#overlay').classList.add('hidden');
-        this.navigateToSection(TOPIC_SECTION.id);
-        this.topicPanel.channels.open();
+        this.navigateToSection(ROBOT_SECTION.id);
+        this.robotPanel.openTopics('channels');
       };
       card.append(close, title, channels, note, list);
       this.required('#overlay').classList.remove('hidden');

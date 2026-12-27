@@ -19,8 +19,8 @@ from zoneinfo import ZoneInfo
 
 from . import database
 from .paths import LIBRARY_ROOT
-from . import robot_opinion, robot_platforms, robot_youtube
-from .robot_sources import EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, fetch, parse_entries, parse_series, read_baidu_hotlist, read_bluesky, read_hotlist, robots_allowed, source_url
+from . import robot_opinion, robot_platforms, robot_youtube, topic_douyin, topic_news, topic_platforms
+from .robot_sources import fund_history, EXISTING_FIXED, FEEDS, FIXED_KEYS, FIXED_VERSION, fetch, parse_entries, parse_series, read_baidu_hotlist, read_bluesky, read_hotlist, robots_allowed, source_url
 from .rules import clean_text, normalized_url
 
 ZONE = ZoneInfo("Asia/Shanghai")
@@ -366,6 +366,123 @@ def project_news(db, now: datetime, *, news_path=None) -> None:
                     _mark_hour(db, key, dt, result.get("status") in {"ok", "not_modified"})
 
 
+def _shared_snapshot(db, key, title, payload, now):
+    """Use the upstream observation hour, even if the request came after midnight."""
+    name = title + "热榜 · 第三方快照"
+    at = now_text(now)
+    _source(db, key, name, topic_platforms.SNAPSHOT, "hotlist", "external", "zh", "中国", at)
+    try:
+        when, rows = topic_platforms._board_data(payload, key, int(now.timestamp()))
+        if (len({r[2] for r in rows}) != len(rows) or len({r[1] for r in rows}) != len(rows)
+                or any(r[2] < 1 for r in rows)):
+            raise ValueError("invalid ranks")
+        seen = datetime.fromtimestamp(when, UTC)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, topic_platforms.Unavailable) as exc:
+        issue = str(exc) if isinstance(exc, topic_platforms.Unavailable) else "榜单时间或格式异常"
+        _mark_hour(db, key, now, False)
+        db.execute("UPDATE sources SET checked=?,error=? WHERE key=?", (at, issue, key))
+        return
+    _mark_hour(db, key, seen, True)
+    hour = seen.astimezone(ZONE).strftime("%Y-%m-%dT%H")
+    inserted = db.execute("INSERT OR IGNORE INTO hotlist_snapshots VALUES(?,?,?,?)",
+                          (key, hour, hour[:10], len(rows))).rowcount
+    if inserted:
+        _, rule = _rules(db, hour[:10])
+        hits = [(key, hour, hour[:10], hash_text(url), rank, label, url)
+                for label, url, rank in rows if classify(label, "", rule, key, "external")["relevant"]]
+        db.executemany("INSERT OR IGNORE INTO hotlist VALUES(?,?,?,?,?,?,?)", hits)
+        db.execute("""UPDATE sources SET seen=COALESCE(seen,0)+?,relevant=COALESCE(relevant,0)+?
+                      WHERE key=?""", (len(rows), len(hits), key))
+    db.execute("UPDATE sources SET checked=?,last_ok=?,error=NULL WHERE key=?", (at, now_text(seen), key))
+
+
+def project_topics(db, now, topic_path):
+    changed = set()
+    if not topic_path.is_file():
+        return changed
+    with closing(sqlite3.connect(topic_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as topics:
+        topics.row_factory = sqlite3.Row
+        snapshot = topics.execute("SELECT body FROM social_cache WHERE key='hot_snapshot'").fetchone()
+        if snapshot:
+            payload = json.loads(snapshot[0])
+            for key, name in topic_platforms.BOARDS.items():
+                _shared_snapshot(db, key, name, payload, now)
+        # Only public headlines cross the boundary. Never persist the owner's search terms.
+        cursor = db.execute("SELECT value FROM meta WHERE key='topic_cursor'").fetchone()
+        since = int(cursor[0]) if cursor else 0
+        last = int(now.timestamp()) - 3 * topic_news.DAY
+        channels = set()
+        rows = topics.execute("""SELECT * FROM headlines WHERE seen>=? AND published>=?
+                              AND source NOT IN ('archive','hn') ORDER BY seen""", (max(last, since), last))
+        for row in rows:
+            since = max(since, row["seen"])
+            key = row["source"]
+            if key not in topic_news.CHANNELS:
+                continue
+            if any(name.lower() in {"q", "query", "keyword", "search_query"} for name, _
+                   in parse_qsl(urlsplit(row["url"]).query)):
+                continue
+            source = "topic-" + key
+            if key not in channels:
+                _source(db, source, topic_news.CHANNELS[key], "", "topic", "expanded", "多语言", "", now_text(now))
+                channels.add(key)
+            seen = datetime.fromtimestamp(row["seen"], UTC)
+            inserted, relevant = _observe(db, source=source, cohort="expanded", identity=row["id"], title=row["title"],
+                url=row["url"], summary="", publisher=row["publisher"],
+                published=now_text(datetime.fromtimestamp(row["published"], UTC)), observed=seen)
+            if inserted:
+                changed.add(day_of(datetime.fromtimestamp(row["published"], UTC)))
+            db.execute("""UPDATE sources SET last_ok=?, checked=?, seen=COALESCE(seen,0)+?,
+                          relevant=COALESCE(relevant,0)+? WHERE key=?""",
+                       (now_text(seen), now_text(seen), inserted, relevant, source))
+        if since:
+            db.execute("INSERT OR REPLACE INTO meta VALUES('topic_cursor',?)", (str(since),))
+    return changed
+
+
+def refresh_topic_results(topic_path, *, path=None, now=None):
+    """Project public matches before completion. Regular ticks retry on contention."""
+    now = now or datetime.now(UTC)
+    if not (path or ROOT / "monitor.db").is_file():
+        return
+    with connect(path, write=True) as db:
+        db.execute("PRAGMA busy_timeout=1200")
+        db.execute("BEGIN IMMEDIATE")
+        changed = project_topics(db, now, topic_path)
+        if changed:
+            rebuild_days(db, now, expanded_days=changed)
+
+
+def blogger_evidence(day, rule, topics):
+    """Only project matching, owner-visible works and dated author replies, without archiving text."""
+    start = int(datetime.fromisoformat(day).replace(tzinfo=ZONE).timestamp())
+    end = start + topic_news.DAY
+    items = []
+    with topics.open() as db:
+        authors = {}
+        for row in db.execute("SELECT cfg FROM jobs ORDER BY created DESC LIMIT 150"):
+            for author in json.loads(row[0]).get("authors", []):
+                authors.setdefault(author["id"], author["name"])
+        rows = db.execute("""SELECT author, published, body FROM dy.works WHERE published>=? AND published<?
+                             ORDER BY published DESC""", (start - 60 * topic_news.DAY, end))
+        for row in rows:
+            body = json.loads(row["body"])
+            if body.get("withdrawn"):
+                continue
+            candidates = [(row["published"], "作品", body["text"] if body["verified"] else "")]
+            candidates.extend((c["at"], "本人回复", c["text"]) for c in body["comments"] if c["own"])
+            for at, kind, text in candidates:
+                if not at or not start <= at < end:
+                    continue
+                title = body["title"] if kind == "作品" else ""
+                if classify(title, text, rule, "douyin", "expanded")["relevant"]:
+                    items.append(dict(author=authors.get(row["author"], row["author"]), kind=kind,
+                                      at=at, title=body["title"], excerpt=text[:180], url=body["url"]))
+        return {"online": topic_douyin.online(db, int(datetime.now(UTC).timestamp())),
+                "items": sorted(items, key=lambda item: item["at"], reverse=True)[:80], "total": len(items)}
+
+
+
 def _collect_feed(feed, prior, now, getter):
     url = source_url(feed, now)
     day = day_of(now)
@@ -374,6 +491,9 @@ def _collect_feed(feed, prior, now, getter):
         robots = int(robots_allowed(url, getter=getter))
     if not robots:
         return robots, url, {}, [], [], "robots.txt 禁止采集"
+    if feed.adapter == "efunds":
+        result, points = fund_history(now, getter)
+        return robots, feed.url, result, [], points, None
     host = urlsplit(url).hostname
     # Parameters give a new date range for pageviews on each successful run.
     snapshot = feed.channel in robot_platforms.SNAPSHOT_CHANNELS
@@ -460,7 +580,8 @@ def _ingest_feeds(path, now, getter):
                     related += matched
                 for day, metric, value in rows:
                     db.execute("""INSERT INTO series VALUES(?,?,?,?,?,?)
-                        ON CONFLICT(src,day,metric) DO NOTHING""", (feed.key, day, metric, value, at, url))
+                        ON CONFLICT(src,day,metric) DO UPDATE SET value=excluded.value,seen=excluded.seen
+                        WHERE excluded.src='efunds-159530' AND series.value<>excluded.value""", (feed.key, day, metric, value, at, url))
             failures = prior["failures"] + 1 if failure else 0
             retry = min(1440, max(feed.minutes, 10 * 2 ** min(failures, 7)))
             next_at = now + timedelta(minutes=retry if failure else feed.minutes)
@@ -548,7 +669,7 @@ def _coverage(db, day, started, *, minimum=20):
     )
 
 
-def rebuild_days(db, now):
+def rebuild_days(db, now, *, expanded_days=None):
     today = now.astimezone(ZONE).date()
     started = db.execute("SELECT value FROM meta WHERE key='started'").fetchone()[0]
     earliest = today - timedelta(days=7)
@@ -558,10 +679,11 @@ def rebuild_days(db, now):
     dates.update(row[0] for row in db.execute("""SELECT DISTINCT o.day FROM observations o
         LEFT JOIN days d ON d.day=o.day AND d.cohort=o.cohort
         WHERE o.cohort='professional' AND o.day<? AND (d.day IS NULL OR o.seen>d.observed_at)""", (earliest.isoformat(),)))
-    for day in sorted(dates):
+    for day in sorted(dates if expanded_days is None else expanded_days):
         rows = db.execute("""SELECT o.*, s.region FROM observations o JOIN sources s ON o.src=s.key
             WHERE day=? ORDER BY published,src,identity""", (day,)).fetchall()
-        for scope in ("fixed", "expanded", "professional", "search"):
+        scopes = ("fixed", "expanded", "professional", "search") if expanded_days is None else ("expanded",)
+        for scope in scopes:
             group = [r for r in rows if r["cohort"] in ({"fixed", "expanded"} if scope == "expanded" else {scope})]
             received = db.execute("""SELECT 1 FROM hourly h JOIN sources s ON s.key=h.src
                 WHERE h.day=? AND h.ok=1 AND s.cohort=? LIMIT 1""", (day, scope)).fetchone()
@@ -614,6 +736,13 @@ def tick(*, path=None, now=None, news_path=None, getter=fetch):
         initialize(path, now=now)
         with connect(path, write=True) as db:
             project_news(db, now, news_path=news_path)
+        try:
+            topic_path = (news_path or database.DATABASE_PATH).with_name("topic_monitor.db")
+            if path is None or news_path is not None:
+                with connect(path, write=True) as db:
+                    project_topics(db, now, topic_path)
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError):
+            LOG.warning("Topic evidence temporarily unavailable")
         _ingest_feeds(path, now, getter)
         with connect(path, write=True) as db:
             rebuild_days(db, now)
@@ -784,9 +913,16 @@ def view(days: int, *, path=None, now=None):
         source_index = {row["key"]: row for row in sources}
         platform_sources = [
             {"key": feed.key, "name": feed.name, "label": feed.platform or feed.name, "url": feed.url,
-             "kind": feed.channel, "scope": feed.scope, "region": feed.region,
+             "composite": True, "kind": feed.channel, "scope": feed.scope, "region": feed.region,
              **{key: source_index.get(feed.key, {}).get(key) for key in ("checked", "last_ok", "error", "state")}}
             for feed in FEEDS if feed.channel in robot_platforms.SNAPSHOT_CHANNELS]
+        # Keep the original composite cohort stable as new snapshot providers join.
+        composite_keys = {feed["key"] for feed in platform_sources}
+        for key, name in topic_platforms.BOARDS.items():
+            if key in source_index:
+                platform_sources.append(dict(key=key, name=name + "热榜", label=name + " · 第三方",
+                    url=topic_platforms.SNAPSHOT, composite=False, kind="hotlist", scope="公开榜单快照 · 补充样本",
+                    region="中国", **{field: source_index[key][field] for field in ("state", "checked", "last_ok", "error")}))
         restricted_sources = [{"key": key, "name": name, "url": url, "reason": reason}
                               for key, name, url, reason in robot_platforms.SOURCES_REQUIRING_ACCESS]
         hotlist = {}
@@ -800,10 +936,19 @@ def view(days: int, *, path=None, now=None):
             point["platforms"] += 1
             if row["best_rank"] is not None:
                 point["best_rank"] = min(point["best_rank"] or row["best_rank"], row["best_rank"])
+            if row["hours"] < 20:
+                point["partial"] = True
+        expected = sum(source["kind"] == "hotlist" for source in platform_sources)
         for point in hotlist.values():
+            point["partial"] = point.get("partial", False) or point["platforms"] < expected
             point["score"] = round(point["score"], 4)
         external = [dict(row) for row in db.execute(
             "SELECT * FROM series WHERE day>=? ORDER BY day,src,metric", (start,))]
+        fund = {}
+        for item in external:
+            if item["src"] == "efunds-159530":
+                fund.setdefault(item["day"], {"day": item["day"]})[item["metric"]] = item["value"]
+        external = [row for row in external if row["src"] != "efunds-159530"]
         local_dates = [day for day in fixed if day < today and fixed[day]["heat"] is not None]
         last = max(local_dates, default=None)
         hot_alert = ({"day": last, "heat": fixed[last]["heat"], "baseline": 100, "threshold": rules["warning"]}
@@ -813,12 +958,12 @@ def view(days: int, *, path=None, now=None):
         state = ("starting" if not last_tick else "stale"
                  if now - datetime.fromisoformat(last_tick) > timedelta(minutes=45) else "ok")
         activity = _activity_series({day: point for day, point in fixed.items() if day >= start},
-                                    hot_platforms, {feed["key"] for feed in platform_sources}, today)
+                                    hot_platforms, composite_keys, today)
         return {"state": state, "today": today, "activity": activity,
                 "started": metadata.get("started"), "last_tick": metadata.get("last_tick"),
                 "fixed_version": FIXED_VERSION, "fixed_sources": sorted(FIXED_KEYS),
                 "version": version, "rules": rules, "rule_history": rule_history,
-                "today_points": today_points, "series": series, "external": external, "sources": sources,
+                "today_points": today_points, "series": series, "fund": list(fund.values()), "external": external, "sources": sources,
                 "hotlist": [hotlist[day] for day in sorted(hotlist)], "hot_details": hot_details,
                 "hot_platforms": hot_platforms, "opinion": robot_opinion.snapshot(db, start),
                 "platform_sources": platform_sources, "restricted_platforms": restricted_sources,
@@ -846,7 +991,7 @@ def evidence(day: str, *, path=None, now=None, conn=None, offset=0):
               for row in items], "total": count, "offset": offset}
 
 
-def opinion_evidence(day: str, *, path=None, now=None):
+def opinion_evidence(day: str, *, path=None, now=None, topics=None):
     now = now or datetime.now(UTC)
     selected = date.fromisoformat(day)
     if selected.isoformat() != day or day > day_of(now):
@@ -866,4 +1011,12 @@ def opinion_evidence(day: str, *, path=None, now=None):
                  )
                  SELECT src,name,kind,title,url,best_rank,hours FROM pick WHERE entry<=10 ORDER BY src,entry""",
             (day,)).fetchall() if snapshots else []
-        return {"day": day, "discussion": robot_opinion.sources_for_day(db, day), "ranked": [dict(row) for row in hot]}
+        _, rule = _rules(db, day)
+        result = {"day": day, "discussion": robot_opinion.sources_for_day(db, day),
+                  "ranked": [dict(row) for row in hot]}
+    if topics is not None:
+        try:
+            result["bloggers"] = blogger_evidence(day, rule, topics)
+        except (sqlite3.Error, ValueError, OSError, TypeError, KeyError):
+            result["bloggers"] = None
+    return result

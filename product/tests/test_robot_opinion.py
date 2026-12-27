@@ -43,8 +43,10 @@ class RobotOpinionTests(unittest.TestCase):
                  "title": "Industrial robots at the new factory"},
                 {"objectID": "888", "_tags": ["story"], "created_at_i": end - 1,
                  "title": "Make your robots.txt easier to validate"},
+                {"objectID": "889", "_tags": ["story"], "created_at_i": end - 1,
+                 "title": "Robots files on websites and AI crawlers"},
             ]
-            return body({"nbPages": 1, "nbHits": 4, "page": 0, "hits": hits})
+            return body({"nbPages": 1, "nbHits": 5, "page": 0, "hits": hits})
 
         result, issue, _ = robot_opinion.collect(robot_opinion.PLATFORMS[0], DAY, NOW, getter, monitor._discussion_relevant)
         self.assertIsNone(issue)

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from instant_ai import topic_news as news, topic_douyin as dy, topic_platforms as platforms
 from instant_ai.topic_monitor import Monitor
+from instant_ai.blogger_library import BloggerLibrary
 from instant_ai.collectors import Entry, FetchResult
 
 
@@ -17,7 +18,7 @@ class Topics(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name)/"database"/"finance.db"
-        self.m = Monitor(self.path)
+        self.m = Monitor(self.path, BloggerLibrary(Path(directory.name) / "blogger-agent"))
         self.now = int(time.time())//60*60
         self.authors = [dict(id=str(i),name="同名") for i in range(56)]
 

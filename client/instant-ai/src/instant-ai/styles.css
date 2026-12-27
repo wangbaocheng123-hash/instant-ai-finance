@@ -732,7 +732,7 @@ img { display: block; }
     bottom: 0;
     left: 0;
     display: grid;
-    grid-template-columns: repeat(10, minmax(44px, 1fr));
+    grid-template-columns: repeat(9, minmax(40px, 1fr));
     min-height: calc(62px + env(safe-area-inset-bottom));
     overflow-x: auto;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom));

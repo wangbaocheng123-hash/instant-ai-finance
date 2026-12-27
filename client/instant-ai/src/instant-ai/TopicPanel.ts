@@ -38,7 +38,7 @@ const short = (t:number)=>dt(t).slice(5);
 
 export class TopicPanel {
   readonly element = document.createElement('section');
-  readonly rail = document.createElement('div');
+
   private catalog:Catalog={groups:[],watches:[],history:[],authors:[],online:false};
   private active:Job|null=null;
   private tab='news';
@@ -65,12 +65,11 @@ export class TopicPanel {
   },()=>this.authors());
 
   constructor() {
-    this.rail.className='tm-rail';
     this.element.className='finance-panel tm-panel';
     this.element.id='topic-monitor';
     this.element.hidden=true;
     this.element.innerHTML=`
-      <header class="panel-header tm-header"><div class="panel-heading"><h2>新闻抓取与监测</h2></div>
+      <header class="panel-header tm-header"><div class="panel-heading"><h2>新闻与博主抓取</h2></div>
         <div class="tm-tabs">${btn('tab','新闻热度','news','on')}${btn('tab','抖音博主','dy')}</div>
         ${btn('sources',icon('source')+'来源与口径','','tm-desktop')}
       </header>
@@ -101,7 +100,7 @@ export class TopicPanel {
     this.dialog.className='tm-dialog';
     this.element.append(this.dialog);
     this.el('form').onsubmit=e=>{e.preventDefault();void this.run();};
-    for(const root of [this.element,this.rail]) root.addEventListener('click',e=>{
+    this.element.addEventListener('click',e=>{
       const b=(e.target as Element).closest<HTMLElement>('[data-tm]');
       if(b) void this.action(b.dataset.tm!,b.dataset.key||'').catch(err=>this.error(err));
     });
@@ -146,11 +145,31 @@ export class TopicPanel {
     const spot=this.dialog.open?this.el('.tm-dialog .tm-error'):this.el('.tm-msg');
     if(spot) spot.textContent=message;
   }
+  openRobotQuery(day:string, authors:boolean){
+    void this.action('new','');
+    this.q.value='机器人';
+    this.field('mode').value=authors?'both':'news';
+    this.tab=authors?'dy':'news';
+    this.field('replies').checked=true;
+    this.platforms={douyin_hot:'',weibo_hot:'',xiaohongshu_hot:''};
+    const today=dt(Date.now()/1000).slice(0,10);
+    if(day<=today && Date.parse(today)-Date.parse(day)<30*86400000){
+      this.field('days').value='0';
+      this.el('.tm-custom').hidden=false;
+      this.field('start').value=day+'T00:00';
+      this.field('end').value=day===today ? dt(Date.now()/1000).replace(' ','T')
+        : new Date(Date.parse(day)+86400000).toISOString().slice(0,10)+'T00:00';
+    }else{
+      this.el('.tm-msg').textContent='该日已超出抓取窗口，可在上方查看归档。当前查询为近 24 小时。';
+    }
+    this.render();
+    if(authors)void this.loadCatalog().then(()=>this.authors()).catch(e=>this.error(e));
+  }
   show(on:boolean){
     this.element.hidden=!on;
     this.channels.show(on);
     this.element.classList.toggle('is-active',on);
-    this.element.closest('.terminal-shell')?.classList.toggle('topic-open',on);
+
     if(on){
       this.render();
       const id=new URL(location.href).searchParams.get('query');
@@ -165,7 +184,8 @@ export class TopicPanel {
   }
   private setLocation(id=''){
     const url=new URL(location.href);
-    if(url.searchParams.get('section')!=='topic-monitor')return;
+    if(!['topic-monitor','robot-monitor'].includes(url.searchParams.get('section') || ''))return;
+    url.searchParams.set('section','robot-monitor');
     if(id)url.searchParams.set('query',id);
     else url.searchParams.delete('query');
     window.history.replaceState(window.history.state,'',url);
@@ -177,15 +197,6 @@ export class TopicPanel {
     const data=await this.call<Catalog>('catalog',{},this.controller.signal);
     if(!data.history) return;
     this.catalog=data;
-    this.rail.innerHTML=`<div class="tm-brand"><img src="/app-icon-192.png" width="35" height="35" alt="">即时 AI</div>
-      ${btn('new','＋　新查询','','tm-primary')}
-      ${btn('search',icon('search')+'即时抓取','','on')}
-      ${btn('channels',icon('source')+'采集渠道')}
-      ${btn('watches',icon('watch')+'持续监测')}
-      ${btn('history',icon('time')+'历史查询')}
-      ${btn('authors',icon('people')+'博主分组')}
-      <div class="tm-recent">最近查询</div>${this.history(7)}
-      <div class="tm-bottom">${btn('back','←　返回财经频道')}${btn('sources',icon('source')+'来源与口径')}</div>`;
   }
   private history(n:number){
     return this.catalog.history.slice(0,n).map(h=>btn('load',icon('time')+`<span>${esc(h.q)}</span>${n>7?'<small>'+short(h.end)+'</small>':''}`,h.id,h.id===this.active?.id?'on':'')).join('')||'<small>暂无查询记录</small>';
@@ -251,7 +262,9 @@ export class TopicPanel {
       this.field('start').value=dt(job.start).replace(' ','T');
       this.field('end').value=dt(job.end).replace(' ','T');
     }
+    const finished=this.active && this.active.state !== 'done' && job.state==='done';
     this.active=job;this.setLocation(job.id);this.render();this.schedule();
+    if(finished)this.element.dispatchEvent(new Event('topic-complete'));
   }
   private restore(c:Config){
     this.q.value=c.q;this.platforms=c.platforms||{};
@@ -297,9 +310,9 @@ export class TopicPanel {
   }
   private async action(op:string,k:string):Promise<void>{
     const job=this.active;
-    if(op==='channels')return this.channels.open();
+
     if(op==='close') return this.dialog.close();
-    if(op==='back')return document.querySelector<HTMLButtonElement>('#sectionNav [data-target=global]')?.click();
+
     if(op==='new'||op==='search'){
       if(op==='new'){
         this.field('days').value='1';this.field('scope').value='all';this.field('lang').value='all';
@@ -395,11 +408,22 @@ export class TopicPanel {
       const watches=this.catalog.watches.map(w=>`<article><b>${esc(w.cfg.q)}</b> · 每 ${w.minutes} 分钟 · ${w.active?'下次 '+dt(w.due):'已暂停'}
         <footer>${btn('edit-watch','查看 / 编辑',w.id)}${btn('toggle',w.active?'暂停':'恢复',w.id)}</footer></article>`).join('');
       this.modal('持续监测',`${this.q.value.trim()?`<p>当前题材 · ${esc(this.q.value)}。按所选渠道和滚动时间窗运行。</p>
+        ${!this.days?'<label>单次日期已选，持续监测改用<select name="rolling"><option value="1">近 24 小时</option><option value="7">近 7 日</option><option value="30">近 30 日</option></select></label>':''}
         <label>监测频率<select name="freq">${options([15,30,60,180,360,720,1440].map(m=>[String(m),'每 '+m+' 分钟']),String(this.catalog.watches.find(w=>w.id===this.watching)?.minutes||60))}</select></label>
         <footer>${this.watching?btn('subscribe','替换当前监测',this.watching):''}${btn('subscribe',this.watching?'另存为新监测':'开始持续监测','','tm-primary')}</footer>`:'<p>输入题材后可创建监测。单次查询不会自动订阅。</p>'}${watches}`);
       return;
     }
-    if(op==='subscribe'){const m=Number(this.val('freq'));this.dialog.close();await this.run(true,k,m);return;}
+    if(op==='subscribe'){
+      const m=Number(this.val('freq'));
+      if(!this.days){
+        this.field('days').value=this.val('rolling');
+        this.savedEnd='';
+        this.el('.tm-custom').hidden=true;
+      }
+      this.dialog.close();
+      await this.run(true,k,m);
+      return;
+    }
     if(op==='toggle'){
       await this.call('toggle',{id:k,active:!this.catalog.watches.find(w=>w.id===k)?.active});
       return this.action('watches','');

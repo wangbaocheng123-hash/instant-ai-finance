@@ -1,0 +1,370 @@
+import { dt, esc, icon } from './TopicCharts';
+import type { RobotSnapshot, RobotEvidencePage } from './RobotPanel';
+import type { OpinionEvidence } from './RobotOpinionPanel';
+
+const DAY = 86400000;
+const metrics = ['综合热度', '新闻量', '上榜话题', '讨论量'];
+const units = ['分', '篇', '个', '条'];
+const short = (day:string) => day.slice(5).replace('-', '/');
+const fmt = (value?:number|null) => value == null ? '—' : value.toLocaleString('zh-CN', {maximumFractionDigits:2});
+const source = (url:string, label:string) => /^https?:\/\//i.test(url)
+  ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>` : esc(label);
+const navUrl = 'https://www.efunds.com.cn/fund/159530.shtml';
+type Reading = number | undefined | null;
+type Trace = { day:string; values:Reading[]; incomplete:boolean[]; nav?:number; change?:number };
+
+function timeline(data:RobotSnapshot, range:number):Trace[] {
+  const heat = new Map(data.activity?.map(p=>[p.day,p]));
+  const news = new Map(data.series?.expanded?.map(p=>[p.day,p]));
+  const hot = new Map(data.hotlist?.map(p=>[p.day,p]));
+  const nav = new Map(data.fund?.map(p=>[p.day,p]));
+  const discussion = new Map<string, {total:number; complete:number}>();
+  for (const row of data.opinion?.days ?? []) {
+    if (!row.observed || (row.posts == null && row.replies == null)) continue;
+    const sum = discussion.get(row.day) ?? {total:0,complete:0};
+    sum.total += (row.posts ?? 0) + (row.replies ?? 0);
+    if (row.state === 'complete' && !row.issue && row.posts!=null && row.replies!=null) sum.complete++;
+    discussion.set(row.day,sum);
+  }
+  const first = [data.today, ...heat.keys(), ...discussion.keys(), ...hot.keys(), ...news.keys(), ...nav.keys()].sort()[0]!;
+  const end = Date.parse(data.today);
+  const count = range || 1 + (end - Date.parse(first))/DAY;
+  return Array.from({length:count}, (_, i) => {
+    const day = new Date(end - (count-i-1)*DAY).toISOString().slice(0,10);
+    const a = heat.get(day), n = news.get(day), h = hot.get(day), d = discussion.get(day);
+    return {day, values:[a?.value,n?.effective,h?.topics,d?.total],
+      incomplete:[a?.state !== 'complete', n?.state !== 'complete' && n?.state !== 'observed', day === data.today || !!h?.partial,
+        d?.complete !== data.opinion?.platforms.length],
+      nav:nav.get(day)?.nav, change:nav.get(day)?.nav_change};
+  });
+}
+
+function draw(canvas:HTMLCanvasElement, rows:Trace[], metric:number, selected:number, pick:(index:number)=>void) {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = w*ratio;
+  canvas.height = h*ratio;
+  const ctx = canvas.getContext('2d')!;
+  ctx.scale(ratio,ratio);
+  const fund = metric === -1;
+  const values = rows.map(row=>fund ? row.nav : row.values[metric]);
+  const valid = values.filter((v):v is number=>v!=null);
+  const color = fund ? '#008882' : '#215ce2';
+  const volume = metric===0 && rows.some(row=>row.values[1]!=null);
+  const left = fund ? 43 : 38, right = w-(volume?38:19), top = 15, bottom = h-29;
+  const x = (i:number) => rows.length===1 ? (left+right)/2 : left+(right-left)*i/(rows.length-1);
+  const high = Math.max(...valid,0);
+  const low = fund && valid.length ? Math.floor(Math.min(...valid)*100)/100 : 0;
+  const ticks = fund ? 2 : 4;
+  const raw=high/ticks;
+  const scale=10**Math.floor(Math.log10(raw||1));
+  const nice=([1,1.5,2,2.5,3,4,5,6,8,10].find(s=>s*scale>=raw)??10)*scale;
+  const step = fund ? Math.max(.01, Math.ceil((high-low)*100/ticks)/100)
+    : metric===0 ? Math.max(.01,nice) : Math.max(1,Math.ceil(nice));
+  const y = (v:number) => bottom-(v-low)*(bottom-top)/(ticks*step);
+  ctx.font = '12px Arial, sans-serif';
+  ctx.fillStyle='#63738e';
+  ctx.textAlign='right';
+  for(let i=0;i<=ticks;i++){
+    const val = low+i*step;
+    ctx.fillText(fund ? val.toFixed(2) : fmt(val),left-8,y(val)+4);
+    ctx.fillStyle='#e5ebf3'; ctx.fillRect(left,y(val),right-left,1); ctx.fillStyle='#63738e';
+  }
+  const labels = Math.min(rows.length,Math.max(2,Math.floor(w/78)));
+  ctx.textAlign='center';
+  for(let i=0;i<labels;i++){
+    const k = Math.round((rows.length-1)*i/Math.max(1,labels-1));
+    ctx.fillText(short(rows[k]!.day),x(k),h-5);
+  }
+  if(volume){
+    const articles=rows.map(r=>r.values[1]);
+    const limit=Math.max(1,Math.ceil(Math.max(...articles.map(v=>v??0))/ticks))*ticks;
+    const bw=Math.max(1,Math.min(13,(right-left)/rows.length*.6));
+    ctx.fillStyle='#667d99';
+    ctx.textAlign='left';
+    for(let i=0;i<=ticks;i++)ctx.fillText(fmt(i*limit/ticks),right+6,y(i*step)+4);
+    ctx.textAlign='center';
+    ctx.fillStyle='#d8e3f2';
+    articles.forEach((v,i)=>{
+      if(v==null)return;
+      const rise=Math.max(1,v/limit*(bottom-top));
+      ctx.fillRect(x(i)-bw/2,bottom-rise,bw,rise);
+    });
+  }
+  const fill = ctx.createLinearGradient(0,top,0,bottom);
+  fill.addColorStop(0,color+'40'); fill.addColorStop(1,color+'03');
+  let previous = -1;
+  values.forEach((v,i)=>{
+    if(v==null){
+      if(!fund || ![0,6].includes(new Date(rows[i]!.day).getUTCDay())) previous=-1;
+      return;
+    }
+    const partial = !fund && rows[i]!.incomplete[metric];
+    if(previous>=0){
+      const before = y(values[previous]!);
+      ctx.beginPath(); ctx.moveTo(x(previous),before); ctx.lineTo(x(i),y(v));
+      ctx.strokeStyle=color; ctx.lineWidth=fund ? 2 : 2.6; ctx.lineCap='round'; ctx.stroke();
+      ctx.lineTo(x(i),bottom); ctx.lineTo(x(previous),bottom); ctx.closePath();
+      ctx.fillStyle=fill; ctx.fill();
+    }
+    if(previous<0 || partial || rows.length<=10){
+      ctx.beginPath(); ctx.arc(x(i),y(v),partial ? 3 : 2,0,2*Math.PI);
+      ctx.strokeStyle=color; ctx.lineWidth=1.4; ctx.stroke();
+      ctx.fillStyle=partial ? 'white' : color; ctx.fill();
+    }
+    previous=i;
+  });
+  if(valid.length===1 && !fund && rows.length>1){
+    ctx.fillStyle='#526789'; ctx.fillText('仅 1 天有数据，待下一次日样本',w/2,h/2);
+  }
+  if(!valid.length){
+    ctx.fillStyle='#526789'; ctx.fillText('该时段暂无可核对的样本',w/2,h/2);
+  }
+  if(selected>=0){
+    const at = x(selected);
+    ctx.strokeStyle=color+'aa'; ctx.lineWidth=1;
+    ctx.setLineDash([3,3]); ctx.beginPath(); ctx.moveTo(at,top); ctx.lineTo(at,bottom); ctx.stroke(); ctx.setLineDash([]);
+    const v=values[selected];
+    if(v!=null){
+      ctx.fillStyle=color; ctx.beginPath(); ctx.arc(at,y(v),4.6,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle='white';ctx.lineWidth=1.5;ctx.stroke();
+    }
+  }
+  const indexAt = (offset:number) => Math.max(0, Math.min(rows.length-1,Math.round((offset-left)/(right-left)*(rows.length-1))));
+  canvas.onclick = e=>pick(indexAt(e.clientX-canvas.getBoundingClientRect().left));
+  canvas.onpointermove = e=>{
+    const i=indexAt(e.clientX-canvas.getBoundingClientRect().left);
+    const v=values[i];
+    canvas.title=rows[i]!.day+' · '+(v==null ? '缺数' : fund ? v.toFixed(4)+' 元' : fmt(v)+units[metric]);
+  };
+  canvas.onkeydown = e=>{
+    if(e.key==='ArrowLeft' || e.key==='ArrowRight'){
+      e.preventDefault();
+      pick(Math.max(0,Math.min(rows.length-1,selected+(e.key==='ArrowLeft'?-1:1))));
+    }
+  };
+}
+
+export class RobotOverview {
+  readonly element = document.createElement('section');
+  private chart = document.createElement('canvas');
+  private fund = document.createElement('canvas');
+  private observer = new ResizeObserver(()=>this.paint());
+  private rows:Trace[]=[];
+  private selected = -1;
+  private metric = 0;
+  private preferred?:number;
+  private tab = 0;
+  private snapshot!:RobotSnapshot;
+  private opinion?:OpinionEvidence;
+  private news?:RobotEvidencePage;
+  private get(selector:string) {return this.element.querySelector<HTMLElement>(selector)!;}
+
+  constructor(private select:(day:string)=>void, private changeRange:(range:number)=>void,
+              private open:(action:string)=>void) {
+    this.element.className='ro';
+    this.element.innerHTML=`
+      <div class="ro-grid">
+        <section class="ro-block ro-chart">
+          <div class="ro-top"><h3>机器人产业热度与信息量</h3><div class="ro-ranges"></div></div>
+          <div class="ro-metrics"></div>
+          <div class="ro-line-label"></div>
+          <div class="ro-canvas"></div>
+          <div class="ro-note"></div>
+        </section>
+        <section class="ro-block ro-fund">
+          <div class="ro-top"><h3>易方达机器人 ETF <small>159530</small></h3>${source(navUrl,'易方达')}</div>
+          <div class="ro-quote"></div><div class="ro-nav"></div><div class="ro-nav-stats"></div>
+        </section>
+      </div>
+      <section class="ro-block ro-day">
+        <div class="ro-top"><h3>舆情监测 <small></small></h3>
+          <div class="ro-actions"><button data-open="channels">${icon('source')}采集渠道</button>
+          <button data-open="query">${icon('search')}新闻与博主抓取</button></div>
+        </div>
+        <div class="ro-tabs"></div>
+        <div class="ro-sources"></div>
+      </section>`;
+    this.chart.tabIndex=0;
+    this.fund.tabIndex=0;
+    for(const canvas of [this.chart,this.fund])canvas.setAttribute('role','img');
+    this.fund.setAttribute('aria-label','易方达机器人 ETF 单位净值，元');
+    this.get('.ro-canvas').append(this.chart);
+    this.get('.ro-nav').append(this.fund);
+    this.element.addEventListener('click',e=>{
+      const target=(e.target as Element).closest('button')?.dataset;
+      if(!target)return;
+      if(target.range)this.changeRange(Number(target.range));
+      if(target.open)this.open(target.open);
+      if(target.metric){
+        this.preferred=this.metric=Number(target.metric);
+        this.tab=[5,1,0,2][this.metric]!;
+        this.update();
+      }
+      if(target.tab){this.tab=Number(target.tab); this.sources();}
+      if(target.step)this.pick(this.selected+Number(target.step));
+    });
+  }
+  hide(){this.observer.disconnect();}
+  render(data:RobotSnapshot,range:number,day:string,ranges:[number,string][]){
+    const firstLoad=!this.snapshot;
+    this.snapshot=data;
+    this.rows=timeline(data,range);
+    const validDays=this.rows.filter(r=>r.values[0]!=null).length;
+    this.metric=this.preferred ?? (validDays>=2 ? 0 : this.rows.some(r=>r.values[3]!=null) ? 3 : this.rows.some(r=>r.values[1]!=null) ? 1 : 0);
+    if(firstLoad || (this.preferred==null && this.tab===2 && this.metric===0))this.tab=[5,1,0,2][this.metric]!;
+    this.get('.ro-ranges').innerHTML=ranges.map(([d,name])=>
+      `<button data-range="${d}" aria-pressed="${range===d}">${name}</button>`).join('');
+    this.observer.observe(this.chart);
+    this.observer.observe(this.fund);
+    this.day(day);
+  }
+  day(day:string){
+    this.selected=this.rows.findIndex(r=>r.day===day);
+    if(this.selected<0){
+      // A manual date can precede the earliest archived record in the all-history view.
+      this.get('.ro-sources').textContent=day+' 无可追溯的归档数据';
+      this.get('.ro-day h3 small').textContent=short(day);
+      this.get('.ro-line-label').textContent=day+' · 早于首条记录，可在图中另选日期';
+      for(const part of ['.ro-metrics','.ro-note','.ro-quote','.ro-nav-stats'])this.get(part).replaceChildren();
+      this.paint();
+      return;
+    }
+    if(this.opinion?.day!==day)this.opinion=undefined;
+    this.news=undefined;
+    this.update();
+  }
+  evidence(day:string, data:RobotEvidencePage){
+    if(this.rows[this.selected]?.day===day){this.news=data; this.sources();}
+  }
+  social(data:OpinionEvidence){
+    if(this.rows[this.selected]?.day===data.day){this.opinion=data; this.sources();}
+  }
+  private pick = (i:number)=>{
+    if(this.rows[i] && i!==this.selected)this.select(this.rows[i]!.day);
+  };
+  private paint(){
+    if(!this.rows.length)return;
+    draw(this.chart,this.rows,this.metric,this.selected,this.pick);
+    draw(this.fund,this.rows,-1,this.selected,this.pick);
+  }
+  private update(){
+    const row=this.rows[this.selected];
+    if(!row)return;
+    const day=row.day;
+    const p=this.snapshot.activity?.find(a=>a.day===day);
+    this.get('.ro-metrics').innerHTML=metrics.map((label,i)=>{
+      const v=row.values[i];
+      const unit=i===0 ? ' / 100' : v==null ? '' : ' '+units[i];
+      return `<button data-metric="${i}" aria-pressed="${this.metric===i}"><span>${label}</span>
+        <strong class="${i===0?'robot-activity-score':''}">${fmt(v)}<small>${v==null?'':unit}</small></strong></button>`;
+    }).join('');
+    this.chart.setAttribute('aria-label',this.metric===0?'机器人产业总热度曲线，单位分':metrics[this.metric]+'逐日曲线，单位'+units[this.metric]);
+    const state=day===this.snapshot.today?'实时累计':row.incomplete[this.metric]?'部分样本':'已归档';
+    this.get('.ro-line-label').innerHTML=`<b>${this.metric===0 && this.rows.some(r=>r.values[1]!=null)?'热度（分）<i></i>新闻（篇）':metrics[this.metric]+'（'+units[this.metric]+'）'}</b>
+      <span><button data-step="-1" aria-label="前一天" ${this.selected===0?'disabled':''}>‹</button>
+      ${esc(day)} · ${row.values[this.metric]==null?'缺数':state}
+      <button data-step="1" aria-label="后一天" ${this.selected===this.rows.length-1?'disabled':''}>›</button></span>`;
+    const sparse=this.rows.filter(r=>r.values[0]!=null).length<2;
+    const notes=[
+      `新闻占比 ${p?.news_share==null?'—':fmt(p.news_share)+'%'} · 平台平均占比 ${p?.platform_share==null?'—':fmt(p.platform_share)+'%'}`,
+      '扩展新闻按标题与链接去重，含题材检索命中的报道。',
+      '同一平台当日去重，跨平台分别计数，含第三方快照。',
+      '公开社区的帖子与回复，按条目去重。'
+    ];
+    const note=this.get('.ro-note');
+    const expanded=note.querySelector('details')?.open;
+    note.innerHTML=`<details ${expanded?'open':''}><summary>${sparse?'综合热度不足两天 · ':''}${notes[this.metric]} <b>口径</b></summary>
+      <p>综合热度 = 固定新闻占比 × 50% + 平台平均占比 × 50%。固定新闻为 CNBC 两路与 IEEE Spectrum，机器人报道 ${fmt(p?.news_count)} / ${fmt(p?.news_total)} 篇。平台覆盖 ${fmt(p?.platform_count)} / ${fmt(p?.platform_total)}，各自按匹配条目除以观测位置后等权平均。新增第三方热榜、定向检索、博主和基金只供对照。</p>
+      <p>灰柱按右轴展示扩展新闻篇数，不纳入热度公式。按北京时间归档。空心点表示当日累计或覆盖有限，缺数断线。点击图或用方向键选日期。</p></details>`;
+    const quote=this.rows.slice(0,this.selected+1).reverse().find(r=>r.nav!=null);
+    const change=quote?.change;
+    this.get('.ro-quote').innerHTML=`<span>单位净值（元） · ${quote?esc(quote.day):'暂无披露'}</span>
+      <div><strong>${quote?.nav?.toFixed(4)??'—'}</strong>
+      <b class="${change==null?'':change>0?'ro-up':change<0?'ro-down':''}">${change==null?'—':(change>0?'+':'')+change.toFixed(2)+'%'}</b> 日涨跌</div>`;
+    const nav=this.rows.flatMap(r=>r.nav==null?[]:[r.nav]);
+    this.get('.ro-nav-stats').innerHTML=`<span>区间最高 <b>${nav.length?Math.max(...nav).toFixed(4):'—'}</b></span>
+      <span>区间最低 <b>${nav.length?Math.min(...nav).toFixed(4):'—'}</b></span>`;
+    this.get('.ro-day h3 small').textContent=short(day);
+    this.sources();
+    this.paint();
+  }
+  private sources(){
+    const current=this.rows[this.selected];
+    if(!current)return;
+    const {day}=current;
+    const data=this.snapshot;
+    const menu=['热榜','新闻','讨论','博主','搜索与社区','热度构成'];
+    this.get('.ro-tabs').innerHTML=[5,0,1,2,3,4].map(i=>`<button data-tab="${i}" aria-pressed="${this.tab===i}">${menu[i]}</button>`).join('');
+    let table='', items='', hint='';
+    const line=(name:string, label:string, value:string, info:string, missing=false)=>{
+      table+=`<div class="ro-row"><b>${esc(name)}</b><span>${esc(label)}</span><strong>${esc(value)}</strong>
+        <span class="${missing?'ro-missing':''}">${esc(info)}</span></div>`;
+    };
+    const article=(label:string,title:string,url:string,text='')=>{
+      items+=`<article><small>${esc(label)}</small>${source(url,title)}${text?'<p>'+esc(text)+'</p>':''}</article>`;
+    };
+    if(this.tab===5){
+      const p=data.activity?.find(a=>a.day===day);
+      const pct=(value?:number|null)=>value==null?'—':fmt(value)+'%';
+      const ratio=(a?:number|null,b?:number|null)=>a==null||!b?'—':fmt(a)+' / '+fmt(b);
+      line('固定新闻',ratio(p?.news_count,p?.news_total),pct(p?.news_share),'权重 50%');
+      line('平台平均',ratio(p?.platform_count,p?.platform_total)+' 路',pct(p?.platform_share),'权重 50%');
+      for(const s of data.platform_sources??[]){
+        if(s.composite===false)continue;
+        const r=data.hot_platforms?.find(h=>h.day===day&&h.src===s.key);
+        const title=s.kind==='trending-search'?'谷歌热搜 · '+s.label:s.label;
+        line(title,ratio(r?.observations,r?.slots),pct(r?.slots&&r.observations!=null?100*r.observations/r.slots:null),
+          r?.hours?r.hours+' 小时段':'缺采',!r?.hours);
+      }
+      for(const r of this.news?.items??[])if(r.cohort==='fixed')article(r.name,r.title,r.url);
+      for(const r of this.opinion?.ranked??[])if(data.platform_sources?.some(s=>s.key===r.src && s.composite!==false))
+        article(r.name+(r.best_rank?' · 最高第 '+r.best_rank+' 名':''),r.title,r.url);
+      hint='统计来源|命中 / 样本|占比|权重与覆盖';
+    }else if(this.tab===0 || this.tab===4){
+      const ranked=this.tab===0;
+      const sources=data.platform_sources?.filter(s=>(s.kind==='hotlist')===ranked)??[];
+      for(const s of sources){
+        const r=data.hot_platforms?.find(h=>h.day===day && h.src===s.key);
+        const issue=day===data.today && s.error;
+        const status=issue?(issue.includes('限流')?'限流':'异常'):r?.hours?r.hours+' 小时段':'缺采';
+        line(s.kind==='trending-search'?'谷歌热搜 · '+s.label:s.label,r?.slots?`${r.observations} / ${r.slots}`:'—',r?.topics==null?'—':r.topics+' 个',status,!!issue||!r?.hours);
+      }
+      for(const r of this.opinion?.ranked??[])if((r.kind==='hotlist')===ranked){
+        article(r.name+(r.best_rank?' · 最高第 '+r.best_rank+' 名':'')+' · '+r.hours+' 个小时段',r.title,r.url);
+      }
+      hint='渠道|命中 / 观测位|去重话题|覆盖';
+    }else if(this.tab===1){
+      const seen=new Map<string,number>();
+      for(const r of this.news?.items??[]){
+        if(!['fixed','expanded'].includes(r.cohort))continue;
+        const name=r.name;
+        seen.set(name,(seen.get(name)??0)+1);
+        article([r.publisher,name,r.published.length>10?dt(Date.parse(r.published)/1000).slice(11):''].filter(Boolean).join(' · '),r.title,r.url);
+      }
+      for(const [name,n] of seen)line(name,'出处',n+' 条','已读');
+      hint='本页渠道|口径|记录量|状态';
+    }else if(this.tab===2){
+      for(const platform of data.opinion?.platforms??[]){
+        const row=data.opinion?.days.find(r=>r.day===day && r.source===platform.key);
+        const state=row?.observed?(row.issue?'部分':row.state==='live'?'累计':row.state==='partial'?'部分':'已采'):'缺采';
+        line(platform.name,fmt(row?.posts),fmt(row?.replies),state,!row?.observed||!!row.issue);
+        for(const e of this.opinion?.discussion?.find(d=>d.source===platform.key)?.examples??[]){
+          article(platform.name+' · '+(e.kind==='reply'?'回复所在话题':'主帖')+' · '+dt(e.stamp).slice(11),e.title,e.url);
+        }
+      }
+      hint='来源|发帖 / 提问|评论 / 回答|状态';
+    }else{
+      const bloggers=this.opinion?.bloggers;
+      for(const b of bloggers?.items??[])article(b.author+' · '+b.kind+' · '+dt(b.at).slice(11),b.title||'抖音原作',b.url,b.excerpt);
+      table=`<p>题材库 · ${bloggers?.online?'采集端在线':'实时覆盖待核'} · 当日匹配 ${fmt(bloggers?.total)} 条</p>
+        <button data-open="authors">选择博主并查询</button>`;
+    }
+    const headers=hint?'<div class="ro-row ro-head">'+hint.split('|').map(s=>'<span>'+s+'</span>').join('')+'</div>':'';
+    const empty=this.tab===1 ? (this.news?'本页暂无相关报道':'正在读取新闻出处') :
+        !this.opinion?'当日来源待加载':this.tab===3?(this.opinion.bloggers?'暂无符合条件的作品或本人回复':'博主资料暂不可读取'):'当日样本暂无可展示的相关条目';
+    this.get('.ro-sources').innerHTML=`<div>${headers}${table||'<p>当日样本待补充</p>'}</div>
+      <div class="ro-links"><h4>当日出处</h4>${items||'<p>'+empty+'</p>'}</div>`;
+  }
+}

@@ -40,7 +40,7 @@ async function main() {
           selectedRange = url.searchParams.get('days');
           return route.fulfill({json:{state:'ok',today:'2026-12-26',fixed_version:'fixed-v1',
             fixed_sources:['fixed-0'],version:1,rules:{anchors:[],categories:{},warning:150},growth:{1:null,7:null},
-            series:{fixed:[point],expanded:[point]},today_points:{fixed:point,expanded:point},activity,platform_sources:platformSources,
+            fund:[{day:'2026-12-25',nav:1.1245,nav_change:-0.95}],series:{fixed:[point],expanded:[point]},today_points:{fixed:point,expanded:point},activity,platform_sources:platformSources,
             highlights:[],external:[],hotlist:[],hot_details:[],sources:[{key:'gdelt', name:'GDELT 索引',
               url:'https://www.example.com/index',channel:'database',cohort:'external',error:'HTTP 429',state:'error'}]}});
         }
@@ -54,7 +54,7 @@ async function main() {
           }});
         }
         if (url.pathname === '/api/robots/evidence') {
-          assert.equal(url.searchParams.get('day'),'2026-12-25');
+          assert.ok(['2026-12-25','2026-12-26'].includes(url.searchParams.get('day')));
           return route.fulfill({json:{items:[evidence],total:1,offset:0}});
         }
         if (url.pathname === '/api/robots/rules') {
@@ -85,6 +85,13 @@ async function main() {
       assert.equal(await page.locator('.robot-activity-score').textContent(),'6.85 / 100');
       assert.equal(await page.locator('.robot-opinion-legend').getByText('黑客新闻科技热榜',{exact:true}).count(),4);
       assert.equal(await page.locator('.robot-opinion-legend').getByText('GitHub Trending',{exact:true}).count(),0);
+      await page.locator('.ro-canvas canvas').press('ArrowLeft');
+      assert.match(await page.locator('.ro-quote').textContent(),/1\.1245/);
+      assert.match(await page.locator('.ro-day h3').textContent(),/12\/25/);
+      await page.locator('.ro-canvas canvas').press('ArrowRight');
+      await page.locator('.ro-metrics [data-metric="1"]').click();
+      await page.locator('.ro-tabs [data-tab="1"][aria-pressed="true"]').waitFor();
+      await page.locator('.ro-metrics [data-metric="0"]').click();
       const scheduled = page.getByRole('link',{name:'在 ChatGPT 查看定时和运行记录'});
       await scheduled.waitFor();
       assert.equal(await scheduled.getAttribute('href'),'https://chatgpt.com/scheduled');
@@ -125,7 +132,8 @@ async function main() {
       assert.equal(await refresh.count(),1);
       const nav = page.locator('#sectionNav');
       const ids = await nav.locator('[data-target]').evaluateAll(buttons=>buttons.map(button=>button.dataset.target));
-      assert.equal(ids.length,17);
+      assert.equal(ids.length,16);
+      assert.ok(!ids.includes('topic-monitor'));
       for (const id of ids) {
         const board = nav.locator(`[data-target="${id}"]`);
         await board.click();
@@ -160,7 +168,7 @@ async function main() {
       await nav.locator('[data-target="global"][aria-current="page"]').waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
       assert.deepEqual(errors,[]);
-      console.log(`Current-section refresh, 17 navigation entries and robot monitoring passed at ${width}px`);
+      console.log(`Current-section refresh, 16 navigation entries and robot monitoring passed at ${width}px`);
       await page.close();
     }
   } finally {

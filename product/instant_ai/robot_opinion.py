@@ -21,7 +21,8 @@ PAGE_SIZE = 60
 STACK_MAX_PAGES = 2
 HN_MAX_PAGES = 6
 HN_TERMS = ("robotics", "robot", "humanoid")
-SOFTWARE_ONLY = re.compile(r"robots\.txt|robot exclusion protocol|googlebot|captcha|web crawlers?|chatbots?", re.I)
+SOFTWARE_ONLY = re.compile(r"robots\.txt|robots? (?:exclusion protocol|files?\b.{0,48}\b(?:sites?|domains?|web|crawl))"
+                           r"|googlebot|captcha|(?:web|ai) crawlers?|chatbots?", re.I)
 PHYSICAL = re.compile(r"robotics|humanoid|industrial robot|具身|人形|机械臂|ロボット|로봇", re.I)
 
 

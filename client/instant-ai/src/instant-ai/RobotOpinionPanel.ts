@@ -14,7 +14,7 @@ export interface OpinionSnapshot {
 }
 type SnapshotKind = 'hotlist' | 'popular-list' | 'trending-search';
 export interface SnapshotSource {
-  key: string; name: string; label: string; url: string; kind: SnapshotKind; scope: string; region: string;
+  key: string; name: string; label: string; url: string; composite?: boolean; kind: SnapshotKind; scope: string; region: string;
   state: string | null; error: string | null; checked: string | null; last_ok: string | null;
 }
 export interface RestrictedPlatform { key: string; name: string; url: string; reason: string }
@@ -29,6 +29,7 @@ export interface PlatformHotDay {
   topics: number | null; observations: number | null; score: number | null; best_rank: number | null;
 }
 export interface OpinionEvidence {
+  bloggers?: { online:boolean; total:number; items:Array<{kind:string;title:string;excerpt:string;url:string;at:number;author:string}> } | null;
   day: string;
   discussion: Array<{
     source: string; issue: string | null;
@@ -75,6 +76,7 @@ export class RobotOpinionPanel {
   private observers: ResizeObserver[] = [];
   private snapshot: RobotSnapshot | null = null;
   private selected = '';
+  onEvidence?: (data:OpinionEvidence)=>void;
   private evidenceDay = '';
   private request = 0;
   private readonly filter = new Map<SnapshotKind, string>();
@@ -91,7 +93,8 @@ export class RobotOpinionPanel {
     this.observers = [];
   }
 
-  render(data: RobotSnapshot, range: number, setRange: (value: number) => void, onDay = this.onDay): void {
+  render(data: RobotSnapshot, range: number, setRange: (value: number) => void, onDay = this.onDay, selectedDay = this.selected): void {
+    this.selected = selectedDay;
     this.snapshot = data;
     this.range = range;
     this.setRange = setRange;
@@ -193,15 +196,11 @@ export class RobotOpinionPanel {
     this.element.replaceChildren(el('h3', '分渠道舆情与出处'), controls, shortcuts, this.coverage(data), info,
       ordered, popular, search, grid, this.youtubeSection, this.details, this.evidence);
     this.showDay();
-    if (this.evidenceDay !== this.selected) void this.loadEvidence();
+    void this.loadEvidence();
   }
 
   setDay(day: string): void {
     if (this.snapshot && this.selected !== day) this.select(day, false);
-  }
-
-  activityChart(dates: string[], values: Map<string, Point>, onPick: (day: string) => void): HTMLElement {
-    return this.chart('机器人产业总热度曲线', '分', dates, [{label: '样本总热度', values}], onPick);
   }
 
   private snapshotGroup(title: string, kind: SnapshotKind, note: string, ...charts: HTMLElement[]): HTMLElement {
@@ -344,6 +343,7 @@ export class RobotOpinionPanel {
     try {
       const data = await instantApi.robotOpinionEvidence(day);
       if (request !== this.request) return;
+      this.onEvidence?.(data);
       const list = el('ul', undefined, 'robot-list');
       for (const row of data.ranked ?? []) {
         const li = el('li');

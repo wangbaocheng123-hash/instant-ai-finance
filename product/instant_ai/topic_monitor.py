@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS cursors(id TEXT PRIMARY KEY,etag TEXT,modified TEXT,s
 CREATE TABLE IF NOT EXISTS limits(key TEXT PRIMARY KEY, due INTEGER, failures INTEGER);
 CREATE TABLE IF NOT EXISTS headlines(id TEXT PRIMARY KEY, cursor TEXT, source TEXT, title TEXT,url TEXT,
  publisher TEXT, published INTEGER, seen INTEGER);
+CREATE INDEX IF NOT EXISTS by_seen ON headlines(seen);
 CREATE INDEX IF NOT EXISTS by_cursor ON headlines(cursor,published);
 CREATE TABLE IF NOT EXISTS hits(job TEXT,article TEXT,PRIMARY KEY(job,article));
 CREATE TABLE IF NOT EXISTS aggregates(job TEXT PRIMARY KEY, summary TEXT, comparable INTEGER);
@@ -74,6 +75,7 @@ class Monitor:
         self.initialized = False
         self.lock = threading.Lock()
         self.wake = threading.Event()
+        self.on_news_ready = None
 
     @contextmanager
     def open(self, write=False):
@@ -295,7 +297,7 @@ class Monitor:
                 self._save(db,key,cursor,cache)
                 if not key:
                     db.execute("DELETE FROM hits WHERE job=''")
-                channels.finish(db,channel,now,"ok",("连通检测 · " if not key else "")+
+                channels.finish(db,channel,now,"ok",("机器人监测 · " if job.get("robot") else "连通检测 · " if not key else "")+
                                 (f"HTTP {res.status} · 读取 {len(found)} 条" if res.status!=304 else "HTTP 304 · 未变化"),len(found))
                 db.execute("""DELETE FROM hits WHERE job=? AND article IN
                             (SELECT id FROM headlines WHERE cursor=? AND source!='hn' AND (published<? OR published>=?))""",
@@ -358,6 +360,8 @@ class Monitor:
         except Exception as exc:
             LOG.warning("topic collection failed: %s", type(exc).__name__)
             state = "failed"
+        if state == "done" and job["cfg"]["mode"] != "dy":
+            self._notify_news()
         with self.open(True) as db:
             db.execute("UPDATE jobs SET state=? WHERE id=?", (state,job["id"]))
         if state == "done" and job["cfg"]["mode"] != "dy":
@@ -400,8 +404,27 @@ class Monitor:
             db.execute("DELETE FROM dy.works WHERE published<?",(now-60*DAY,))
             db.execute("DELETE FROM dy.snapshots WHERE work NOT IN (SELECT id FROM dy.works)")
 
+    def _notify_news(self):
+        if self.on_news_ready:
+            try:
+                self.on_news_ready(self.path)
+            except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+                LOG.warning("robot projection deferred: %s", type(exc).__name__)
+
+    def refresh_robot_news(self, now):
+        """Share cursors, cache and throttling with manual and scheduled searches."""
+        cfg = configuration({"q": "机器人", "scope": "search"})
+        with self.open() as db:
+            recent = {row[0] for row in db.execute("SELECT id FROM cursors WHERE success>?", (now - 1800,))}
+        pending = {channel: url for channel, url in news.sources(cfg).items() if digest(url) not in recent}
+        for channel, url in pending.items():
+            self._fetch(dict(id="", start=now-DAY, end=now, robot=True), channel, url)
+        if pending:
+            self._notify_news()
+
     def loop(self):
         last = 0
+        next_robot = 0
         while True:
             try:
                 now = int(time.time())
@@ -416,6 +439,9 @@ class Monitor:
                 worked=self.run_one()
                 if channels.probe(self) or worked:
                     continue
+                if now >= next_robot:
+                    next_robot = now + 900
+                    self.refresh_robot_news(now)
             except Exception as exc:
                 LOG.warning("topic scheduler: %s", type(exc).__name__)
             self.wake.wait(30)
