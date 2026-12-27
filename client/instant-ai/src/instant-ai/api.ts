@@ -57,6 +57,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const instantApi = {
+  topics: <T>(body: object, signal?: AbortSignal) => request<T>('/api/topics', {
+    method: 'POST', body: JSON.stringify(body), signal,
+  }),
   robotSnapshot: (days: number) => request<RobotSnapshot>(`/api/robots?days=${days}`),
   robotYoutube: () => request<YoutubeSnapshot>('/api/robots/youtube', { signal: AbortSignal.timeout(32_000) }),
   robotOpinionEvidence: (day: string) => request<OpinionEvidence>(`/api/robots/opinion/evidence?day=${encodeURIComponent(day)}`),

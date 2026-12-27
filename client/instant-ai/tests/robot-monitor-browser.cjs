@@ -125,7 +125,7 @@ async function main() {
       assert.equal(await refresh.count(),1);
       const nav = page.locator('#sectionNav');
       const ids = await nav.locator('[data-target]').evaluateAll(buttons=>buttons.map(button=>button.dataset.target));
-      assert.equal(ids.length,16);
+      assert.equal(ids.length,17);
       for (const id of ids) {
         const board = nav.locator(`[data-target="${id}"]`);
         await board.click();
@@ -160,7 +160,7 @@ async function main() {
       await nav.locator('[data-target="global"][aria-current="page"]').waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
       assert.deepEqual(errors,[]);
-      console.log(`Current-section refresh, 16 navigation entries and robot monitoring passed at ${width}px`);
+      console.log(`Current-section refresh, 17 navigation entries and robot monitoring passed at ${width}px`);
       await page.close();
     }
   } finally {

@@ -59,7 +59,8 @@ from .model_mr_learning import ModelMrLearningConflict
 from .model_mr_transfer import MODEL_MR_TRANSFER_PROJECTOR
 from .model_mr_processing import MODEL_MR_PROCESSOR
 from .blogger_http import BloggerTransferHTTP
-from .blogger_ingest import WORK_AUDIO_MIME_TYPE
+from .blogger_ingest import WORK_AUDIO_MIME_TYPE, BloggerIngestError, ManifestAuthentication
+from .topic_monitor import MONITOR as TOPICS
 from .blogger_library import BLOGGER_LIBRARY, BloggerLibraryUnavailable
 from .blogger_processing import BLOGGER_PROCESSOR
 from .blogger_mcp import GET_PATH as BLOGGER_MCP_GET_PATH
@@ -1356,6 +1357,45 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         else:
             self._serve_static(path)
 
+    def _topic_post(self, path: str) -> None:
+        self.close_connection = True
+        worker = path.endswith("/worker")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 1024 * 1024 or self.headers.get_content_type() != "application/json":
+                self._json({"error": "需要不超过 1 MiB 的 JSON 请求"}, HTTPStatus.BAD_REQUEST)
+                return
+            # Consume a bounded body before closing the connection. Unread request
+            # bytes can cause Windows to reset the socket before a 401 is delivered.
+            body = self.rfile.read(size)
+            if not self._host_allowed() or (not worker and self.headers.get("X-Instant-AI") != "1"):
+                self._json({"error": "request_rejected"}, HTTPStatus.FORBIDDEN)
+                return
+            if not worker and not self._require_auth():
+                return
+            if worker:
+                transfer = getattr(self.server, "blogger_transfer", None)
+                if not transfer or self.path != path:
+                    self._json({"error": "collector_unavailable"}, HTTPStatus.SERVICE_UNAVAILABLE)
+                    return
+                auth = ManifestAuthentication.from_headers(self.headers)
+                transfer.receiver.verifier.verify(body, auth, path=path)
+                verified = transfer.receiver.verifier.verify_declared(auth, method="POST", path=path)
+                transfer._consume_nonce(verified)
+            payload = json.loads(body)
+            if not isinstance(payload, dict):
+                raise TypeError
+            service = getattr(self.server, "topic_monitor", TOPICS)
+            self._json(service.worker(payload) if worker else service.dispatch(payload))
+        except BloggerIngestError:
+            self._json({"error": "collector_rejected"}, HTTPStatus.UNAUTHORIZED)
+        except (KeyError, TypeError, AttributeError, RecursionError, OverflowError, IndexError, UnicodeError):
+            self._json({"error": "请核对题材、账号和请求格式"}, HTTPStatus.BAD_REQUEST)
+        except ValueError as exc:
+            self._json({"error": str(exc)[:150] if str(exc)[:1] and not str(exc)[0].isascii() else "请检查查询内容与时间范围"}, HTTPStatus.BAD_REQUEST)
+        except (sqlite3.Error, OSError, BloggerLibraryUnavailable):
+            self._json({"error": "题材资料暂不可用，请稍后重试"}, HTTPStatus.SERVICE_UNAVAILABLE)
+
     def _handle_robot_gpt_post(self, path: str) -> bool:
         if path not in {"/api/robots/gpt", "/api/robots/gpt/worker"}:
             return False
@@ -1397,6 +1437,9 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         if self._handle_blogger_transfer():
             return
         path = urlparse(self.path).path
+        if path in {"/api/topics", "/api/topics/worker"}:
+            self._topic_post(path)
+            return
         if self._handle_robot_gpt_post(path):
             return
         if self._handle_oauth_post(path):
@@ -1779,6 +1822,7 @@ def run_server(collect_on_start: bool = True) -> None:
         ).start()
     threading.Thread(target=_calendar_scheduler_loop, name="instant-ai-future-calendar", daemon=True).start()
     threading.Thread(target=_buyback_scheduler_loop, name="instant-ai-zijin-buybacks", daemon=True).start()
+    threading.Thread(target=TOPICS.loop, name="instant-ai-topic-monitor", daemon=True).start()
     threading.Thread(target=robot_monitor.run_monitor, name="instant-ai-robot-monitor", daemon=True).start()
     threading.Thread(target=china_gold.run_monitor, name="instant-ai-china-gold", daemon=True).start()
     threading.Thread(target=_scheduler_loop, name="instant-ai-scheduler", daemon=True).start()
