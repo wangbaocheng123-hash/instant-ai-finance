@@ -15,6 +15,20 @@ NOW = datetime(2026, 12, 26, 1, tzinfo=timezone.utc)
 TARGET = date(2026, 12, 25)
 
 
+class RobotGptScheduleTests(unittest.TestCase):
+    def test_reads_the_existing_timer_and_normalizes_next_run(self):
+        with patch.object(Path, "is_dir", return_value=True), patch.object(robot_gpt.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = (
+                "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
+                "NextElapseUSecRealtime=Mon 2026-12-28 00:15:00 UTC\n"
+            )
+            self.assertEqual(robot_gpt._schedule(), {"state": "enabled", "next": "2026-12-28T00:15:00+00:00"})
+            self.assertIn("instant-ai-robot-gpt.timer", run.call_args.args[0])
+            run.return_value.stdout = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
+            self.assertEqual(robot_gpt._schedule(), {"state": "inactive", "next": None})
+
+
 def report(day=TARGET, state="partial", relevant=True):
     start = datetime.combine(day, time(), robot_monitor.ZONE)
     end = start + timedelta(days=1)

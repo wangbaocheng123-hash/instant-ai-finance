@@ -19,6 +19,26 @@ from instant_ai.robot_sources import FEEDS, parse_entries, parse_series, robots_
 NOW = datetime(2026, 12, 26, 16, 20, tzinfo=UTC)
 
 
+class ActivitySeriesTests(unittest.TestCase):
+    def test_equal_platform_weights_partial_coverage_and_missing_data(self):
+        days = ("2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27")
+        fixed = {day: {"share": 10, "effective": 3, "denominator": 30, "state": "complete"} for day in days}
+        snapshots = [
+            {"day": days[0], "src": "a", "hours": 20, "slots": 100, "observations": 20},
+            {"day": days[0], "src": "b", "hours": 22, "slots": 1000, "observations": 0},
+            {"day": days[1], "src": "a", "hours": 8, "slots": 50, "observations": 5},
+            {"day": days[2], "src": "a", "hours": 0, "slots": None, "observations": None},
+            {"day": days[3], "src": "a", "hours": 1, "slots": 50, "observations": 0},
+        ]
+        points = monitor._activity_series(fixed, snapshots, {"a", "b"}, days[-1])
+        self.assertEqual([(p["day"], p["value"], p["state"]) for p in points],
+                         [(days[0], 10.0, "complete"), (days[1], 10.0, "partial"),
+                          (days[2], None, "missing"), (days[3], 5.0, "live")])
+        self.assertEqual((points[0]["platform_count"], points[1]["platform_count"]), (2, 1))
+        self.assertIsNone(points[2]["platform_share"])
+        self.assertEqual(points[3]["platform_share"], 0.0)
+
+
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()

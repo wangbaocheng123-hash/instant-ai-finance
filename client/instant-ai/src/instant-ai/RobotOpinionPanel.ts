@@ -1,5 +1,6 @@
 import { instantApi } from './api.js';
 import type { RobotSnapshot } from './RobotPanel.js';
+import { robotSourceLabel } from './robotSourceLabel.js';
 
 type Platform = { key: string; name: string; url: string; scope: string };
 type DiscussionDay = {
@@ -79,6 +80,7 @@ export class RobotOpinionPanel {
   private readonly filter = new Map<SnapshotKind, string>();
   private range = 30;
   private setRange: ((value: number) => void) | null = null;
+  private onDay?: (day: string) => void;
   private youtube: YoutubeSnapshot | null = null;
   private youtubeBusy = false;
   private youtubeError = false;
@@ -89,10 +91,11 @@ export class RobotOpinionPanel {
     this.observers = [];
   }
 
-  render(data: RobotSnapshot, range: number, setRange: (value: number) => void): void {
+  render(data: RobotSnapshot, range: number, setRange: (value: number) => void, onDay = this.onDay): void {
     this.snapshot = data;
     this.range = range;
     this.setRange = setRange;
+    this.onDay = onDay;
     this.hide();
     const platforms = data.opinion?.platforms ?? [];
     const dates = [
@@ -130,7 +133,7 @@ export class RobotOpinionPanel {
     controls.append(this.dateInput, rangeControl, inspect);
     const grid = el('div', undefined, 'robot-opinion-charts');
     const discussionLines = (key: 'posts' | 'replies') => platforms.map(platform => ({
-      label: platform.name,
+      label: robotSourceLabel(platform.key, platform.name),
       values: new Map((data.opinion?.days ?? []).flatMap(row => {
         const value = row[key];
         return row.source === platform.key && value !== null
@@ -140,7 +143,7 @@ export class RobotOpinionPanel {
     const snapshotLines = (kind: SnapshotKind, key: 'topics' | 'observations' | 'score' | 'share') =>
       (data.platform_sources ?? []).filter(source => source.kind === kind &&
         (!this.filter.get(kind) || this.filter.get(kind) === source.key)).map(source => ({
-      label: source.label,
+      label: robotSourceLabel(source.key, source.label),
       values: new Map((data.hot_platforms ?? []).flatMap(row => {
         const count = key === 'share' ? row.observations : row[key];
         let value = count;
@@ -170,8 +173,8 @@ export class RobotOpinionPanel {
       '按可观测的热门帖和热门仓库统计，保留各来源独立口径。',
       this.chart('逐日机器人热门条目数', '个', plotDates, snapshotLines('popular-list', 'topics')),
       this.chart('逐日机器人热门条目占比', '%', plotDates, snapshotLines('popular-list', 'share')));
-    const search = this.snapshotGroup('Google 地区热门搜索', 'trending-search',
-      '依据各地区公开 RSS 中实际返回的热门搜索词，按观察日归档。',
+    const search = this.snapshotGroup('谷歌地区热门搜索', 'trending-search',
+      '统计各地区公开热门搜索词中与机器人有关的条目，按观察日归档。',
       this.chart('逐日机器人热门搜索词数', '个', plotDates, snapshotLines('trending-search', 'topics')),
       this.chart('逐日机器人热门搜索词占比', '%', plotDates, snapshotLines('trending-search', 'share')));
     const info = el('p', '北京时间逐日统计。实心点为覆盖达标的样本，空心点为当天累计或覆盖不足。曲线断开表示该日缺数。');
@@ -187,10 +190,18 @@ export class RobotOpinionPanel {
       };
       shortcuts.append(button);
     }
-    this.element.replaceChildren(el('h3', '全球机器人舆情'), controls, shortcuts, this.coverage(data), info,
+    this.element.replaceChildren(el('h3', '分渠道舆情与出处'), controls, shortcuts, this.coverage(data), info,
       ordered, popular, search, grid, this.youtubeSection, this.details, this.evidence);
     this.showDay();
     if (this.evidenceDay !== this.selected) void this.loadEvidence();
+  }
+
+  setDay(day: string): void {
+    if (this.snapshot && this.selected !== day) this.select(day, false);
+  }
+
+  activityChart(dates: string[], values: Map<string, Point>, onPick: (day: string) => void): HTMLElement {
+    return this.chart('机器人产业总热度曲线', '分', dates, [{label: '样本总热度', values}], onPick);
   }
 
   private snapshotGroup(title: string, kind: SnapshotKind, note: string, ...charts: HTMLElement[]): HTMLElement {
@@ -201,7 +212,7 @@ export class RobotOpinionPanel {
     all.value = '';
     filter.append(all);
     for (const source of this.snapshot?.platform_sources?.filter(item => item.kind === kind) ?? []) {
-      const option = el('option', source.label);
+      const option = el('option', robotSourceLabel(source.key, source.label));
       option.value = source.key;
       filter.append(option);
     }
@@ -226,8 +237,8 @@ export class RobotOpinionPanel {
     const list = el('ul', undefined, 'robot-list');
     for (const source of sources) {
       const row = el('li');
-      row.append(sourceLink(source.url, source.name),
-        el('small', `${KINDS[source.kind]} · ${source.scope} · ${STATES[source.state || 'pending']}`),
+      row.append(sourceLink(source.url, robotSourceLabel(source.key, source.name)),
+        el('small', `${KINDS[source.kind]} · ${source.scope.replace('Trending now', '当前热门').replace('RSS', '订阅')} · ${STATES[source.state || 'pending']}`),
         el('small', `${source.error ? source.error + ' · ' : ''}最近成功 ${source.last_ok ? stamp(source.last_ok) : '—'}`));
       list.append(row);
     }
@@ -282,11 +293,12 @@ export class RobotOpinionPanel {
     }
   }
 
-  private select(day: string): void {
+  private select(day: string, notify = true): void {
     this.selected = day;
     this.dateInput.value = day;
     this.showDay();
     if (this.evidenceDay !== day) void this.loadEvidence();
+    if (notify) this.onDay?.(day);
   }
 
   private revealDay(): void {
@@ -308,7 +320,7 @@ export class RobotOpinionPanel {
         ? `主帖或提问 ${fmt(row.posts)} · 评论或回答 ${fmt(row.replies)} · ${row.state === 'complete' ? '该平台样本已读齐' : row.state === 'live' && day === data.today ? '当天累计' : '样本覆盖有限'}`
         : '当日暂无可核对数据';
       const li = el('li');
-      li.append(sourceLink(platform.url, platform.name), el('small', `${recorded}${row?.issue ? ' · '+row.issue : ''}`),
+      li.append(sourceLink(platform.url, robotSourceLabel(platform.key, platform.name)), el('small', `${recorded}${row?.issue ? ' · '+row.issue : ''}`),
         el('small', `${platform.scope}${row?.checked ? ' · 最近检查 ' + stamp(row.checked) : ''}`));
       list.append(li);
     }
@@ -319,7 +331,7 @@ export class RobotOpinionPanel {
       const recorded = row?.hours
         ? `${fmt(row.topics)} 个相关项 · ${fmt(row.observations)} 次匹配 / ${fmt(row.slots)} 个观测位置 · 采集 ${row.hours} 小时段 / 24${suffix}`
         : row ? `缺数 · ${row.checks} 个检查时段没有完整快照` : '当日无历史快照';
-      list.append(el('li', `${source.label} · ${recorded}`));
+      list.append(el('li', `${robotSourceLabel(source.key, source.label)} · ${recorded}`));
     }
     this.details.replaceChildren(el('h4', `${day} 日度明细`), list);
   }
@@ -335,11 +347,12 @@ export class RobotOpinionPanel {
       const list = el('ul', undefined, 'robot-list');
       for (const row of data.ranked ?? []) {
         const li = el('li');
-        li.append(sourceLink(row.url, row.title), el('small', `${row.name}${row.best_rank == null ? '' : ' · 最高第 ' + row.best_rank + ' 名'} · 观察 ${row.hours} 个小时段`));
+        li.append(sourceLink(row.url, row.title), el('small', `${robotSourceLabel(row.src, row.name)}${row.best_rank == null ? '' : ' · 最高第 ' + row.best_rank + ' 名'} · 观察 ${row.hours} 个小时段`));
         list.append(li);
       }
       for (const platform of data.discussion ?? []) {
-        const label = this.snapshot?.opinion?.platforms.find(p => p.key === platform.source)?.name ?? platform.source;
+        const name = this.snapshot?.opinion?.platforms.find(p => p.key === platform.source)?.name;
+        const label = robotSourceLabel(platform.source, name ?? '公开讨论平台');
         for (const item of platform.examples) {
           const li = el('li');
           li.append(sourceLink(item.url, item.title),
@@ -364,7 +377,7 @@ export class RobotOpinionPanel {
     }
   }
 
-  private chart(title: string, unit: string, dates: string[], lines: Line[]): HTMLElement {
+  private chart(title: string, unit: string, dates: string[], lines: Line[], onPick?: (day: string) => void): HTMLElement {
     const frame = el('div', undefined, 'robot-opinion-chart');
     frame.append(el('h4', title));
     const legend = el('div', undefined, 'robot-opinion-legend');
@@ -372,7 +385,7 @@ export class RobotOpinionPanel {
     frame.append(legend);
     const canvas = el('canvas');
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', `${title}曲线，单位${unit}`);
+    canvas.setAttribute('aria-label', `${title.endsWith('曲线') ? title : title + '曲线'}，单位${unit}`);
     const values = lines.flatMap(line => [...line.values.values()].map(point => point.value));
     const selection = el('p', values.length ? `单位 ${unit} · 点击曲线查看当天明细` : '这段时间暂无可核对数据');
     frame.append(canvas, selection);
@@ -441,8 +454,12 @@ export class RobotOpinionPanel {
         selection.textContent = `${day} · ${lines.map(line => `${line.label} ${fmt(line.values.get(day)?.value)}`).join(' / ')}`;
       };
       canvas.onclick = (event) => {
-        this.select(pick(event));
-        this.revealDay();
+        const day = pick(event);
+        if (onPick) onPick(day);
+        else {
+          this.select(day);
+          this.revealDay();
+        }
       };
     }
     const observer = new ResizeObserver(draw);

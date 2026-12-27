@@ -1,6 +1,7 @@
 import { RobotOpinionPanel, type OpinionSnapshot, type PlatformHotDay, type SnapshotSource, type RestrictedPlatform } from "./RobotOpinionPanel.js";
 import { RobotGptPanel } from "./RobotGptPanel.js";
 import { instantApi } from './api.js';
+import { robotSourceLabel } from './robotSourceLabel.js';
 
 interface DatePoint {
   day: string;
@@ -58,6 +59,17 @@ interface Evidence {
   categories: string[];
 }
 export interface RobotRules { anchors: string[]; categories: Record<string, string[]>; warning: number }
+export interface RobotActivityPoint {
+  day: string;
+  value: number | null;
+  state: 'complete' | 'partial' | 'live' | 'missing';
+  news_share: number | null;
+  news_count: number | null;
+  news_total: number | null;
+  platform_share: number | null;
+  platform_count: number;
+  platform_total: number;
+}
 export interface RobotSnapshot {
   state: string;
   today: string;
@@ -69,6 +81,7 @@ export interface RobotSnapshot {
   rules?: RobotRules;
   rule_history?: Array<{ version: number; effective: string; data: RobotRules }>;
   today_points?: Record<string, DatePoint>;
+  activity?: RobotActivityPoint[];
   series?: Record<string, DatePoint[]>;
   external?: Array<{ src: string; day: string; metric: string; value: number; seen: string; url: string }>;
   hotlist?: Array<{ day: string; score: number; hours: number; observations: number; topics: number; best_rank: number | null }>;
@@ -89,11 +102,11 @@ export interface RobotEvidencePage { items: Evidence[]; total: number; offset?: 
 type Metric = 'raw' | 'effective' | 'events' | 'spread' | 'denominator' | 'risks' | 'search' | 'share' | 'heat' | 'hotlist' | 'technology' | 'commercial' | 'tone' | 'gdelt' | 'views';
 
 const METRICS: [Metric, string][] = [
-  ['raw','原始条目'], ['effective','有效信息'], ['events','事件估计'], ['share','报道占比 %'], ['heat','相对热度'],
+  ['raw','原始条目'], ['effective','有效信息'], ['events','事件估计'], ['share','报道占比 %'], ['heat','固定新闻相对热度'],
   ['hotlist','科技热榜'], ['spread','新闻传播出处'], ['denominator','固定样本全部报道'],
   ['technology','开源发布与论文'], ['commercial','产业经营进展'], ['tone','倾向线索'],
   ['risks','风险线索'], ['search','主动检索线索'],
-  ['gdelt','GDELT'], ['views','维基百科阅读量'],
+  ['gdelt','全球媒体数据库报道量'], ['views','英文维基百科阅读量'],
 ];
 const RANGES: [number,string][] = [[7,'7日'],[20,'20日'],[30,'30日'],[90,'90日'],[182,'半年'],[365,'一年'],[0,'全部']];
 const CHANNELS: Record<string,string> = { 'instant-ai':'即时 AI', public:'公开订阅', professional:'专业来源',
@@ -130,6 +143,7 @@ export class RobotPanel {
   private readonly body = el('div', undefined, 'panel-body robot-body');
   private readonly badge = el('span', '等待采集', 'panel-count');
   private readonly chartHost = el('div', undefined, 'robot-chart');
+  private readonly activityDetails = el('div');
   private readonly gpt = new RobotGptPanel();
   private readonly opinion = new RobotOpinionPanel();
   private active = false;
@@ -142,6 +156,7 @@ export class RobotPanel {
   private evidenceRequest = 0;
   private day = '';
   private evidenceOffset = 0;
+  private inspectEvidence?: (day: string) => void;
   private chartObserver: ResizeObserver | null = null;
   private zoom = 0;
 
@@ -163,6 +178,7 @@ export class RobotPanel {
     if (!active) {
       this.gpt.show(false);
       this.opinion.hide();
+      this.inspectEvidence = undefined;
     }
     if (!active) this.chartObserver?.disconnect();
     else void this.refresh();
@@ -209,9 +225,16 @@ export class RobotPanel {
     if (data.state === 'starting') {
       this.body.append(el('p', '正在等待首轮真实采集。没有数据的日期会留空。'));
     }
+    this.opinion.render(data, this.range, range => { this.range = range; this.zoom = 0; void this.refresh(true); },
+      day => this.selectDay(day));
+    if (this.day) this.opinion.setDay(this.day);
+    const activity = this.activity(data);
+    const history = this.history(data);
+    this.gpt.setActivity(data.activity ?? []);
     const today = data.today_points?.['fixed'];
     const overview = this.section('全球机器人信息总览');
-    overview.append(el('p', `${data.today} 北京时间实时累计 · 固定样本 ${data.fixed_version || '待初始化'}，规则 v${data.version || '—'}`));
+    const sample = data.fixed_version?.replace(/^fixed-v(\d+)$/, '第 $1 版');
+    overview.append(el('p', `${data.today} 北京时间实时累计 · 固定样本 ${sample || '待初始化'}，规则 v${data.version || '—'}`));
     const cards = el('div', undefined, 'robot-cards');
     const labelData = [
       ['今日原始机器人条目',format(today?.raw)], ['去重后有效信息',format(today?.effective)],
@@ -226,10 +249,62 @@ export class RobotPanel {
       cards.append(card);
     }
     overview.append(cards, el('p', `完整日窗口增长率 · 昨日 ${format(data.growth?.['1'],'%')} · 7日 ${format(data.growth?.['7'],'%')} · 20日 ${format(data.growth?.['20'],'%')} · 30日 ${format(data.growth?.['30'],'%')}`),
-      el('p','固定样本初期为英文媒体。报道占比 = 去重机器人报道 ÷ 同样本全部去重报道。热度以此前 28 个覆盖达标的完整日为 100，低基数或口径变更时留空。'));
-    this.opinion.render(data, this.range, range => { this.range = range; this.zoom = 0; void this.refresh(true); });
-    this.body.append(this.opinion.element, overview, this.history(data), this.gpt.element, this.rankings(data), this.alerts(data), this.sources(data), this.market(), this.rules(data));
+      el('p','这里是固定新闻样本明细。原有相对热度以此前 28 个达标完整日为 100，在下方历史指标中查看。'));
+    this.body.append(activity, this.gpt.element, overview, history, this.opinion.element, this.rankings(data), this.alerts(data), this.sources(data), this.market(), this.rules(data));
     this.gpt.show(true);
+  }
+
+  private activity(data: RobotSnapshot): HTMLElement {
+    const section = this.section('机器人产业总热度');
+    const points = data.activity ?? [];
+    const end = Date.parse(`${data.today}T00:00:00Z`);
+    const first = this.range ? end - (this.range - 1) * 86_400_000 :
+      Date.parse(`${points[0]?.day ?? data.today}T00:00:00Z`);
+    const dates = Array.from({length: Math.max(1, Math.round((end - first) / 86_400_000) + 1)},
+      (_, i) => new Date(first + i * 86_400_000).toISOString().slice(0, 10));
+    const values = new Map(points.flatMap(row => row.value === null ? [] :
+      [[row.day, {value: row.value, partial: row.state !== 'complete'}] as const]));
+    const controls = el('div', undefined, 'robot-controls');
+    const history = el('button', '查看同日历史指标和出处');
+    history.type = 'button';
+    history.onclick = () => {
+      this.selectDay(this.day || data.today);
+      this.chartHost.scrollIntoView({block:'center'});
+    };
+    const report = el('button', '查看 GPT 日报');
+    report.type = 'button';
+    report.onclick = () => {
+      const day = this.day || data.today;
+      this.gpt.openDay(day < data.today ? day : undefined);
+      this.gpt.element.scrollIntoView({block:'start'});
+    };
+    controls.append(history, report);
+    this.updateActivityDetails(this.day || data.today);
+    section.append(this.activityDetails, this.opinion.activityChart(dates, values, day => this.selectDay(day)),
+      el('p', '满分 100。固定新闻里的机器人报道占比与公开平台里的机器人条目占比各占一半。平台先算各自占比，再取平均。实心点代表覆盖达标，空心点代表今日累计或覆盖有限，缺数断开。'),
+      controls);
+    return section;
+  }
+
+  private updateActivityDetails(day: string): void {
+    const point = this.snapshot?.activity?.find(row => row.day === day);
+    const today = this.snapshot?.today === day;
+    const state = point?.state === 'complete' ? '覆盖达标' : point?.state === 'partial' ? '样本覆盖有限'
+      : today ? '今日累计' : '完整日';
+    const heading = el('p', `${day} 北京时间 · ${state}`);
+    const score = el('strong', point?.value == null ? '暂缺总热度' : `${format(point.value)} / 100`, 'robot-activity-score');
+    const parts = point ? `固定新闻占比 ${format(point.news_share,'%')}（${format(point.news_count)} / ${format(point.news_total)} 条）。平台占比 ${format(point.platform_share,'%')}（${point.platform_count} / ${point.platform_total} 个平台来源有样本）。`
+      : '这一天尚无可计算的固定新闻和平台样本。';
+    this.activityDetails.replaceChildren(heading, score, el('p', parts));
+    if (point?.value == null && point) this.activityDetails.append(el('p','固定新闻和平台两类样本都可用时才计算总热度。'));
+  }
+
+  private selectDay(day: string): void {
+    if (!day || !this.active) return;
+    this.day = day;
+    this.updateActivityDetails(day);
+    this.inspectEvidence?.(day);
+    this.opinion.setDay(day);
   }
 
   private history(data: RobotSnapshot): HTMLElement {
@@ -261,21 +336,20 @@ export class RobotPanel {
     day.setAttribute('aria-label', '追溯日期（北京时间）');
     const point = el('p', undefined, 'robot-point');
     const evidenceHost = el('div');
-    const inspect = (selected: string) => {
-      this.day = selected;
+    this.inspectEvidence = (selected: string) => {
       this.evidenceOffset = 0;
       day.value = selected;
       void this.showEvidence(evidenceHost, selected);
     };
-    day.onchange = () => { if (day.value) inspect(day.value); };
+    day.onchange = () => { if (day.value) this.selectDay(day.value); };
     metric.onchange = () => { this.metric = metric.value as Metric; draw(); };
     scope.onchange = () => { this.scope = scope.value; draw(); };
     zoom.onclick = () => { this.zoom = this.zoom ? 0 : 7; zoom.textContent = this.zoom ? '还原曲线' : '放大近 7 日'; draw(); };
     const canvas = el('canvas');
     canvas.setAttribute('aria-label','趋势图，可用日期输入读取证据');
     this.chartHost.replaceChildren(canvas);
-    const draw = () => this.draw(canvas, point, data, inspect);
-    section.append(ranges, el('div', undefined, 'robot-controls'));
+    const draw = () => this.draw(canvas, point, data, day => this.selectDay(day));
+    section.append(el('p','这里展开总热度下面的单项指标。选同一天查看采集记录，或在 GPT 日报中查看两路共同出处和补充发现。'), ranges, el('div', undefined, 'robot-controls'));
     section.lastElementChild?.append(metric, scope, zoom, day);
     section.append(this.chartHost, point, evidenceHost);
     this.chartObserver = new ResizeObserver(draw);
@@ -299,7 +373,7 @@ export class RobotPanel {
       : this.metric === 'hotlist' ? '多榜公开样本 · 每次观测计 1 ÷ 排名。上方舆情按平台列出覆盖小时。'
       : this.metric === 'commercial' ? '蓝色为专业统计发布，红色为经营报道待核，绿色为企业规划线索。'
       : this.metric === 'tone' ? '蓝色为正向、红色为负向、绿色为中性标题线索。'
-      : ['gdelt','views'].includes(this.metric) ? '外部源按 UTC 归档，日期仅用于观察外部走势。'
+      : ['gdelt','views'].includes(this.metric) ? '外部源按协调世界时归档，日期用于观察该来源的走势。'
       : this.metric === 'technology' ? '蓝色为官方开源版本发布，红色为预印本。'
       : '点击数据点查看当日记录，断线表示未取得可用数据。';
     point.textContent = warning;
@@ -378,7 +452,7 @@ export class RobotPanel {
         : ['technology','commercial'].includes(this.metric) ? 'professional'
       : this.metric === 'denominator' ? 'fixed' : this.metric === 'search' ? 'search' : this.scope;
       const state = data.series?.[pointScope]?.find(row=>row.day===day)?.state;
-      const detail = !['gdelt','views','hotlist'].includes(this.metric) && state ? ' · ' + (SHOW_STATE[state] || state) : '';
+      const detail = !['gdelt','views','hotlist'].includes(this.metric) && state ? ' · ' + (SHOW_STATE[state] || '暂不可用') : '';
       point.textContent = day + ' · ' + (values[index]?.length ? values[index]?.map(v => format(v)).join(' / ') : '缺失') + detail;
     };
     canvas.onpointerleave = () => { point.textContent = warning; };
@@ -413,7 +487,7 @@ export class RobotPanel {
     const list = el('ul', undefined, 'robot-list');
     for (const row of entries) {
       const item = el('li');
-      item.append(link(row.url,row.title), el('small', `${row.name} · ${STAGES[row.stage] || row.stage} · 发布 ${timestamp(row.published)} · 入库 ${timestamp(row.seen)} · 规则 v${row.version}`));
+      item.append(link(row.url,row.title), el('small', `${robotSourceLabel(row.src,row.name)} · ${STAGES[row.stage] || '报道线索'} · 发布 ${timestamp(row.published)} · 入库 ${timestamp(row.seen)} · 规则 v${row.version}`));
       list.append(item);
     }
     container.append(entries.length ? list : el('p','此处暂无可展示的来源记录。'));
@@ -457,7 +531,7 @@ export class RobotPanel {
     const list = el('ul', undefined, 'robot-list');
     for (const item of data.hot_details || []) {
       const row = el('li');
-      row.append(link(item.url,item.title), el('small', `${item.src === 'hn-top' ? 'Hacker News' : item.src === 'baidu-top' ? '百度热搜' : item.name || item.src} · 最高第 ${item.best_rank} 名 · 观测上榜 ${item.hours} 小时段`));
+      row.append(link(item.url,item.title), el('small', `${robotSourceLabel(item.src,item.name || '公开热榜')} · 最高第 ${item.best_rank} 名 · 观测上榜 ${item.hours} 小时段`));
       list.append(row);
     }
     section.append(list, el('p','榜单只记录已观测的公开排名。搜索只计实际返回并核对的条目。'));
@@ -472,7 +546,7 @@ export class RobotPanel {
     const list = el('ul', undefined, 'robot-list');
     for (const source of data.sources || []) {
       const item = el('li');
-      item.append(link(source.url,source.name),el('small',
+      item.append(link(source.url,robotSourceLabel(source.key,source.name)),el('small',
         `${CHANNELS[source.channel] || source.channel} · ${source.cohort === 'fixed' ? '固定样本' : '独立来源'} · ${SHOW_STATE[source.state] || source.state}${source.error ? ' · '+source.error : ''} · 最近成功 ${timestamp(source.last_ok)}`),
       el('small',`有效条目 ${format(source.relevant)} · 已观察条目 ${format(source.seen)} · 7 日检查成功率 ${format(source.success_rate,'%')} · 启用 ${timestamp(source.enabled_at)}`));
       list.append(item);

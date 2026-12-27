@@ -12,6 +12,7 @@ async function main() {
       const page = await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
       const errors = [];
       let selectedRange = null;
+      let selectedReport = null;
       let saved = null;
       page.on('pageerror',e=>errors.push(e.message));
       const point = {day:'2026-12-26',scope:'fixed',state:'live',sample:'fixed-v1',version:1,
@@ -20,6 +21,15 @@ async function main() {
         categories:{'人形机器人':2},companies:{'宇树科技':1},regions:{'美国':2}};
       const evidence = {title:'合成证据与测试链接',url:'https://www.example.com/synthetic',
         published:'2026-12-26T01:00:00Z',seen:'2026-12-26T01:08:00Z',name:'示例来源',stage:'reported',version:1};
+      const activity = [
+        {day:'2026-12-24',value:null,state:'missing',news_share:4,news_count:1,news_total:25,platform_share:null,platform_count:0,platform_total:2},
+        {day:'2026-12-25',value:3.28,state:'partial',news_share:2,news_count:1,news_total:50,platform_share:4.56,platform_count:1,platform_total:2},
+        {day:'2026-12-26',value:6.85,state:'live',news_share:8.7,news_count:2,news_total:23,platform_share:5,platform_count:2,platform_total:2},
+      ];
+      const platformSources = [
+        {key:'hn-top',name:'Hacker News',label:'Hacker News',url:'https://example.com/hn',kind:'hotlist',scope:'公开科技榜'},
+        {key:'github-trending',name:'GitHub Trending',label:'GitHub Trending',url:'https://example.com/github',kind:'popular-list',scope:'公开仓库榜'},
+      ];
       await page.route('http://robots.test/**',async route=>{
         const url = new URL(route.request().url());
         const state = {required:true,authenticated:true};
@@ -28,9 +38,18 @@ async function main() {
           selectedRange = url.searchParams.get('days');
           return route.fulfill({json:{state:'ok',today:'2026-12-26',fixed_version:'fixed-v1',
             fixed_sources:['fixed-0'],version:1,rules:{anchors:[],categories:{},warning:150},growth:{1:null,7:null},
-            series:{fixed:[point],expanded:[point]},today_points:{fixed:point,expanded:point},
+            series:{fixed:[point],expanded:[point]},today_points:{fixed:point,expanded:point},activity,platform_sources:platformSources,
             highlights:[],external:[],hotlist:[],hot_details:[],sources:[{key:'gdelt', name:'GDELT 索引',
               url:'https://www.example.com/index',channel:'database',cohort:'external',error:'HTTP 429',state:'error'}]}});
+        }
+        if (url.pathname === '/api/robots/gpt') {
+          selectedReport = url.searchParams.get('day');
+          return route.fulfill({json:{
+            day:selectedReport || '2026-12-25',days:30,target:'2026-12-25',target_status:{state:'delivered'},status:{state:'delivered'},
+            schedule:{state:'enabled',next:'2026-12-27T00:15:00+00:00'},selected:null,latest:null,versions:[],
+            points:[{day:'2026-12-25',state:'partial',news_count:3,event_count:2,heat:null,heat_reason:'缺少完整固定样本',
+              revision:1,received:'2026-12-26T00:15:40+00:00'}],
+          }});
         }
         if (url.pathname === '/api/robots/evidence') {
           assert.equal(url.searchParams.get('day'),'2026-12-25');
@@ -53,11 +72,21 @@ async function main() {
       await entry.click();
       await page.getByText('今日原始机器人条目').waitFor();
       assert.equal(selectedRange,'30');
+      await page.getByRole('img',{name:'机器人产业总热度曲线，单位分'}).waitFor();
+      assert.equal(await page.locator('.robot-activity-score').textContent(),'6.85 / 100');
+      assert.equal(await page.locator('.robot-opinion-legend').getByText('黑客新闻科技热榜',{exact:true}).count(),4);
+      assert.equal(await page.locator('.robot-opinion-legend').getByText('GitHub Trending',{exact:true}).count(),0);
+      await page.getByText(/GPT 全球机器人产业日更 · 已启用/).waitFor();
+      assert.equal(await page.locator('.robot-gpt-daily-table tbody tr').count(),3);
+      await page.getByRole('button',{name:'查看 2026-12-24 的 GPT 日报和出处'}).click();
+      await page.waitForFunction(()=>document.querySelector('[aria-label="查看报告日期"]')?.value==='2026-12-24');
+      assert.equal(selectedReport,'2026-12-24');
       await page.getByRole('button',{name:'7日',exact:true}).click();
-      await page.waitForFunction(()=>document.querySelector('.robot-controls [aria-pressed="true"]')?.textContent==='7日');
+      await page.getByRole('button',{name:'7日',exact:true,pressed:true}).waitFor();
       assert.equal(selectedRange,'7');
       const date = page.getByLabel('追溯日期（北京时间）');
       await date.fill('2026-12-25');
+      await page.getByText('3.28 / 100',{exact:true}).waitFor();
       await page.getByRole('link',{name:'合成证据与测试链接'}).waitFor();
       assert.equal(await page.getByRole('link',{name:'合成证据与测试链接'}).getAttribute('href'),'https://www.example.com/synthetic');
       await page.getByText('查看 1 个来源').click();

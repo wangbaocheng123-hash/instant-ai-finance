@@ -682,6 +682,33 @@ def _rank_trends(day: str, points: dict, field: str):
             for key, count in latest.most_common(20)}
 
 
+def _activity_series(fixed, snapshots, source_keys, today):
+    """One point per date, using observed proportions in both samples."""
+    by_day = defaultdict(dict)
+    for row in snapshots:
+        if row["src"] in source_keys and row["hours"] > 0 and row["slots"] and row["observations"] is not None:
+            by_day[row["day"]][row["src"]] = row
+
+    points = []
+    for day in sorted(set(fixed) | set(by_day) | {today}):
+        news = fixed.get(day, {})
+        denominator = news.get("denominator") or 0
+        news_share = news.get("share") if denominator > 0 else None
+        platforms = by_day.get(day, {})
+        platform_share = (sum(100 * row["observations"] / row["slots"] for row in platforms.values())
+                          / len(platforms) if platforms else None)
+        value = round((news_share + platform_share) / 2, 2) if news_share is not None and platform_share is not None else None
+        complete = (news.get("state") == "complete" and len(platforms) == len(source_keys)
+                    and all(row["hours"] >= 20 for row in platforms.values()))
+        state = ("missing" if value is None else "live" if day == today else "complete" if complete else "partial")
+        points.append({"day": day, "value": value, "state": state, "news_share": news_share,
+                       "news_count": news.get("effective") if news_share is not None else None,
+                       "news_total": denominator if news_share is not None else None,
+                       "platform_share": round(platform_share, 4) if platform_share is not None else None,
+                       "platform_count": len(platforms), "platform_total": len(source_keys)})
+    return points
+
+
 def view(days: int, *, path=None, now=None):
     now = now or datetime.now(UTC)
     today = day_of(now)
@@ -785,7 +812,9 @@ def view(days: int, *, path=None, now=None):
         last_tick = metadata.get("last_tick")
         state = ("starting" if not last_tick else "stale"
                  if now - datetime.fromisoformat(last_tick) > timedelta(minutes=45) else "ok")
-        return {"state": state, "today": today,
+        activity = _activity_series({day: point for day, point in fixed.items() if day >= start},
+                                    hot_platforms, {feed["key"] for feed in platform_sources}, today)
+        return {"state": state, "today": today, "activity": activity,
                 "started": metadata.get("started"), "last_tick": metadata.get("last_tick"),
                 "fixed_version": FIXED_VERSION, "fixed_sources": sorted(FIXED_KEYS),
                 "version": version, "rules": rules, "rule_history": rule_history,

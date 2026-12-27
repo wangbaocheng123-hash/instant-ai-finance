@@ -923,6 +923,10 @@ img { display: block; }
 .robot-section { border: 1px solid #dee7ee; border-radius: 9px; margin-bottom: 12px; padding: 12px; background: #fff; }
 .robot-section h3 { margin: 0 0 8px; font-size: 17px; }
 .robot-section h4 { margin: 8px 0 5px; }
+.robot-activity-score { display: block; color: #1e5fad; font-size: clamp(23px, 4vw, 38px); line-height: 1.15; }
+.robot-gpt-daily-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.robot-gpt-daily-table th, .robot-gpt-daily-table td { padding: 6px 4px; border-bottom: 1px solid #dee7ee; vertical-align: top; text-align: left; }
+.robot-gpt-daily-table small { display: block; color: #52637b; font-size: 11px; }
 .robot-section p { margin: 8px 0; font-size: 13px; line-height: 1.5; }
 .robot-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%), 1fr)); gap: 8px; }
 .robot-card { background: #eef6f8; border-radius: 6px; padding: 10px; }

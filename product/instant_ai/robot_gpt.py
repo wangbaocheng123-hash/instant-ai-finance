@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+import subprocess
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -509,6 +510,37 @@ def _cross(report, now):
             "gpt_only": [gpt[url] for url in gpt_only[:20]], "own_only": [own[url] for url in own_only[:20]]}
 
 
+def _schedule():
+    """Read the existing timer without creating jobs or requiring elevated privileges."""
+    default = {"state": "unknown", "next": None}
+    if not Path("/run/systemd/system").is_dir():
+        return default
+    try:
+        result = subprocess.run(
+            ["/usr/bin/systemctl", "show", "instant-ai-robot-gpt.timer", "-p", "LoadState",
+             "-p", "ActiveState", "-p", "UnitFileState", "-p", "NextElapseUSecRealtime"],
+            capture_output=True, text=True, timeout=2, env={**os.environ, "TZ": "UTC", "LC_ALL": "C"})
+    except (OSError, subprocess.TimeoutExpired):
+        return default
+    if result.returncode:
+        return default
+    fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if fields.get("LoadState") == "not-found":
+        return {"state": "inactive", "next": None}
+    if fields.get("LoadState") != "loaded":
+        return default
+    if fields.get("ActiveState") != "active":
+        return {"state": "inactive", "next": None}
+    next_run = None
+    try:
+        next_run = datetime.strptime(fields.get("NextElapseUSecRealtime", ""), "%a %Y-%m-%d %H:%M:%S %Z")
+        next_run = next_run.replace(tzinfo=UTC).isoformat()
+    except ValueError:
+        pass
+    enabled = fields.get("UnitFileState") in {"enabled", "enabled-runtime"}
+    return {"state": "enabled" if enabled else "active", "next": next_run}
+
+
 def view(days=30, focus=None, revision=None, now=None):
     now = (now or datetime.now(UTC)).astimezone(UTC)
     _require(type(days) is int and 1 <= days <= 1460, "历史范围无效")
@@ -522,7 +554,7 @@ def view(days=30, focus=None, revision=None, now=None):
             WHERE coverage!='unavailable' ORDER BY day DESC,revision DESC LIMIT 1""").fetchone() if db else None
         focus = focus or (latest["day"] if latest else target)
         first = date.fromordinal(max(1, min(first_day, date.fromisoformat(focus)).toordinal() - 28))
-        report_rows = db.execute("""SELECT r.day,r.revision,r.sample FROM gpt_reports r WHERE r.day>=? AND revision=(
+        report_rows = db.execute("""SELECT r.day,r.revision,r.received,r.sample FROM gpt_reports r WHERE r.day>=? AND revision=(
             SELECT max(revision) FROM gpt_reports v WHERE v.day=r.day AND v.coverage!='unavailable')
             ORDER BY day""", (first.isoformat(),)).fetchall() if db else []
         versions = db.execute("""SELECT revision,received,coverage AS state FROM gpt_reports
@@ -537,9 +569,16 @@ def view(days=30, focus=None, revision=None, now=None):
         day_status = _job_status(_job(db, focus), now, focus <= target and (focus < target or due))
 
     samples = {row["day"]: json.loads(row["sample"]) for row in report_rows}
-    points = [{"day": day, "state": item["state"], "news_count": item["news_count"],
-               "heat": _derive(day, samples)["heat"]["value"]}
-              for day, item in samples.items() if day >= first_day.isoformat()]
+    points = []
+    for row in report_rows:
+        day = row["day"]
+        if day < first_day.isoformat():
+            continue
+        item = samples[day]
+        heat = _derive(day, samples)["heat"]
+        points.append({"day": day, "state": item["state"], "news_count": item["news_count"],
+                       "event_count": item["event_count"], "heat": heat["value"], "heat_reason": heat["reason"],
+                       "received": row["received"], "revision": row["revision"]})
     report = json.loads(selected["body"]) if selected else None
     metrics = None
     if report:
@@ -556,6 +595,7 @@ def view(days=30, focus=None, revision=None, now=None):
         except (sqlite3.DatabaseError, ValueError):
             cross_unavailable = True
     return {"target": target, "target_status": target_status, "status": day_status, "day": focus, "days": days,
+            "schedule": _schedule(),
             "latest": dict(latest) if latest else None, "selected": report, "metrics": metrics, "points": points,
             "versions": [dict(row) for row in versions], "revision": selected["revision"] if selected else None,
             "current_revision": current_revision,

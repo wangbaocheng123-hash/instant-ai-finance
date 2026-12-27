@@ -1,16 +1,19 @@
 import { instantApi } from './api.js';
+import type { RobotActivityPoint } from './RobotPanel.js';
 
 type Metric = { value: number | null; reason: string | null };
 type Link = { title: string; url: string };
 type Source = Link & { id: string; published_at: string | null; kind: string };
 type Job = { state: string; updated: string | null; message: string | null; attempts?: number };
-type DayPoint = { day: string; news_count: number | null; heat: number | null; state: string };
+type DayPoint = { day: string; news_count: number | null; event_count?: number | null; heat: number | null;
+  heat_reason?: string | null; received?: string; revision?: number; state: string };
 
 export interface RobotGptSnapshot {
   day: string;
   days: number;
   target: string;
   target_status: Job;
+  schedule?: { state: 'enabled' | 'active' | 'inactive' | 'unknown'; next: string | null };
   status: Job;
   latest: { day: string; received: string; revision: number } | null;
   revision: number | null;
@@ -94,6 +97,8 @@ export class RobotGptPanel {
   readonly element = el('section', undefined, 'robot-section robot-gpt');
   private readonly content = el('div', undefined, 'robot-gpt-content');
   private readonly status = el('p', '正在读取 GPT 监测状态。');
+  private readonly scheduleStatus = el('p', '正在读取日更定时状态。');
+  private readonly recent = el('div', undefined, 'robot-gpt-recent');
   private readonly detail = el('div');
   private readonly calendar = el('input');
   private readonly range = el('select');
@@ -103,6 +108,7 @@ export class RobotGptPanel {
   private selectedVersion?: number;
   private metric: 'heat' | 'news_count' = 'heat';
   private observer?: ResizeObserver;
+  private activity = new Map<string, RobotActivityPoint>();
 
   constructor() {
     this.calendar.type = 'date';
@@ -119,7 +125,7 @@ export class RobotGptPanel {
     this.status.setAttribute('role', 'status');
     const tools = el('div', undefined, 'robot-controls');
     tools.append(this.calendar, this.range, button('刷新状态', () => void this.refresh()));
-    this.content.append(this.status, tools, this.detail);
+    this.content.append(this.scheduleStatus, this.status, this.recent, tools, this.detail);
     this.element.append(el('h3', 'GPT 全球产业信息监测'), this.content);
   }
 
@@ -143,7 +149,11 @@ export class RobotGptPanel {
     }
   }
 
-  private openDay(day?: string): void {
+  setActivity(points: RobotActivityPoint[]): void {
+    this.activity = new Map(points.map(point => [point.day, point]));
+  }
+
+  openDay(day?: string): void {
     this.selectedDay = day;
     this.selectedVersion = undefined;
     void this.refresh();
@@ -156,6 +166,10 @@ export class RobotGptPanel {
     const target = data.target_status;
     const last = data.latest ? `最近有效报告 ${data.latest.day}，收到于北京时间 ${timeLabel(data.latest.received)}。` : '正在等待首份有效报告。';
     this.status.textContent = `${data.target} 最近完整自然日 · ${states[target.state] ?? target.state}${target.message ? `（${target.message}）` : ''}。${last}`;
+    const schedule = data.schedule;
+    const scheduleLabels = {enabled:'已启用', active:'当前运行，开机启用待核实', inactive:'未运行', unknown:'暂无法核实服务器定时状态'};
+    this.scheduleStatus.textContent = `GPT 全球机器人产业日更 · ${scheduleLabels[schedule?.state ?? 'unknown']} · 每天北京时间 08:15 统计上一完整日${schedule?.next ? ` · 下次 ${timeLabel(schedule.next)}` : ''}`;
+    this.recent.replaceChildren(this.recentDays(data));
     const controls = el('div', undefined, 'robot-controls');
     const submitted = button('请求更新所选日期', () => void this.queue(submitted, data.day));
     const feedback = el('span');
@@ -184,6 +198,46 @@ export class RobotGptPanel {
     if (data.selected && data.metrics) this.detail.append(this.report(data));
     else this.detail.append(el('p', '所选日期暂无可查看的报告。'));
     this.detail.append(this.chart(data));
+  }
+
+  private recentDays(data: RobotGptSnapshot): HTMLElement {
+    const block = el('section');
+    block.append(el('h4', '最近三个完整日'));
+    const table = el('table', undefined, 'robot-gpt-daily-table');
+    const head = table.createTHead().insertRow();
+    for (const label of ['日期', '即时 AI 总热度', 'GPT 报道／事件', 'GPT 相对热度']) {
+      const cell = el('th', label);
+      cell.scope = 'col';
+      head.append(cell);
+    }
+    const points = new Map(data.points.map(point => [point.day, point]));
+    const target = Date.parse(`${data.target}T00:00:00Z`);
+    const body = table.createTBody();
+    for (const offset of [0, 1, 2]) {
+      const day = new Date(target - offset * 86_400_000).toISOString().slice(0, 10);
+      const point = points.get(day);
+      const own = this.activity.get(day);
+      const row = body.insertRow();
+      const entry = button(day.slice(5), () => this.openDay(day));
+      entry.setAttribute('aria-label', `查看 ${day} 的 GPT 日报和出处`);
+      entry.setAttribute('aria-pressed', String(day === data.day));
+      row.insertCell().append(entry);
+      const autonomous = row.insertCell();
+      autonomous.textContent = own?.value == null ? '—' : display(own.value, ' 分');
+      if (own?.value == null && own?.news_share != null) {
+        autonomous.append(el('small', `固定新闻 ${display(own.news_share, '%')}`));
+      }
+      const evidence = row.insertCell();
+      if (point) {
+        evidence.append(el('span', `${display(point.news_count)}／${display(point.event_count ?? null)}`));
+        if (point.revision) evidence.append(el('small', `第 ${point.revision} 版${point.received ? ` · ${timeLabel(point.received)}入库` : ''}`));
+      } else evidence.textContent = '暂无日报';
+      const heat = row.insertCell();
+      heat.textContent = display(point?.heat ?? null);
+      if (point?.heat_reason) heat.title = point.heat_reason;
+    }
+    block.append(table, el('p', '即时 AI 总热度来自固定新闻和平台快照。GPT 报道与事件数用于补充线索，同一出处可在当日日报里比对。GPT 相对热度需要完整固定样本与历史基线，缺数用横线显示。'));
+    return block;
   }
 
   private async queue(control: HTMLButtonElement, day: string): Promise<void> {
@@ -235,7 +289,7 @@ export class RobotGptPanel {
       if (!events.length) continue;
       const group = el('div');
       for (const event of events) {
-        const status: Record<string, string> = { confirmed: 'GPT 核对出处', announced: '官方或企业公布', unverified: '待核实' };
+        const status: Record<string, string> = { confirmed: 'GPT 核对出处', announced: '已报道或公布', unverified: '待核实' };
         group.append(el('h5', `${event.title} · ${status[event.status]}${data.cross?.events_with_shared_source.includes(event.id) ? ' · 自主采集含同一出处' : ''}`), el('p', event.summary),
           links(event.source_ids.flatMap(id => byId.get(id) ?? [])));
       }
