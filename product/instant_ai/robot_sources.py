@@ -38,6 +38,8 @@ FEEDS = (
          "public", "fixed", "en", "美国", 30),
     Feed("open-robotics", "Open Robotics 社区", "https://discourse.openrobotics.org/latest.rss",
          "public", "expanded", "en", "", 60),
+    Feed("automationspraxis-de", "Automationspraxis 德语产业新闻",
+         "https://automationspraxis.industrie.de/feed/", "public", "expanded", "de", "德国", 120),
     Feed("ifr-press", "国际机器人联合会 IFR 公开新闻稿", "https://ifr.org/ifr-press-releases/",
          "professional", "professional", "en", "德国", 1440, "ifr"),
     Feed("arxiv-robotics", "arXiv Robotics 论文", "https://rss.arxiv.org/rss/cs.RO",
@@ -48,6 +50,8 @@ FEEDS = (
          "professional", "professional", "en", "", 1440, "github"),
     Feed("hn-top", "Hacker News 科技热榜前 12", "https://hacker-news.firebaseio.com/v0/topstories.json",
          "hotlist", "external", "en", "", 60, "hn"),
+    Feed("baidu-top", "百度实时热搜前 50", "https://top.baidu.com/board?tab=realtime",
+         "hotlist", "external", "zh", "中国", 60, "baidu"),
     Feed("bluesky-top", "Bluesky 公共热榜前 12", "https://public.api.bsky.app/xrpc/app.bsky.unspecced.getTrendingTopics?limit=12",
          "hotlist", "external", "多语言", "", 60, "bluesky"),
     Feed("hn-search", "HN 搜索机器人相关讨论",
@@ -213,6 +217,28 @@ def read_bluesky(body: bytes):
         else:
             raise ValueError("invalid Bluesky topic URL")
     return result
+
+
+def read_baidu_hotlist(body: bytes) -> list[tuple[int, str, str, str]]:
+    match = re.search(r"<!--s-data:(.*?)-->", body.decode("utf-8"), re.S)
+    if not match:
+        raise ValueError("Baidu ranking payload missing")
+    cards = json.loads(match[1])["data"]["cards"]
+    rows = next((card["content"] for card in cards if card.get("component") == "rankList"), [])
+    if not isinstance(rows, list) or not 12 <= len(rows) <= 65:
+        raise ValueError("invalid Baidu ranking rows")
+    result = {}
+    for row in rows:
+        if row.get("isTop"):
+            continue
+        rank = row["index"]
+        title = clean_text(row["word"])[:300]
+        if type(rank) is not int or not 0 <= rank < 50 or not title or rank in result:
+            continue
+        result[rank] = (rank + 1, title, title, "https://www.baidu.com/s?" + urlencode({"wd": title}))
+    if len(result) != 50:
+        raise ValueError("Baidu top ranks unavailable")
+    return [result[rank] for rank in sorted(result)]
 
 
 def read_hotlist(body: bytes, host: str, getter) -> list[tuple[int, int, str, str]]:

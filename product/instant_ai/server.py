@@ -1194,6 +1194,13 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
                 self._json(robot_monitor.view(int(query.get("days", ["30"])[0])))
             except ValueError as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+        elif path == "/api/robots/opinion/evidence":
+            try:
+                self._json(robot_monitor.opinion_evidence(query.get("day", [""])[0]))
+            except ValueError as error:
+                self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+            except sqlite3.OperationalError:
+                self._json({"error": "舆情来源暂不可读"}, HTTPStatus.SERVICE_UNAVAILABLE)
         elif path == "/api/robots/gpt":
             try:
                 version = query.get("revision", [None])[0]

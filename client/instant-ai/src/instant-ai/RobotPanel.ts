@@ -1,3 +1,4 @@
+import { RobotOpinionPanel, type OpinionSnapshot, type PlatformHotDay } from "./RobotOpinionPanel.js";
 import { RobotGptPanel } from "./RobotGptPanel.js";
 import { instantApi } from './api.js';
 
@@ -71,6 +72,8 @@ export interface RobotSnapshot {
   series?: Record<string, DatePoint[]>;
   external?: Array<{ src: string; day: string; metric: string; value: number; seen: string; url: string }>;
   hotlist?: Array<{ day: string; score: number; hours: number; observations: number; topics: number; best_rank: number | null }>;
+  hot_platforms?: PlatformHotDay[];
+  opinion?: OpinionSnapshot;
   hot_details?: Array<{ src: string; title: string; url: string; best_rank: number; hours: number }>;
   sources?: Source[];
   highlights?: Evidence[];
@@ -80,11 +83,13 @@ export interface RobotSnapshot {
   heat_alert?: { day: string; heat: number; baseline: number; threshold: number } | null;
 }
 export interface RobotEvidencePage { items: Evidence[]; total: number; offset?: number }
-type Metric = 'raw' | 'effective' | 'events' | 'share' | 'heat' | 'hotlist' | 'technology' | 'commercial' | 'tone' | 'gdelt' | 'views';
+type Metric = 'raw' | 'effective' | 'events' | 'spread' | 'denominator' | 'risks' | 'search' | 'share' | 'heat' | 'hotlist' | 'technology' | 'commercial' | 'tone' | 'gdelt' | 'views';
 
 const METRICS: [Metric, string][] = [
   ['raw','原始条目'], ['effective','有效信息'], ['events','事件估计'], ['share','报道占比 %'], ['heat','相对热度'],
-  ['hotlist','科技热榜'], ['technology','技术发布'], ['commercial','产业经营数据发布'], ['tone','倾向线索'],
+  ['hotlist','科技热榜'], ['spread','新闻传播出处'], ['denominator','固定样本全部报道'],
+  ['technology','开源发布与论文'], ['commercial','产业经营进展'], ['tone','倾向线索'],
+  ['risks','风险线索'], ['search','主动检索线索'],
   ['gdelt','GDELT'], ['views','维基百科阅读量'],
 ];
 const RANGES: [number,string][] = [[7,'7日'],[20,'20日'],[30,'30日'],[90,'90日'],[182,'半年'],[365,'一年'],[0,'全部']];
@@ -123,6 +128,7 @@ export class RobotPanel {
   private readonly badge = el('span', '等待采集', 'panel-count');
   private readonly chartHost = el('div', undefined, 'robot-chart');
   private readonly gpt = new RobotGptPanel();
+  private readonly opinion = new RobotOpinionPanel();
   private active = false;
   private range = 30;
   private metric: Metric = 'effective';
@@ -151,7 +157,10 @@ export class RobotPanel {
     this.active = active;
     this.element.hidden = !active;
     this.element.classList.toggle('is-active', active);
-    if (!active) this.gpt.show(false);
+    if (!active) {
+      this.gpt.show(false);
+      this.opinion.hide();
+    }
     if (!active) this.chartObserver?.disconnect();
     else void this.refresh();
   }
@@ -215,7 +224,8 @@ export class RobotPanel {
     }
     overview.append(cards, el('p', `完整日窗口增长率 · 昨日 ${format(data.growth?.['1'],'%')} · 7日 ${format(data.growth?.['7'],'%')} · 20日 ${format(data.growth?.['20'],'%')} · 30日 ${format(data.growth?.['30'],'%')}`),
       el('p','固定样本初期为英文媒体。报道占比 = 去重机器人报道 ÷ 同样本全部去重报道。热度以此前 28 个覆盖达标的完整日为 100，低基数或口径变更时留空。'));
-    this.body.append(overview, this.history(data), this.gpt.element, this.rankings(data), this.alerts(data), this.sources(data), this.market(), this.rules(data));
+    this.opinion.render(data, this.range, range => { this.range = range; this.zoom = 0; void this.refresh(true); });
+    this.body.append(this.opinion.element, overview, this.history(data), this.gpt.element, this.rankings(data), this.alerts(data), this.sources(data), this.market(), this.rules(data));
     this.gpt.show(true);
   }
 
@@ -283,21 +293,29 @@ export class RobotPanel {
     ctx.setTransform(pixel,0,0,pixel,0,0);
     const colors = ['#2463bd','#b64b42','#388171'];
     const warning = this.metric === 'heat' ? '相对热度只使用固定样本和完整可比日。'
-      : this.metric === 'hotlist' ? 'Hacker News 与 Bluesky 前 12 名 · 每次观测计 1 ÷ 排名，按北京时间日汇总。覆盖不齐须对照来源状态。'
-      : this.metric === 'commercial' ? '国际机器人联合会公开产业经营统计发布数。企业经营报道待核，单独列示。'
+      : this.metric === 'hotlist' ? '多榜公开样本 · 每次观测计 1 ÷ 排名。上方舆情按平台列出覆盖小时。'
+      : this.metric === 'commercial' ? '蓝色为专业统计发布，红色为经营报道待核，绿色为企业规划线索。'
       : this.metric === 'tone' ? '蓝色为正向、红色为负向、绿色为中性标题线索。'
       : ['gdelt','views'].includes(this.metric) ? '外部源按 UTC 归档，日期仅用于观察外部走势。'
-      : this.metric === 'technology' ? '官方开源版本发布数，预印本不计入。'
+      : this.metric === 'technology' ? '蓝色为官方开源版本发布，红色为预印本。'
       : '点击数据点查看当日记录，断线表示未取得可用数据。';
     point.textContent = warning;
     const lines = new Map<string, Array<number | null>>();
-    for (const row of data.series?.[this.metric === 'heat' ? 'fixed' : ['technology','commercial'].includes(this.metric) ? 'professional' : this.scope] || []) {
+    const expanded = new Map((data.series?.expanded ?? []).map(row => [row.day, row]));
+    for (const row of data.series?.[this.metric === 'heat' ? 'fixed' : ['technology','commercial'].includes(this.metric) ? 'professional'
+      : this.metric === 'denominator' ? 'fixed' : this.metric === 'search' ? 'search' : this.scope] || []) {
       const value: Record<string, Array<number | null>> = {
         raw:[row.raw],effective:[row.effective],events:[row.events],share:[row.state === 'partial' ? null : row.share],
-        heat:[row.heat ?? null],technology:[row.verified_releases],commercial:[row.verified_industry_reports],
-        tone:[row.positive,row.negative,row.neutral],
+        heat:[row.heat ?? null],technology:[row.verified_releases,row.preprints],
+        commercial:[row.verified_industry_reports, expanded.get(row.day)?.commercial_claims ?? null,
+          expanded.get(row.day)?.expectations ?? null],
+        tone:[row.positive,row.negative,row.neutral],spread:[row.spread],denominator:[row.denominator],
+        risks:[row.risk],search:[row.effective],
       };
       if (value[this.metric]) lines.set(row.day,value[this.metric]!);
+    }
+    if (this.metric === 'commercial') for (const row of data.series?.expanded ?? []) {
+      if (!lines.has(row.day)) lines.set(row.day, [null, row.commercial_claims, row.expectations]);
     }
     if (this.metric === 'hotlist') for (const row of data.hotlist || []) lines.set(row.day,[row.score]);
     if (this.metric === 'gdelt' || this.metric === 'views') {
@@ -330,7 +348,7 @@ export class RobotPanel {
       ctx.beginPath(); ctx.moveTo(left,y(value)); ctx.lineTo(left+plotWidth,y(value)); ctx.stroke();
       ctx.fillText(format(value), 0, y(value) + 3, left - 3);
     }
-    for (let series = 0; series < (this.metric === 'tone' ? 3 : 1); series++) {
+    for (let series = 0; series < (['tone','commercial'].includes(this.metric) ? 3 : this.metric === 'technology' ? 2 : 1); series++) {
       const drawColor = colors[series]!;
       ctx.strokeStyle = drawColor;
       ctx.fillStyle = drawColor;
@@ -354,7 +372,8 @@ export class RobotPanel {
       const index = indexAt(event);
       const day = dates[index];
       const pointScope = this.metric === 'heat' ? 'fixed'
-        : ['technology','commercial'].includes(this.metric) ? 'professional' : this.scope;
+        : ['technology','commercial'].includes(this.metric) ? 'professional'
+      : this.metric === 'denominator' ? 'fixed' : this.metric === 'search' ? 'search' : this.scope;
       const state = data.series?.[pointScope]?.find(row=>row.day===day)?.state;
       const detail = !['gdelt','views','hotlist'].includes(this.metric) && state ? ' · ' + (SHOW_STATE[state] || state) : '';
       point.textContent = day + ' · ' + (values[index]?.length ? values[index]?.map(v => format(v)).join(' / ') : '缺失') + detail;
@@ -435,7 +454,7 @@ export class RobotPanel {
     const list = el('ul', undefined, 'robot-list');
     for (const item of data.hot_details || []) {
       const row = el('li');
-      row.append(link(item.url,item.title), el('small', `${item.src === 'hn-top' ? 'Hacker News' : 'Bluesky'} · 最高第 ${item.best_rank} 名 · 观测上榜 ${item.hours} 小时段`));
+      row.append(link(item.url,item.title), el('small', `${item.src === 'hn-top' ? 'Hacker News' : item.src === 'baidu-top' ? '百度热搜' : 'Bluesky'} · 最高第 ${item.best_rank} 名 · 观测上榜 ${item.hours} 小时段`));
       list.append(row);
     }
     section.append(list, el('p','榜单只记录已观测的公开排名。搜索只计实际返回并核对的条目。'));

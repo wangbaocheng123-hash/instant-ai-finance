@@ -1,5 +1,5 @@
 {
-  "anchor": "机器人|機器人|具身智能|ロボット|具身知能|로봇|휴머노이드|피지컬 AI|physical ai|embodied (?:ai|intelligence)|robot(?:s|ics|ers?|ik)?|humanoids?|industrieroboter|serviceroboter|automatisierungsroboter",
+  "anchor": "机器人|機器人|具身智能|ロボット|具身知能|로봇|휴머노이드|피지컬 AI|physical ai|embodied (?:ai|intelligence)|robot(?:s|ics|ers?|ik(?:jahr)?)?|humanoids?|humanoide(?:r|n)? roboter|industrieroboter|serviceroboter|automatisierungsroboter",
   "categories": {
     "人形机器人": "人形机器人|仿人机器人|humanoid|ヒューマノイド|人型ロボット|휴머노이드|humanoide",
     "工业机器人": "工业机器人|工业机械臂|industrial robot|robotic arm|産業用ロボット|산업용 로봇|industrieroboter",
