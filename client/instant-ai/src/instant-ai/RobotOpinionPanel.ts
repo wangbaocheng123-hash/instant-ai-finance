@@ -96,7 +96,11 @@ export class RobotOpinionPanel {
     rangeControl.value = String(range);
     rangeControl.onchange = () => setRange(Number(rangeControl.value));
     const controls = el('div', undefined, 'robot-controls');
-    controls.append(this.dateInput, rangeControl);
+    const inspect = el('button', '查看当日明细');
+    inspect.type = 'button';
+    inspect.onclick = () => this.revealDay();
+    this.details.tabIndex = -1;
+    controls.append(this.dateInput, rangeControl, inspect);
     const grid = el('div', undefined, 'robot-opinion-charts');
     const discussionLines = (key: 'posts' | 'replies') => platforms.map(platform => ({
       label: platform.name,
@@ -143,6 +147,11 @@ export class RobotOpinionPanel {
     this.dateInput.value = day;
     this.showDay();
     if (this.evidenceDay !== day) void this.loadEvidence();
+  }
+
+  private revealDay(): void {
+    this.details.scrollIntoView({ block: 'nearest' });
+    this.details.focus({ preventScroll: true });
   }
 
   private showDay(): void {
@@ -289,7 +298,10 @@ export class RobotOpinionPanel {
         const day = pick(event);
         selection.textContent = `${day} · ${lines.map(line => `${line.label} ${fmt(line.values.get(day)?.value)}`).join(' / ')}`;
       };
-      canvas.onclick = (event) => this.select(pick(event));
+      canvas.onclick = (event) => {
+        this.select(pick(event));
+        this.revealDay();
+      };
     }
     const observer = new ResizeObserver(draw);
     observer.observe(canvas);
