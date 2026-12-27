@@ -14,7 +14,7 @@ export interface OpinionSnapshot {
 }
 type SnapshotKind = 'hotlist' | 'popular-list' | 'trending-search';
 export interface SnapshotSource {
-  key: string; name: string; label: string; url: string; composite?: boolean; kind: SnapshotKind; scope: string; region: string;
+  key: string; name: string; label: string; url: string; composite?: boolean; composite_from?: string|null; kind: SnapshotKind; scope: string; region: string;
   state: string | null; error: string | null; checked: string | null; last_ok: string | null;
 }
 export interface RestrictedPlatform { key: string; name: string; url: string; reason: string }
@@ -25,6 +25,7 @@ export interface YoutubeSnapshot {
   }> }>;
 }
 export interface PlatformHotDay {
+  samples?: number|null; last_sample?: string|null;
   src: string; kind: SnapshotKind; day: string; checks: number; hours: number; slots: number | null;
   topics: number | null; observations: number | null; score: number | null; best_rank: number | null;
 }
@@ -35,7 +36,7 @@ export interface OpinionEvidence {
     source: string; issue: string | null;
     examples: { kind: 'post' | 'reply'; stamp: number; title: string; url: string }[];
   }>;
-  ranked: Array<{ src: string; name: string; title: string; url: string; kind: SnapshotKind; best_rank: number | null; hours: number }>;
+  ranked: Array<{ peak_heat?: number|null; src: string; name: string; title: string; url: string; kind: SnapshotKind; best_rank: number | null; hours: number }>;
 }
 
 type Point = { value: number; partial: boolean };
@@ -167,7 +168,7 @@ export class RobotOpinionPanel {
       this.chart('逐日机器人新闻占比', '%', plotDates, fixedNews),
     );
     const ordered = this.snapshotGroup('平台热榜', 'hotlist',
-      '机器人榜位占比用匹配条目数除以实际读到的榜位。排名热度按 1 ÷ 名次加权，再除以成功观测小时。',
+      '机器人榜位占比用匹配条目数除以实际读到的榜位。排名热度按 1 ÷ 名次加权，同一小时内多期先取平均，再按成功小时平均。',
       this.chart('逐日上榜话题数', '个', plotDates, snapshotLines('hotlist', 'topics')),
       this.chart('逐日上榜观测次数', '次', plotDates, snapshotLines('hotlist', 'observations')),
       this.chart('逐日排名热度（每观测小时）', '分／小时', plotDates, snapshotLines('hotlist', 'score')),

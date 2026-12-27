@@ -268,7 +268,7 @@ def _board_data(value,key,now):
     board=next((b for b in value.get("boards",[]) if isinstance(b,dict) and b.get("platform")==platform),{})
     if "限流" in str(board.get("error","")) or "429" in str(board.get("error","")):
         raise Unavailable("上游报告限流 · 缺采")
-    if not board.get("ok"):
+    if board.get("ok") is not True:
         raise Unavailable("上游未提供本平台榜单")
     when=stamp(board["fetched_at"])
     if not 0<=now-when<=7200:
@@ -283,7 +283,14 @@ def _board_data(value,key,now):
             continue
         title=clean_text(entry["title"])[:200]
         if title:
-            rows.append((title,url,int(entry["rank"])))
+            rank=entry["rank"]
+            if not str(rank).isascii() or not str(rank).isdecimal() or not 1 <= int(rank) <= 100:
+                raise Unavailable("榜位异常 · 缺采")
+            rows.append((title,url,int(rank)))
+    if key == "douyin_hot" and len(rows) != len(board["items"]):
+        raise Unavailable("抖音热榜含无效条目 · 缺采")
+    if len({row[2] for row in rows}) != len(rows) or len({row[1] for row in rows}) != len(rows):
+        raise Unavailable("重复榜位或链接 · 缺采")
     if not rows:
         raise Unavailable("没有可核验的榜位")
     return when,rows
@@ -349,6 +356,9 @@ def boards(monitor,job,keys):
                     note="榜单观察时间不在本次查询时段"
                 status,when="failed",0
             db.execute("REPLACE INTO platform_results VALUES(?,?,?,?,?)",(job["id"],key,status,note,when))
+    # The scheduled probe has no query-completion callback. Project after releasing the write lock.
+    if request and job is None:
+        monitor._notify_news()
 
 
 def board_view(db,job,key):

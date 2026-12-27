@@ -10,7 +10,7 @@ const fmt = (value?:number|null) => value == null ? '—' : value.toLocaleString
 const source = (url:string, label:string) => /^https?:\/\//i.test(url)
   ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>` : esc(label);
 type Reading = number | undefined | null;
-type Trace = { day:string; values:Reading[]; incomplete:boolean[] };
+type Trace = { day:string; cohort?:string; values:Reading[]; incomplete:boolean[] };
 
 function timeline(data:RobotSnapshot, range:number):Trace[] {
   const heat = new Map(data.activity?.map(p=>[p.day,p]));
@@ -30,7 +30,7 @@ function timeline(data:RobotSnapshot, range:number):Trace[] {
   return Array.from({length:count}, (_, i) => {
     const day = new Date(end - (count-i-1)*DAY).toISOString().slice(0,10);
     const a = heat.get(day), n = news.get(day), h = hot.get(day), d = discussion.get(day);
-    return {day, values:[a?.value,n?.effective,h?.topics,d?.total],
+    return {day, cohort:a?.cohort, values:[a?.value,n?.effective,h?.topics,d?.total],
       incomplete:[a?.state !== 'complete', n?.state !== 'complete' && n?.state !== 'observed', day === data.today || !!h?.partial,
         d?.complete !== data.opinion?.platforms.length]};
   });
@@ -94,6 +94,8 @@ function draw(canvas:HTMLCanvasElement, rows:Trace[], metric:number, selected:nu
       previous=-1;
       return;
     }
+    // Never draw a move across a change in the platform sample.
+    if(metric===0 && previous>=0 && rows[previous]!.cohort!==rows[i]!.cohort)previous=-1;
     const partial = rows[i]!.incomplete[metric];
     if(previous>=0){
       const before = y(values[previous]!);
@@ -257,12 +259,42 @@ export class RobotOverview {
     ];
     const note=this.get('.ro-note');
     const expanded=note.querySelector('details')?.open;
+    const since=this.snapshot.platform_sources?.find(s=>s.key==='douyin_hot')?.composite_from;
+    const scope=since?esc(since)+' 起纳入抖音热榜，之前的分值沿用旧范围。跨口径不连线。':'';
     note.innerHTML=`<details ${expanded?'open':''}><summary>${sparse?'综合热度不足两天 · ':''}${notes[this.metric]} <b>口径</b></summary>
-      <p>综合热度 = 固定新闻占比 × 50% + 平台平均占比 × 50%。固定新闻为 CNBC 两路与 IEEE Spectrum，机器人报道 ${fmt(p?.news_count)} / ${fmt(p?.news_total)} 篇。平台覆盖 ${fmt(p?.platform_count)} / ${fmt(p?.platform_total)}，各自按匹配条目除以观测位置后等权平均。第三方热榜、定向检索和博主观点单独统计。</p>
+      <p>综合热度 = 固定新闻占比 × 50% + 平台平均占比 × 50%。固定新闻为 CNBC 两路与 IEEE Spectrum，机器人报道 ${fmt(p?.news_count)} / ${fmt(p?.news_total)} 篇。平台覆盖 ${fmt(p?.platform_count)} / ${fmt(p?.platform_total)}，各自按匹配条目除以观测位置后等权平均。${scope}抖音按第三方公开榜位计量。微博、小红书补充榜、定向检索和博主观点单独统计。</p>
       <p>灰柱按右轴展示去重后的扩展新闻篇数，含题材抓取中匹配机器人的报道，不改变蓝线权重。按北京时间归档。空心点表示当日累计或覆盖有限，缺数断线。点击图或用方向键选日期。</p></details>`;
     this.get('.ro-day h3 small').textContent=short(day);
     this.sources();
     this.paint();
+  }
+  private douyin(day:string, ranked:boolean):string {
+    const s=this.snapshot.platform_sources?.find(item=>item.key==='douyin_hot');
+    if(!s)return '';
+    const row=this.snapshot.hot_platforms?.find(item=>item.src===s.key && item.day===day);
+    const has=!!row?.slots && row.observations!=null;
+    const active=s.composite!==false && (!s.composite_from || day>=s.composite_from);
+    const live=day===this.snapshot.today;
+    const issue=live && (s.error || s.state==='stale');
+    const state=issue?(s.state==='stale'?'已过期':s.error?.includes('限流')?'限流':'异常'):
+      !has?'缺采':!active && !ranked?'未纳入':row.hours+' 小时段';
+    const share=has?fmt(100*row.observations!/row.slots!)+'%':'—';
+    const value=ranked?(has?fmt(row.topics)+' 个':'—'):share;
+    const time=row?.last_sample?.slice(11,16);
+    const lines=(this.opinion?.ranked??[]).filter(r=>r.src===s.key).map(r=>
+      `<article>${source(r.url,r.title)}<small>最高第 ${fmt(r.best_rank)} 名 · ${r.hours} 个小时段${r.peak_heat==null?'':' · 榜单峰值 '+fmt(r.peak_heat)}</small></article>`);
+    const open=this.get('.ro-sources').querySelector<HTMLDetailsElement>('.ro-douyin')?.open;
+    return `<details class="ro-douyin" ${open?'open':''}>
+      <summary class="ro-row"><b>抖音热榜</b><span>${has?fmt(row.observations)+' / '+fmt(row.slots):'—'}</span>
+        <strong>${value}</strong><span class="${issue||!has?'ro-missing':''}">${state}</span></summary>
+      <div class="ro-douyin-info">
+        <div>${source(s.url,'第三方公开榜单')}${time?' · 最近一期 '+esc(time)+' 北京时间':''}</div>
+        ${issue?'<p class="ro-warning">'+esc(s.error||'榜单已超过两小时未更新')+(has?'，保留当日已核实记录。':'。')+'</p>':''}
+        <p>${has?'采到 '+fmt(row.samples??row.hours)+' 期，覆盖 '+row.hours+' 个小时段，命中 '+fmt(row.topics)+' 个不同话题。':'该日没有有效榜位，不按零计算。'}
+        ${active?'按相关榜位占比参与平台平均。':'该日仅供对照，未纳入综合热度。'}榜位不代表全站发帖量或指定博主观点。</p>
+        ${lines.join('') || (has && row.observations===0?'<p>有效榜位中没有命中机器人主题。</p>':'')}
+        <button data-open="douyin">按题材查最新抖音热榜</button>
+      </div></details>`;
   }
   private sources(){
     const current=this.rows[this.selected];
@@ -286,6 +318,7 @@ export class RobotOverview {
       line('固定新闻',ratio(p?.news_count,p?.news_total),pct(p?.news_share),'权重 50%');
       line('平台平均',ratio(p?.platform_count,p?.platform_total)+' 路',pct(p?.platform_share),'权重 50%');
       for(const s of data.platform_sources??[]){
+        if(s.key==='douyin_hot'){table+=this.douyin(day,false);continue;}
         if(s.composite===false)continue;
         const r=data.hot_platforms?.find(h=>h.day===day&&h.src===s.key);
         const title=s.kind==='trending-search'?'谷歌热搜 · '+s.label:s.label;
@@ -293,13 +326,14 @@ export class RobotOverview {
           r?.hours?r.hours+' 小时段':'缺采',!r?.hours);
       }
       for(const r of this.news?.items??[])if(r.cohort==='fixed')article(r.name,r.title,r.url);
-      for(const r of this.opinion?.ranked??[])if(data.platform_sources?.some(s=>s.key===r.src && s.composite!==false))
+      for(const r of this.opinion?.ranked??[])if(data.platform_sources?.some(s=>s.key===r.src && s.composite!==false && (!s.composite_from || day>=s.composite_from)))
         article(r.name+(r.best_rank?' · 最高第 '+r.best_rank+' 名':''),r.title,r.url);
       hint='统计来源|命中 / 样本|占比|权重与覆盖';
     }else if(this.tab===0 || this.tab===4){
       const ranked=this.tab===0;
       const sources=data.platform_sources?.filter(s=>(s.kind==='hotlist')===ranked)??[];
       for(const s of sources){
+        if(s.key==='douyin_hot'){table+=this.douyin(day,true);continue;}
         const r=data.hot_platforms?.find(h=>h.day===day && h.src===s.key);
         const issue=day===data.today && s.error;
         const status=issue?(issue.includes('限流')?'限流':'异常'):r?.hours?r.hours+' 小时段':'缺采';

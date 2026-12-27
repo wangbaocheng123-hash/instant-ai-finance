@@ -152,6 +152,9 @@ def connect(path: Path | None = None, *, write=False):
         db.close()
 
 
+DOUYIN_BOARD = "douyin_hot"
+
+
 def initialize(path: Path | None = None, *, now: datetime) -> None:
     with connect(path, write=True) as db:
         db.execute("PRAGMA journal_mode=WAL")
@@ -205,7 +208,12 @@ def initialize(path: Path | None = None, *, now: datetime) -> None:
             src TEXT NOT NULL, hour TEXT NOT NULL, day TEXT NOT NULL, slots INTEGER NOT NULL,
             PRIMARY KEY(src,hour))""")
         db.execute("""CREATE INDEX IF NOT EXISTS hotlist_snapshots_day ON hotlist_snapshots(day)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS hotlist_values (
+            src TEXT NOT NULL, sample TEXT NOT NULL, item TEXT NOT NULL, heat INTEGER NOT NULL,
+            PRIMARY KEY(src,sample,item))""")
         db.execute("INSERT OR IGNORE INTO meta VALUES('started',?)", (now_text(now),))
+        # Set once on upgrade. Previously closed days retain their original source cohort.
+        db.execute("INSERT OR IGNORE INTO meta VALUES('douyin_heat_from',?)", (day_of(now),))
         db.execute("INSERT OR IGNORE INTO rules VALUES(1,'0001-01-01',?)",
                    (json.dumps({"anchors": [], "categories": {}, "warning": DEFAULT_WARNING_RATIO}),))
 
@@ -367,15 +375,12 @@ def project_news(db, now: datetime, *, news_path=None) -> None:
 
 
 def _shared_snapshot(db, key, title, payload, now):
-    """Use the upstream observation hour, even if the request came after midnight."""
+    """Bucket by upstream observation time, even when pulled after midnight."""
     name = title + "热榜 · 第三方快照"
     at = now_text(now)
     _source(db, key, name, topic_platforms.SNAPSHOT, "hotlist", "external", "zh", "中国", at)
     try:
         when, rows = topic_platforms._board_data(payload, key, int(now.timestamp()))
-        if (len({r[2] for r in rows}) != len(rows) or len({r[1] for r in rows}) != len(rows)
-                or any(r[2] < 1 for r in rows)):
-            raise ValueError("invalid ranks")
         seen = datetime.fromtimestamp(when, UTC)
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, topic_platforms.Unavailable) as exc:
         issue = str(exc) if isinstance(exc, topic_platforms.Unavailable) else "榜单时间或格式异常"
@@ -384,6 +389,13 @@ def _shared_snapshot(db, key, title, payload, now):
         return
     _mark_hour(db, key, seen, True)
     hour = seen.astimezone(ZONE).strftime("%Y-%m-%dT%H")
+    if key == DOUYIN_BOARD:
+        # Preserve short-lived changes between hourly checks. The upstream timestamp, never
+        # a local read time, identifies each edition. Leave a legacy hourly bucket intact.
+        active = db.execute("SELECT value FROM meta WHERE key='douyin_heat_from'").fetchone()
+        if active and hour[:10] >= active[0] and not db.execute(
+                "SELECT 1 FROM hotlist_snapshots WHERE src=? AND hour=?", (key, hour)).fetchone():
+            hour = seen.astimezone(ZONE).strftime("%Y-%m-%dT%H:%M:%S")
     inserted = db.execute("INSERT OR IGNORE INTO hotlist_snapshots VALUES(?,?,?,?)",
                           (key, hour, hour[:10], len(rows))).rowcount
     if inserted:
@@ -391,9 +403,18 @@ def _shared_snapshot(db, key, title, payload, now):
         hits = [(key, hour, hour[:10], hash_text(url), rank, label, url)
                 for label, url, rank in rows if classify(label, "", rule, key, "external")["relevant"]]
         db.executemany("INSERT OR IGNORE INTO hotlist VALUES(?,?,?,?,?,?,?)", hits)
+        if key == DOUYIN_BOARD and hits:
+            # The publisher's hot value is an independent observation, never a post count.
+            board = next(b for b in payload["boards"] if isinstance(b, dict) and b.get("platform") == "douyin")
+            values = {entry["url"]: entry.get("hot") for entry in board["items"][:100]}
+            for _, _, _, item, _, _, url in hits:
+                value = values.get(url)
+                if type(value) is int and 0 <= value < 2**63:
+                    db.execute("INSERT OR IGNORE INTO hotlist_values VALUES(?,?,?,?)", (key, hour, item, value))
         db.execute("""UPDATE sources SET seen=COALESCE(seen,0)+?,relevant=COALESCE(relevant,0)+?
                       WHERE key=?""", (len(rows), len(hits), key))
-    db.execute("UPDATE sources SET checked=?,last_ok=?,error=NULL WHERE key=?", (at, now_text(seen), key))
+    db.execute("""UPDATE sources SET checked=?,last_ok=MAX(COALESCE(last_ok,''),?),error=NULL
+                  WHERE key=?""", (at, now_text(seen), key))
 
 
 def project_topics(db, now, topic_path):
@@ -404,9 +425,22 @@ def project_topics(db, now, topic_path):
         topics.row_factory = sqlite3.Row
         snapshot = topics.execute("SELECT body FROM social_cache WHERE key='hot_snapshot'").fetchone()
         if snapshot:
-            payload = json.loads(snapshot[0])
+            try:
+                payload = json.loads(snapshot[0])
+            except (ValueError, TypeError):
+                payload = {}
             for key, name in topic_platforms.BOARDS.items():
                 _shared_snapshot(db, key, name, payload, now)
+        # A usable cached edition can coexist with a failed network check.
+        if topics.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel_health'").fetchone():
+            receipt = topics.execute("SELECT state,finished FROM channel_health WHERE id=?", (DOUYIN_BOARD,)).fetchone()
+            if receipt and receipt["finished"] and receipt["state"] in {"failed","limited","offline"}:
+                _source(db, DOUYIN_BOARD, "抖音热榜 · 第三方快照", topic_platforms.SNAPSHOT,
+                        "hotlist", "external", "zh", "中国", now_text(now))
+                checked = datetime.fromtimestamp(receipt["finished"], UTC)
+                _mark_hour(db, DOUYIN_BOARD, checked, False)
+                issue = "上游限流" if receipt["state"] == "limited" else "最近一次热榜获取失败"
+                db.execute("UPDATE sources SET checked=?,error=? WHERE key=?", (now_text(checked), issue, DOUYIN_BOARD))
         # Only public headlines cross the boundary. Never persist the owner's search terms.
         cursor = db.execute("SELECT value FROM meta WHERE key='topic_cursor'").fetchone()
         since = int(cursor[0]) if cursor else 0
@@ -807,10 +841,12 @@ def _rank_trends(day: str, points: dict, field: str):
             for key, count in latest.most_common(20)}
 
 
-def _activity_series(fixed, snapshots, source_keys, today):
+def _activity_series(fixed, snapshots, source_keys, today, *, douyin_from=None):
     """One point per date, using observed proportions in both samples."""
     by_day = defaultdict(dict)
     for row in snapshots:
+        if row["src"] == DOUYIN_BOARD and (not douyin_from or row["day"] < douyin_from):
+            continue
         if row["src"] in source_keys and row["hours"] > 0 and row["slots"] and row["observations"] is not None:
             by_day[row["day"]][row["src"]] = row
 
@@ -820,17 +856,20 @@ def _activity_series(fixed, snapshots, source_keys, today):
         denominator = news.get("denominator") or 0
         news_share = news.get("share") if denominator > 0 else None
         platforms = by_day.get(day, {})
+        with_douyin = DOUYIN_BOARD in source_keys and bool(douyin_from and day >= douyin_from)
+        expected = len(source_keys) - int(DOUYIN_BOARD in source_keys and not with_douyin)
         platform_share = (sum(100 * row["observations"] / row["slots"] for row in platforms.values())
                           / len(platforms) if platforms else None)
         value = round((news_share + platform_share) / 2, 2) if news_share is not None and platform_share is not None else None
-        complete = (news.get("state") == "complete" and len(platforms) == len(source_keys)
+        complete = (news.get("state") == "complete" and len(platforms) == expected
                     and all(row["hours"] >= 20 for row in platforms.values()))
         state = ("missing" if value is None else "live" if day == today else "complete" if complete else "partial")
         points.append({"day": day, "value": value, "state": state, "news_share": news_share,
                        "news_count": news.get("effective") if news_share is not None else None,
                        "news_total": denominator if news_share is not None else None,
                        "platform_share": round(platform_share, 4) if platform_share is not None else None,
-                       "platform_count": len(platforms), "platform_total": len(source_keys)})
+                       "platform_count": len(platforms), "platform_total": expected,
+                       "cohort": "v2" if with_douyin else "v1"})
     return points
 
 
@@ -881,7 +920,7 @@ def view(days: int, *, path=None, now=None):
             sources.append(source)
         snapshots = db.execute("SELECT 1 FROM sqlite_master WHERE name='hotlist_snapshots' AND type='table'").fetchone()
         hot_details = [dict(row) for row in db.execute("""SELECT h.src,s.name,h.title,h.url,MIN(h.rank) AS best_rank,
-            COUNT(*) AS hours FROM hotlist h JOIN sources s ON s.key=h.src AND s.channel='hotlist'
+            COUNT(DISTINCT substr(h.hour,1,13)) AS hours FROM hotlist h JOIN sources s ON s.key=h.src AND s.channel='hotlist'
             JOIN hotlist_snapshots f ON f.src=h.src AND f.hour=h.hour WHERE h.day=?
             GROUP BY h.src,h.item ORDER BY best_rank LIMIT 12""", (today,))] if snapshots else []
         hot_platforms = []
@@ -889,17 +928,21 @@ def view(days: int, *, path=None, now=None):
             hot_platforms = [dict(row) for row in db.execute("""WITH checks AS (
                  SELECT h.src,h.day,s.channel AS kind,COUNT(*) AS tries FROM hourly h JOIN sources s ON s.key=h.src
                  WHERE h.day>=? AND s.channel IN (?,?,?) GROUP BY h.src,h.day
+             ), editions AS (
+                 SELECT src,day,hour,slots,COUNT(*) OVER (PARTITION BY src,substr(hour,1,13)) AS per_hour
+                 FROM hotlist_snapshots WHERE day>=?
              ), coverage AS (
-                 SELECT src,day,COUNT(*) AS hours,SUM(slots) AS slots
-                 FROM hotlist_snapshots WHERE day>=? GROUP BY src,day
+                 SELECT src,day,COUNT(DISTINCT substr(hour,1,13)) AS hours,SUM(slots) AS slots,
+                        COUNT(*) AS samples,MAX(hour) AS last_sample
+                 FROM editions GROUP BY src,day
              ), scores AS (
                  SELECT h.src,h.day,COUNT(*) AS observations,COUNT(DISTINCT h.item) AS topics,
                      MIN(NULLIF(h.rank,0)) AS best_rank,
-                     ROUND(SUM(CASE WHEN h.rank>0 THEN 1.0/h.rank END),4) AS score
-                 FROM hotlist h JOIN hotlist_snapshots f ON h.src=f.src AND h.hour=f.hour
+                     ROUND(SUM(CASE WHEN h.rank>0 THEN 1.0/h.rank/f.per_hour END),4) AS score
+                 FROM hotlist h JOIN editions f ON h.src=f.src AND h.hour=f.hour
                  WHERE h.day>=? GROUP BY h.src,h.day
              )
-             SELECT c.src,c.day,c.kind,c.tries AS checks,COALESCE(f.hours,0) AS hours,f.slots,
+             SELECT c.src,c.day,c.kind,c.tries AS checks,COALESCE(f.hours,0) AS hours,f.samples,f.last_sample,f.slots,
                     CASE WHEN f.hours>0 THEN COALESCE(s.topics,0) END AS topics,
                     CASE WHEN f.hours>0 THEN COALESCE(s.observations,0) END AS observations,
                     CASE WHEN f.hours>0 AND c.kind='hotlist' THEN COALESCE(s.score,0) END AS score,s.best_rank
@@ -912,13 +955,19 @@ def view(days: int, *, path=None, now=None):
              "composite": True, "kind": feed.channel, "scope": feed.scope, "region": feed.region,
              **{key: source_index.get(feed.key, {}).get(key) for key in ("checked", "last_ok", "error", "state")}}
             for feed in FEEDS if feed.channel in robot_platforms.SNAPSHOT_CHANNELS]
-        # Keep the original composite cohort stable as new snapshot providers join.
-        composite_keys = {feed["key"] for feed in platform_sources}
+        douyin_from = metadata.get("douyin_heat_from")
         for key, name in topic_platforms.BOARDS.items():
-            if key in source_index:
-                platform_sources.append(dict(key=key, name=name + "热榜", label=name + " · 第三方",
-                    url=topic_platforms.SNAPSHOT, composite=False, kind="hotlist", scope="公开榜单快照 · 补充样本",
-                    region="中国", **{field: source_index[key][field] for field in ("state", "checked", "last_ok", "error")}))
+            douyin = key == DOUYIN_BOARD
+            if douyin or key in source_index:
+                platform_sources.append(dict(key=key, name=name + "热榜 · 第三方快照",
+                    label="抖音热榜" if douyin else name + " · 第三方", url=topic_platforms.SNAPSHOT,
+                    composite=douyin, composite_from=douyin_from if douyin else None, kind="hotlist",
+                    scope="第三方公开热榜 · 各期实际榜位，非全站发帖量" if douyin else "公开榜单快照 · 补充样本",
+                    region="中国", **{field: source_index.get(key, {}).get(field)
+                                     for field in ("state", "checked", "last_ok", "error")}))
+        order = {"baidu-top": 0, "toutiao-top": 1, DOUYIN_BOARD: 2}
+        platform_sources.sort(key=lambda source: order.get(source["key"], 3))
+        composite_keys = {source["key"] for source in platform_sources if source["composite"]}
         restricted_sources = [{"key": key, "name": name, "url": url, "reason": reason}
                               for key, name, url, reason in robot_platforms.SOURCES_REQUIRING_ACCESS]
         hotlist = {}
@@ -949,7 +998,7 @@ def view(days: int, *, path=None, now=None):
         state = ("starting" if not last_tick else "stale"
                  if now - datetime.fromisoformat(last_tick) > timedelta(minutes=45) else "ok")
         activity = _activity_series({day: point for day, point in fixed.items() if day >= start},
-                                    hot_platforms, composite_keys, today)
+                                    hot_platforms, composite_keys, today, douyin_from=douyin_from)
         return {"state": state, "today": today, "activity": activity,
                 "started": metadata.get("started"), "last_tick": metadata.get("last_tick"),
                 "fixed_version": FIXED_VERSION, "fixed_sources": sorted(FIXED_KEYS),
@@ -993,7 +1042,7 @@ def opinion_evidence(day: str, *, path=None, now=None, topics=None):
         snapshots = db.execute("SELECT 1 FROM sqlite_master WHERE name='hotlist_snapshots' AND type='table'").fetchone()
         hot = db.execute("""WITH details AS (
                     SELECT h.src,s.name,s.channel AS kind,h.title,h.url,MIN(NULLIF(h.rank,0)) AS best_rank,
-                        COUNT(*) AS hours FROM hotlist h JOIN sources s ON h.src=s.key
+                        COUNT(DISTINCT substr(h.hour,1,13)) AS hours FROM hotlist h JOIN sources s ON h.src=s.key
                     JOIN hotlist_snapshots f ON f.src=h.src AND f.hour=h.hour WHERE h.day=?
                     GROUP BY h.src,h.item
                  ), pick AS (
@@ -1003,8 +1052,15 @@ def opinion_evidence(day: str, *, path=None, now=None, topics=None):
                  SELECT src,name,kind,title,url,best_rank,hours FROM pick WHERE entry<=10 ORDER BY src,entry""",
             (day,)).fetchall() if snapshots else []
         _, rule = _rules(db, day)
-        result = {"day": day, "discussion": robot_opinion.sources_for_day(db, day),
-                  "ranked": [dict(row) for row in hot]}
+        ranked = [dict(row) for row in hot]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hotlist_values'").fetchone():
+            peaks = dict(db.execute("""SELECT item,MAX(heat) FROM hotlist_values
+                                      WHERE src=? AND sample>=? AND sample<? GROUP BY item""",
+                                    (DOUYIN_BOARD, day, (selected + timedelta(days=1)).isoformat())))
+            for row in ranked:
+                if row["src"] == DOUYIN_BOARD:
+                    row["peak_heat"] = peaks.get(hash_text(row["url"]))
+        result = {"day": day, "discussion": robot_opinion.sources_for_day(db, day), "ranked": ranked}
     if topics is not None:
         try:
             result["bloggers"] = blogger_evidence(day, rule, topics)

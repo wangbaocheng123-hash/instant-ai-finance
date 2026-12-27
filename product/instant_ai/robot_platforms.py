@@ -12,7 +12,7 @@ SNAPSHOT_CHANNELS = ("hotlist", "popular-list", "trending-search")
 REPO = re.compile(r"/([A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100})")
 SOURCES_REQUIRING_ACCESS = (
     ("bilibili", "哔哩哔哩", "https://www.bilibili.com/v/popular/rank/all", "热门接口不允许当前方式访问，公开网页响应没有可验证的榜单条目。"),
-    ("douyin", "抖音直连", "https://www.douyin.com/hot", "公开页未提供可验证的榜单内容，待接入合规来源。"),
+    ("douyin", "抖音直连", "https://www.douyin.com/hot", "官网直连未取得可验证榜单。抖音热榜另走第三方公开快照，覆盖见上方记录。"),
     ("weibo", "微博直连", "https://s.weibo.com/top/summary", "热搜读取返回站点提示页，待接入合规来源。"),
     ("zhihu", "知乎", "https://www.zhihu.com/hot", "站点规则未允许当前方式访问热榜。"),
     ("reddit", "Reddit", "https://www.reddit.com/r/robotics/", "公开 RSS 路径未开放给当前采集服务，待验证授权 API。"),
@@ -37,9 +37,13 @@ def read_toutiao(body):
     for rank, row in enumerate(rows[:50], 1):
         identity = _number(row["ClusterIdStr"])
         title = clean_text(row["Title"])[:300]
-        if not title or not row["Url"].startswith(f"https://www.toutiao.com/trending/{identity}/"):
+        # Some clusters point directly to a story with a different article ID.
+        # Keep the cluster for deduplication and only publish the verified clean URL.
+        url = row["Url"].partition("?")[0].partition("#")[0]
+        if not title or not re.fullmatch(
+                rf"https://www\.toutiao\.com/(?:trending/{identity}|article/[1-9][0-9]{{0,22}})/?", url):
             raise ValueError("invalid Toutiao ranking record")
-        items.append((rank, identity, title, f"https://www.toutiao.com/trending/{identity}/"))
+        items.append((rank, identity, title, url.rstrip("/") + "/"))
     if len({item[1] for item in items}) != len(items):
         raise ValueError("duplicated Toutiao snapshot items")
     return items

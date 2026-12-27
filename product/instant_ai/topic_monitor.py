@@ -184,6 +184,7 @@ class Monitor:
                 cfg, job = json.loads(row["cfg"]), row["job"]
                 item = dict(id=row["id"], q=cfg["q"], mode=cfg["mode"], scope=cfg["scope"],
                             price=cfg["price"], target=cfg["target"], active=bool(row["active"]),
+                            platforms=list(cfg.get("platforms", {})) if cfg["mode"] != "dy" else [],
                             days=cfg["days"], minutes=row["minutes"], due=row["due"] if row["active"] else None,
                             job=job, state=row["state"], end=row["end"])
                 if cfg["mode"] != "dy":

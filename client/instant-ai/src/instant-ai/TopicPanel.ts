@@ -84,7 +84,7 @@ export class TopicPanel {
         </form>
         <div class="tm-filter">
           <select name="days" aria-label="时间窗">${options([['1','近 24 小时'],['7','近 7 日'],['30','近 30 日'],['0','自选时间']])}</select>
-          <select name="mode" aria-label="抓取渠道">${options([['news','仅新闻'],['dy','仅抖音博主'],['both','两个渠道']])}</select>
+          <select name="mode" aria-label="抓取渠道">${options([['news','新闻 / 平台'],['dy','仅抖音博主'],['both','两个渠道']])}</select>
           <select name="lang" aria-label="语言">${options([['all','全部语言'],['zh','含中文'],['en','含英文']])}</select>
           <select name="scope" aria-label="新闻来源">${options([['all','全部来源'],['fixed','固定样本'],['search','定向检索'],['platform','仅查所选平台']])}</select>
           ${btn('authors',icon('people')+'选择博主','','tm-authors')}
@@ -157,6 +157,14 @@ export class TopicPanel {
     }else{
       void this.action('manage','').catch(e=>this.error(e));
     }
+  }
+  openDouyinBoard(){
+    void this.action('new','');
+    this.q.value='机器人';
+    this.field('mode').value=this.tab='news';
+    this.field('scope').value='platform';
+    this.platforms={douyin_hot:''};
+    this.render();
   }
   openRobotQuery(day:string, authors:boolean){
     void this.action('new','');
@@ -435,10 +443,10 @@ export class TopicPanel {
     }
     if(op==='watch'||op==='watches'||op==='manage'){
       await this.loadCatalog();
-      const watches=this.catalog.watches.map(w=>`<article><b>${esc(w.cfg.q)}</b> · ${watchKind(w.cfg.mode,w.cfg.scope)} · 每 ${w.minutes} 分钟 · ${w.active?'下次 '+dt(w.due):'已暂停'}
+      const watches=this.catalog.watches.map(w=>`<article><b>${esc(w.cfg.q)}</b> · ${watchKind(w.cfg.mode,w.cfg.scope,Object.keys(w.cfg.platforms??{}))} · 每 ${w.minutes} 分钟 · ${w.active?'下次 '+dt(w.due):'已暂停'}
         <footer>${btn('edit-watch','查看 / 编辑',w.id)}${btn('toggle',w.active?'暂停':'恢复',w.id)}</footer></article>`).join('');
       const mode=this.val('mode');
-      const kind=watchKind(mode,this.val('scope'));
+      const kind=watchKind(mode,this.val('scope'),Object.keys(this.platforms));
       const authors=mode==='news'?'':(this.field('price').checked?' · 看多 / 看空':' · 支持 / 反对')+' · '+this.selected.length+' 位博主';
       const suggest=mode==='news' && this.goldIntent();
       this.modal('持续监测',`${op!=='manage' && this.q.value.trim()?`<p>${esc(this.q.value)} · ${kind}${authors}。按滚动时间窗运行。</p>
@@ -525,7 +533,8 @@ export class TopicPanel {
     const j=this.active, dy=this.tab==='dy';
     this.channels.result(!!j);
     this.el('.tm-authors').innerHTML=icon('people')+(this.selected.length?this.selected.length+' 位博主':'选择博主');
-    this.el('.tm-platforms').innerHTML=icon('layers')+'平台通道'+(Object.keys(this.platforms).length?' · '+Object.keys(this.platforms).length:'');
+    const keys=Object.keys(this.platforms);
+    this.el('.tm-platforms').innerHTML=icon('layers')+(keys.length===1 && keys[0]==='douyin_hot'?'抖音热榜':'平台通道'+(keys.length?' · '+keys.length:''));
     for(const b of this.element.querySelectorAll<HTMLElement>('[data-tm=tab]')){
       b.classList.toggle('on',b.dataset.key===this.tab);
       b.setAttribute('aria-pressed',String(b.dataset.key===this.tab));

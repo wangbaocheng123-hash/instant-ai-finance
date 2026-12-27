@@ -149,3 +149,15 @@
   .ro button.rw-item {gap:3px;padding:10px 12px}
   .rw-title strong {font-size:15px}
 }
+
+.ro-douyin summary {cursor:pointer;list-style:none}
+.ro-douyin summary::-webkit-details-marker {display:none}
+.ro-douyin summary b {color:var(--brand)}
+.ro-douyin summary b::after {content:'';display:inline-block;width:5px;height:5px;margin:0 0 3px 6px;border:solid currentColor;border-width:0 1.4px 1.4px 0;transform:rotate(45deg)}
+.ro-douyin[open] summary b::after {transform:rotate(225deg);margin-bottom:0}
+.ro-douyin[open],.ro-douyin summary:hover {background:#f4f8ff}
+.ro-douyin-info {padding:10px 12px 14px;font-size:13px;color:#36527a}
+.ro-douyin-info p {line-height:1.65;padding:6px 0}
+.ro-douyin-info .ro-warning {color:#92430b}
+.ro-douyin-info article {display:grid;gap:4px;margin-bottom:10px;overflow-wrap:anywhere}
+.ro-douyin-info button {background:white;margin-top:4px}

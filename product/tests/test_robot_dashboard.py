@@ -7,7 +7,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from instant_ai import robot_monitor as monitor, robot_sources, topic_monitor
+from instant_ai import robot_monitor as monitor, robot_sources, topic_monitor, topic_channels, topic_platforms
+from instant_ai.collectors import FetchResult
 
 NOW = datetime(2026, 12, 26, 16, 20, tzinfo=UTC)
 DAY = "2026-12-27"
@@ -66,7 +67,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual((point["day"], point["hours"], point["topics"]), ("2026-12-26", 1, 1))
         self.assertTrue(point["partial"])
         self.assertIsNone(data["activity"][-1]["platform_share"])
-        self.assertFalse(next(s for s in data["platform_sources"] if s["key"] == "douyin_hot")["composite"])
+        self.assertTrue(next(s for s in data["platform_sources"] if s["key"] == "douyin_hot")["composite"])
+        self.assertEqual([s["key"] for s in data["platform_sources"][:3]], ["baidu-top", "toutiao-top", "douyin_hot"])
         evidence = monitor.opinion_evidence(point["day"], path=self.file, now=NOW)
         self.assertEqual(evidence["ranked"][0]["best_rank"], 1)
 
@@ -76,6 +78,71 @@ class DashboardTests(unittest.TestCase):
         self.board(NOW, duplicate=True)
         self.project()
         self.assertEqual(self.view()["hotlist"], [])
+
+    def test_douyin_editions_keep_short_hits_without_inflating_hours_or_platform_weight(self):
+        entry = dict(url="https://www.douyin.com/search/robot", rank=1, title="机器人发布", hot=246)
+        other = dict(url="https://www.douyin.com/hot/3", rank=2, title="黄金走势", hot=789)
+        def push(offset, items):
+            board = dict(platform="douyin", ok=True, fetched_at=(NOW-timedelta(minutes=offset)).isoformat(), items=items)
+            with self.topics.open(True) as db:
+                db.execute("REPLACE INTO social_cache VALUES('hot_snapshot',?,?)",
+                           (STAMP, json.dumps(dict(boards=[board]))))
+            self.project()
+        push(19, [dict(other,rank=1)])
+        before = self.view()["activity"][-1]
+        self.assertEqual((before["platform_count"],before["platform_share"]), (1,0))
+        push(12, [entry,other])
+        push(1, [dict(entry,hot=350),other])
+        self.project()
+        data = self.view()
+        row = next(row for row in data["hot_platforms"] if row["src"]=="douyin_hot")
+        self.assertEqual((row["samples"],row["hours"],row["slots"],row["topics"],row["observations"]), (3,1,5,1,2))
+        self.assertEqual((row["score"],row["last_sample"]), (0.6667,DAY+"T00:19:00"))
+        self.assertEqual(data["activity"][-1]["platform_share"],40)
+        r, = monitor.opinion_evidence(DAY,path=self.file,now=NOW)["ranked"]
+        self.assertEqual((r["best_rank"],r["hours"],r["peak_heat"]), (1,1,350))
+
+    def test_douyin_version_does_not_restate_closed_days_or_count_offline_as_zero(self):
+        first = "2026-12-26"
+        fixed = {d:dict(share=10, effective=1, denominator=10,state="complete") for d in (first,DAY)}
+        shots = [dict(src=key,day=d,observations=n,slots=10,hours=20)
+                 for key,n in (("baidu-top",1),("douyin_hot",5),("weibo_hot",9)) for d in fixed]
+        points = monitor._activity_series(fixed,shots,{"baidu-top","douyin_hot"},DAY,douyin_from=DAY)
+        self.assertEqual([(r["value"],r["platform_total"],r["cohort"]) for r in points],[(10,1,"v1"),(20,2,"v2")])
+        self.assertEqual(points[0]["state"],"complete")
+        empty = self.view()
+        self.assertIsNone(empty["activity"][-1]["platform_share"])
+        self.assertEqual(empty["platform_sources"][2]["key"],"douyin_hot")
+
+    def test_previous_database_upgrade_keeps_original_hour_and_start(self):
+        with monitor.connect(self.file,write=True) as db:
+            db.execute("DELETE FROM meta WHERE key='douyin_heat_from'")
+            db.execute("DROP TABLE hotlist_values")
+            db.execute("INSERT INTO hotlist_snapshots VALUES('douyin_hot',?,?,20)",(DAY+'T00',DAY))
+        monitor.initialize(self.file,now=NOW)
+        self.board(NOW)
+        self.project()
+        monitor.initialize(self.file,now=NOW+timedelta(days=1))
+        page = self.view()
+        self.assertEqual(page["platform_sources"][2]["composite_from"],DAY)
+        item = next(r for r in page["hot_platforms"] if r["src"]=="douyin_hot")
+        self.assertEqual((item["samples"],item["slots"]),(1,20))
+
+    def test_scheduled_probe_projects_and_preserves_earlier_evidence_on_outage(self):
+        value = dict(schema_version=1,boards=[dict(platform="douyin",ok=True,fetched_at=NOW.isoformat(),
+                     items=[dict(url="https://www.douyin.com/hot/123",rank=1,title="人形机器人比赛")])])
+        res = FetchResult(200,"",json.dumps(value).encode(),None,None)
+        self.topics.on_news_ready = lambda p: monitor.refresh_topic_results(p, path=self.file, now=NOW)
+        with patch("time.time",return_value=STAMP), patch.object(topic_platforms.collectors,"fetch",return_value=res) as fetch:
+            self.assertTrue(topic_channels.probe(self.topics))
+            self.assertFalse(topic_channels.probe(self.topics))
+            self.assertEqual(fetch.call_count,1)
+        self.assertEqual(self.view()["hotlist"][0]["topics"],1)
+        with patch("time.time",return_value=STAMP+601), patch.object(topic_platforms.collectors,"fetch",side_effect=TimeoutError):
+            self.assertTrue(topic_channels.probe(self.topics))
+        data = self.view()
+        self.assertEqual(data["platform_sources"][2]["state"],"error")
+        self.assertEqual(data["hotlist"][0]["observations"],1)
 
     def test_author_only_no_unverified_text_or_cross_day_reply(self):
         body = dict(title="观点", text="机器人", url="https://www.douyin.com/video/1", verified=False,

@@ -2,14 +2,15 @@ import { instantApi } from './api';
 import { dt, esc, num } from './TopicCharts';
 
 type Watch = {
-  id:string; q:string; mode:string; scope:string; price:boolean; target:string;
+  id:string; q:string; mode:string; scope:string; platforms?:string[]; price:boolean; target:string;
   active:boolean; days:number; minutes:number; due:number|null; end:number|null; job:string|null; state:string|null;
   news?:{total:number;ok:number;cached:number;hits:number|null};
   dy?:{total:number;complete:number;partial:number;failed:number;online:boolean;collecting:boolean};
 };
 type Snapshot = {now:number; watches:Watch[]};
 
-export function watchKind(mode:string, scope:string) {
+export function watchKind(mode:string, scope:string, platforms:string[]=[]) {
+  if(scope==='platform' && mode==='news' && platforms.length===1 && platforms[0]==='douyin_hot')return '抖音热榜';
   const news=scope==='platform'?'平台热点':scope==='fixed'?'固定新闻源':'新闻搜索';
   return mode==='dy'?'抖音博主情绪':mode==='both'?news+'与抖音博主情绪':news;
 }
@@ -40,7 +41,7 @@ function describe(w:Watch, now:number) {
     d?.failed?'回传异常':d?.partial?'部分回传':'';
   const badge=!w.active?'已暂停':issue || (w.state==='pending'?'排队中':w.state==='running'||d?.collecting?'抓取中':
     d && d.complete<d.total?'待回传':!w.job || (w.due && w.due<=now)?'待调度':'等待下轮');
-  const kind=watchKind(w.mode,w.scope);
+  const kind=watchKind(w.mode,w.scope,w.platforms);
   const label=kind+(!w.active || issue?'监测':'监测中');
   const next=w.due==null?'':(overdue?' · 原定 ':' · 下次 ')+clock(w.due,now);
   const timing=`每 ${w.minutes} 分钟${next}`;
@@ -115,7 +116,7 @@ export class WatchStatus {
       const {badge,label,details,timing,tone}=describe(w,data!.now);
       const title=esc(w.q), id=esc(w.id);
       const text=stale?'状态待更新':badge;
-      const kind=stale?watchKind(w.mode,w.scope):label;
+      const kind=stale?watchKind(w.mode,w.scope,w.platforms):label;
       const style=stale?'warn':tone;
       const when=stale?'上次记录':timing;
       cards.push(`<button class="rw-item ${style}" data-watch="${id}">

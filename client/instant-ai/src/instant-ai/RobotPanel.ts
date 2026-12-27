@@ -65,6 +65,7 @@ interface Evidence {
 }
 export interface RobotRules { anchors: string[]; categories: Record<string, string[]>; warning: number }
 export interface RobotActivityPoint {
+  cohort?: 'v1' | 'v2';
   day: string;
   value: number | null;
   state: 'complete' | 'partial' | 'live' | 'missing';
@@ -198,6 +199,7 @@ export class RobotPanel {
   openTopics(action:string): void {
     this.tools.open=true;
     if(this.topics.element.hidden)this.topics.show(true);
+    if(action==='douyin')this.topics.openDouyinBoard();
     if(action==='query'||action==='authors')this.topics.openRobotQuery(this.day||this.snapshot?.today||'', action==='authors');
     this.tools.scrollIntoView({block:'start'});
     if(action==='channels')this.topics.channels.open();

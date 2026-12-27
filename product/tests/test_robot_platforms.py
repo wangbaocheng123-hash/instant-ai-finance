@@ -18,6 +18,15 @@ class PublicPlatformTests(unittest.TestCase):
                  "Url": f"https://www.toutiao.com/trending/{n}/?tracked=true"} for n in range(1, 51)]
         rank = robot_platforms.read_toutiao(json.dumps({"status": "success", "data": rows}).encode())
         self.assertEqual(rank[0], (1, "1", "机器人主题 1", "https://www.toutiao.com/trending/1/"))
+        rows[2]["Url"] = "https://www.toutiao.com/article/87654321?tracking=yes"
+        result = robot_platforms.read_toutiao(json.dumps({"status": "success", "data": rows}).encode())
+        self.assertEqual(result[2], (3, "3", "机器人主题 3", "https://www.toutiao.com/article/87654321/"))
+        for wrong in ("https://www.toutiao.com/article/wrong", "https://www.toutiao.com/trending/4/",
+                      "https://www.toutiao.com.example.org/article/1234/"):
+            rows[2]["Url"] = wrong
+            with self.assertRaises(ValueError):
+                robot_platforms.read_toutiao(json.dumps({"status": "success", "data": rows}).encode())
+        rows[2]["Url"] = "https://www.toutiao.com/trending/3/"
         rows[1]["Url"] = "https://example.org/unknown"
         with self.assertRaises(ValueError):
             robot_platforms.read_toutiao(json.dumps({"status": "success", "data": rows}).encode())

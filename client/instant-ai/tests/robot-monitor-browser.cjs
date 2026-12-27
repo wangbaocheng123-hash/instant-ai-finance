@@ -29,6 +29,10 @@ async function main() {
         {day:'2026-12-26',value:6.85,state:'live',news_share:8.7,news_count:2,news_total:23,platform_share:5,platform_count:2,platform_total:2},
       ];
       const platformSources = [
+        {key:'baidu-top',name:'百度热搜',label:'百度热搜',url:'https://example.com/b',kind:'hotlist',scope:'公开热搜'},
+        {key:'toutiao-top',name:'今日头条',label:'今日头条',url:'https://example.com/t',kind:'hotlist',scope:'公开热榜'},
+        {key:'douyin_hot',name:'抖音热榜 · 第三方快照',label:'抖音热榜',url:'https://example.com/d',kind:'hotlist',
+          scope:'公开热榜',composite:true,composite_from:'2026-12-26'},
         {key:'hn-top',name:'Hacker News',label:'Hacker News',url:'https://example.com/hn',kind:'hotlist',scope:'公开科技榜'},
         {key:'github-trending',name:'GitHub Trending',label:'GitHub Trending',url:'https://example.com/github',kind:'popular-list',scope:'公开仓库榜'},
       ];
@@ -54,6 +58,8 @@ async function main() {
           return route.fulfill({json:{state:'ok',today:'2026-12-26',fixed_version:'fixed-v1',
             fixed_sources:['fixed-0'],version:1,rules:{anchors:[],categories:{},warning:150},growth:{1:null,7:null},
             fund:[{day:'2026-12-25',nav:1.1245,nav_change:-0.95}],series:{fixed:[point],expanded:[point]},today_points:{fixed:point,expanded:point},activity,platform_sources:platformSources,
+            hot_platforms:[{src:'douyin_hot',kind:'hotlist',day:'2026-12-26',samples:2,slots:40,topics:1,observations:2,
+              checks:1,hours:1,score:.5,best_rank:2,last_sample:'2026-12-26T15:35:00'}],
             highlights:[],external:[],hotlist:[],hot_details:[],sources:[{key:'gdelt', name:'GDELT 索引',
               url:'https://www.example.com/index',channel:'database',cohort:'external',error:'HTTP 429',state:'error'}]}});
         }
@@ -65,6 +71,12 @@ async function main() {
             points:[{day:'2026-12-25',state:'partial',news_count:3,event_count:2,heat:null,heat_reason:'缺少完整固定样本',
               revision:1,received:'2026-12-26T00:15:40+00:00'}],
           }});
+        }
+        if (url.pathname === '/api/robots/opinion/evidence') {
+          const day=url.searchParams.get('day');
+          return route.fulfill({json:{day,discussion:[],ranked:day!=='2026-12-26'?[]:[
+            {src:'douyin_hot',kind:'hotlist',title:'测试机器人话题',name:'抖音热榜',hours:1,best_rank:2,
+             peak_heat:123456,url:'https://www.douyin.com/hot/12345'}]}});
         }
         if (url.pathname === '/api/robots/evidence') {
           assert.ok(['2026-12-25','2026-12-26'].includes(url.searchParams.get('day')));
@@ -98,7 +110,17 @@ async function main() {
       assert.equal(await page.locator('.robot-activity-score').textContent(),'6.85 / 100');
       assert.equal(await page.locator('.robot-opinion-legend').getByText('黑客新闻科技热榜',{exact:true}).count(),4);
       assert.equal(await page.locator('.robot-opinion-legend').getByText('GitHub Trending',{exact:true}).count(),0);
+      const dy=page.locator('.ro-douyin');
+      assert.deepEqual((await page.locator('.ro-sources .ro-row b').allTextContents()).slice(2,5),['百度热搜','今日头条','抖音热榜']);
+      assert.match(await dy.locator('summary').textContent(),/2 \/ 40.*5%/s);
+      await dy.locator('summary').click();
+      await dy.getByText(/榜单峰值 123,456/).waitFor({timeout:4000});
+      assert.match(await dy.textContent(),/最近一期 15:35.*采到 2 期.*1 个小时段/s);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
       await page.locator('.ro-canvas canvas').press('ArrowLeft');
+      assert.match(await dy.locator('summary').textContent(),/缺采/);
+      assert.match(await dy.textContent(),/未纳入综合热度/);
+      assert.doesNotMatch(await dy.textContent(),/15:35|123,456/);
       assert.equal(await page.locator('.ro-fund,.ro-quote,.ro-watch img').count(),0);
       const watchItems=page.locator('.rw-item');
       await watchItems.nth(2).waitFor();
@@ -108,6 +130,8 @@ async function main() {
       assert.doesNotMatch(await watchItems.nth(2).textContent(),/下次/);
       assert.match(await page.locator('.ro-day h3').textContent(),/12\/25/);
       await page.locator('.ro-canvas canvas').press('ArrowRight');
+      await page.locator('.ro-metrics [data-metric="2"]').click();
+      assert.match(await dy.locator('summary').textContent(),/1 个/);
       await page.locator('.ro-metrics [data-metric="1"]').click();
       await page.locator('.ro-tabs [data-tab="1"][aria-pressed="true"]').waitFor();
       await page.locator('.ro-metrics [data-metric="0"]').click();
