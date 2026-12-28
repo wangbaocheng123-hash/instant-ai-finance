@@ -203,6 +203,10 @@ export class TopicPanel {
     }
     else {this.cancel();this.dialog.close();}
   }
+  returnToOverview(){
+    this.show(false);
+    this.setLocation();
+  }
   private setLocation(id=''){
     const url=new URL(location.href);
     if(!['topic-monitor','robot-monitor'].includes(url.searchParams.get('section') || ''))return;

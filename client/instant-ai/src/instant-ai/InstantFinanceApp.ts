@@ -78,7 +78,7 @@ export class InstantFinanceApp {
   constructor(root: HTMLElement) {
     this.root = root;
     this.titleTranslator = new VisibleTitleTranslation(root, {
-      enabled: () => this.translationEnabled && this.translationStatus?.enabled !== false,
+      enabled: () => this.activeSectionId !== ROBOT_SECTION.id && this.translationEnabled && this.translationStatus?.enabled !== false,
       find: (ref) => this.findTranslationTarget(ref),
       needs: (item) => this.shouldTranslate(item),
       translate: (item) => {

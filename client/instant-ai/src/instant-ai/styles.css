@@ -985,11 +985,6 @@ img { display: block; }
   height: 160px;
 }
 
-.robot-opinion-charts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.65rem;
-}
 .robot-opinion-chart {
   min-width: 0;
   border: 1px solid #d1dde8;
@@ -1022,21 +1017,15 @@ img { display: block; }
   border-radius: 50%;
   background: var(--robot-line);
 }
-.robot-opinion-legend-0 { --robot-line: #1e5fad; }
-.robot-opinion-legend-1 { --robot-line: #b65c11; }
-.robot-opinion-legend-2 { --robot-line: #207760; }
 .robot-opinion-chart p { font-size: 0.8rem; }
-.robot-opinion-details { margin-top: 0.75rem; }
-.robot-opinion .robot-controls select,
-.robot-opinion .robot-controls input {
+.robot-opinion .robot-controls select {
   min-height: 2.25rem;
-  max-width: 100%;
+  padding: 0.4rem;
+  background: white;
+  border: 1px solid #d1dde8;
+  border-radius: 0.5rem;
+  color: #264268;
 }
-@media (max-width: 620px) {
-  .robot-opinion-charts { grid-template-columns: minmax(0, 1fr); }
-}
-
-.robot-opinion-group,
 .robot-opinion-youtube,
 .robot-opinion-coverage {
   border: 1px solid #d1dde8;
@@ -1044,16 +1033,3 @@ img { display: block; }
   padding: 0.65rem;
   min-width: 0;
 }
-.robot-opinion-group-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  justify-content: space-between;
-}
-.robot-opinion-group-heading select { max-width: 100%; }
-.robot-opinion-group + .robot-opinion-group,
-.robot-opinion-youtube { margin-top: 0.45rem; }
-.robot-opinion-legend-3 { --robot-line: #9b3d68; }
-.robot-opinion-legend-4 { --robot-line: #5751a3; }
-.robot-opinion-legend-5 { --robot-line: #3d6479; }

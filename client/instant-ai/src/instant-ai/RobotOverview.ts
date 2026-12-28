@@ -1,7 +1,8 @@
 import { ChannelHealth } from './ChannelHealth';
 import { dt, esc, icon } from './TopicCharts';
 import type { RobotSnapshot, RobotEvidencePage } from './RobotPanel';
-import type { OpinionEvidence } from './RobotOpinionPanel';
+import { instantApi } from './api.js';
+import { RobotOpinionPanel, type OpinionEvidence } from './RobotOpinionPanel';
 
 const DAY = 86400000;
 const metrics = ['综合热度', '新闻量', '上榜话题', '讨论量'];
@@ -25,7 +26,7 @@ function timeline(data:RobotSnapshot, range:number):Trace[] {
     if (row.state === 'complete' && !row.issue && row.posts!=null && row.replies!=null) sum.complete++;
     discussion.set(row.day,sum);
   }
-  const first = [data.today, ...heat.keys(), ...discussion.keys(), ...hot.keys(), ...news.keys()].sort()[0]!;
+  const first = [data.today, ...heat.keys(), ...discussion.keys(), ...hot.keys(), ...news.keys(), ...(data.hot_platforms??[]).map(row=>row.day), ...(data.series?.fixed??[]).map(row=>row.day)].sort()[0]!;
   const end = Date.parse(data.today);
   const count = range || 1 + (end - Date.parse(first))/DAY;
   return Array.from({length:count}, (_, i) => {
@@ -154,7 +155,12 @@ export class RobotOverview {
   private tab = 0;
   private snapshot!:RobotSnapshot;
   private opinion?:OpinionEvidence;
+  private opinionRequest = 0;
+  private opinionError = false;
+  private trends = new RobotOpinionPanel();
+  private renderedTrends?: RobotSnapshot;
   private news?:RobotEvidencePage;
+  private newsError=false;
   private get(selector:string) {return this.element.querySelector<HTMLElement>(selector)!;}
 
   constructor(private select:(day:string)=>void, private changeRange:(range:number)=>void,
@@ -167,28 +173,40 @@ export class RobotOverview {
           <div class="ro-metrics"></div>
           <div class="ro-line-label"></div>
           <div class="ro-canvas"></div>
+          <div class="ro-flow"></div>
           <div class="ro-note"></div>
         </section>
       </div>
       <section class="ro-block ro-day">
         <div class="ro-top"><h3>舆情监测 <small></small></h3>
-          <div class="ro-actions"><button data-open="channels">${icon('source')}采集渠道</button>
+          <div class="ro-actions">
+          <button data-open="overview">返回舆情</button>
+          <button data-open="channels">${icon('source')}采集渠道</button>
           <button data-open="query">${icon('search')}新闻与博主抓取</button></div>
         </div>
-        <div class="ro-tabs"></div>
-        <div class="ro-sources"></div>
+        <div class="ro-results">
+          <div class="ro-tabs"></div>
+          <div class="ro-sources"></div>
+        </div>
       </section>`;
+    this.trends.element.hidden=true;
+    this.get('.ro-results').append(this.trends.element);
     this.health=new ChannelHealth(this.element);
     this.get('.ro-day').before(this.health.element);
     this.chart.tabIndex=0;
     this.chart.setAttribute('role','img');
     this.get('.ro-canvas').append(this.chart);
     this.element.addEventListener('click',e=>{
+      if((e.target as Element).closest('.ro-tools,.robot-opinion'))return;
       const target=(e.target as Element).closest('button')?.dataset;
       if(!target)return;
       if(target.range)this.changeRange(Number(target.range));
       if(target.open)this.open(target.open);
+      if(target.retry==='opinion')void this.loadOpinion();
+      if(target.retry==='news')this.select(this.rows[this.selected]!.day);
+
       if(target.metric){
+        this.open('overview');
         this.metric=Number(target.metric);
         this.tab=[5,1,0,2][this.metric]!;
         this.update();
@@ -197,7 +215,22 @@ export class RobotOverview {
       if(target.step)this.pick(this.selected+Number(target.step));
     });
   }
-  hide(){this.observer.disconnect();}
+  mountTools(tools:HTMLElement){
+    this.get('.ro-day').append(tools);
+  }
+  manage(active:boolean){
+    const day=this.get('.ro-day');
+    day.classList.toggle('ro-managing',active);
+    day.scrollIntoView({block:'start'});
+    const target=active?'[data-open="overview"]':'.ro-tabs [aria-pressed="true"]';
+    (day.querySelector<HTMLElement>(target)??this.get('[data-open="query"]')).focus({preventScroll:true});
+  }
+  hide(){
+    this.observer.disconnect();
+    this.trends.hide();
+    this.renderedTrends=undefined;
+    ++this.opinionRequest;
+  }
   render(data:RobotSnapshot,range:number,day:string,ranges:[number,string][]){
     this.element.classList.remove('ro-waiting');
     const firstLoad=!this.snapshot;
@@ -213,22 +246,46 @@ export class RobotOverview {
     this.selected=this.rows.findIndex(r=>r.day===day);
     if(this.selected<0){
       // A manual date can precede the earliest archived record in the all-history view.
+      this.get('.ro-tabs').replaceChildren();
+      this.trends.element.hidden=true;
+      this.get('.ro-sources').hidden=false;
       this.get('.ro-sources').textContent=day+' 无可追溯的归档数据';
-      this.get('.ro-day h3 small').textContent=short(day);
+      this.get('.ro-day > .ro-top h3 small').textContent=short(day);
       this.get('.ro-line-label').textContent=day+' · 早于首条记录，可在图中另选日期';
-      for(const part of ['.ro-metrics','.ro-note'])this.get(part).replaceChildren();
+      for(const part of ['.ro-metrics','.ro-flow','.ro-note'])this.get(part).replaceChildren();
       this.paint();
       return;
     }
     if(this.opinion?.day!==day)this.opinion=undefined;
+    this.newsError=false;
     this.news=undefined;
+    void this.loadOpinion();
     this.update();
   }
-  evidence(day:string, data:RobotEvidencePage){
-    if(this.rows[this.selected]?.day===day){this.news=data; this.sources();}
+  evidence(day:string, data?:RobotEvidencePage){
+    if(this.rows[this.selected]?.day!==day)return;
+    this.newsError=!data;
+    this.news=data;
+    this.sources();
   }
-  social(data:OpinionEvidence){
-    if(this.rows[this.selected]?.day===data.day){this.opinion=data; this.sources();}
+  private async loadOpinion(){
+    const day=this.rows[this.selected]?.day;
+    if(!day)return;
+    const request=++this.opinionRequest;
+    if(this.opinionError){
+      this.opinionError=false;
+      this.sources();
+    }
+    try{
+      const data=await instantApi.robotOpinionEvidence(day);
+      if(data.day!==day)throw new Error('舆情日期不符');
+      if(request!==this.opinionRequest || this.rows[this.selected]?.day!==day)return;
+      this.opinion=data;
+    }catch{
+      if(request!==this.opinionRequest || this.rows[this.selected]?.day!==day)return;
+      this.opinionError=true;
+    }
+    this.sources();
   }
   private pick = (i:number)=>{
     if(this.rows[i] && i!==this.selected)this.select(this.rows[i]!.day);
@@ -254,6 +311,15 @@ export class RobotOverview {
       <span><button data-step="-1" aria-label="前一天" ${this.selected===0?'disabled':''}>‹</button>
       ${esc(day)} · ${row.values[this.metric]==null?'缺数':state}
       <button data-step="1" aria-label="后一天" ${this.selected===this.rows.length-1?'disabled':''}>›</button></span>`;
+    const tick=this.snapshot.last_tick;
+    const updated=tick && Number.isFinite(Date.parse(tick))?'最近汇总 '+dt(Date.parse(tick)/1000)+' 北京时间':'暂无汇总时间';
+    const flow=this.get('.ro-flow');
+    flow.hidden=this.metric!==0;
+    flow.innerHTML=`<span>固定新闻 <b>${fmt(p?.news_count)} / ${fmt(p?.news_total)}</b> 篇</span>
+      <span>平台覆盖 <b>${fmt(p?.platform_count)} / ${fmt(p?.platform_total)}</b> 路</span>
+      <span>扩展新闻 <b>${fmt(row.values[1])}</b> 篇</span>
+      <small>蓝线取固定新闻占比与平台平均占比，各占一半。题材抓取匹配的新闻计入灰柱，博主与社区讨论单列。</small>
+      ${day===this.snapshot.today?'<small>'+esc(updated)+(this.snapshot.state==='stale'?' · 汇总延迟':'')+'</small>':''}`;
     const sparse=this.metric===0 && this.rows.filter(r=>r.values[0]!=null).length<2;
     const notes=[
       `新闻占比 ${p?.news_share==null?'—':fmt(p.news_share)+'%'} · 平台平均占比 ${p?.platform_share==null?'—':fmt(p.platform_share)+'%'}`,
@@ -268,7 +334,7 @@ export class RobotOverview {
     note.innerHTML=`<details ${expanded?'open':''}><summary>${sparse?'综合热度不足两天 · ':''}${notes[this.metric]} <b>口径</b></summary>
       <p>综合热度 = 固定新闻占比 × 50% + 平台平均占比 × 50%。固定新闻为 CNBC 两路与 IEEE Spectrum，机器人报道 ${fmt(p?.news_count)} / ${fmt(p?.news_total)} 篇。平台覆盖 ${fmt(p?.platform_count)} / ${fmt(p?.platform_total)}，各自按匹配条目除以观测位置后等权平均。${scope}抖音按第三方公开榜位计量。微博、小红书补充榜、定向检索和博主观点单独统计。</p>
       <p>灰柱按右轴展示去重后的扩展新闻篇数，含题材抓取中匹配机器人的报道，不改变蓝线权重。按北京时间归档。空心点表示当日累计或覆盖有限，缺数断线。点击图或用方向键选日期。</p></details>`;
-    this.get('.ro-day h3 small').textContent=short(day);
+    this.get('.ro-day > .ro-top h3 small').textContent=short(day);
     this.sources();
     this.paint();
   }
@@ -305,8 +371,23 @@ export class RobotOverview {
     if(!current)return;
     const {day}=current;
     const data=this.snapshot;
-    const menu=['热榜','新闻','讨论','博主','搜索与社区','热度构成'];
-    this.get('.ro-tabs').innerHTML=[5,0,1,2,3,4].map(i=>`<button data-tab="${i}" aria-pressed="${this.tab===i}">${menu[i]}</button>`).join('');
+    const menu=['热榜','新闻','讨论','博主','搜索与社区','热度构成','平台趋势'];
+    const tabs=this.get('.ro-tabs');
+    if(!tabs.childElementCount)tabs.innerHTML=[5,0,1,2,3,4,6].map(i=>`<button data-tab="${i}" aria-pressed="${this.tab===i}">${menu[i]}</button>`).join('');
+    tabs.querySelectorAll('button').forEach(btn=>btn.setAttribute('aria-pressed',String(Number(btn.dataset.tab)===this.tab)));
+    this.trends.element.hidden=this.tab!==6;
+    this.get('.ro-sources').hidden=this.tab===6;
+    if(this.tab===6){
+      if(this.renderedTrends!==data){
+        this.trends.render(data,this.rows.map(r=>r.day),(picked,tab)=>{
+          this.tab=tab;
+          if(this.rows[this.selected]?.day===picked)this.sources();
+          else this.select(picked);
+        });
+        this.renderedTrends=data;
+      }
+      return;
+    }
     let table='', items='', hint='';
     const line=(name:string, label:string, value:string, info:string, missing=false,id='')=>{
       const status=id && day===data.today?`<small data-receipt="${esc(id)}"></small>`:'';
@@ -370,6 +451,13 @@ export class RobotOverview {
           article(platform.name+' · '+(e.kind==='reply'?'回复所在话题':'主帖')+' · '+dt(e.stamp).slice(11),e.title,e.url);
         }
       }
+      for(const post of this.opinion?.posts??[]){
+        article(post.name+' · '+dt(Date.parse(post.published)/1000),post.title,post.url);
+      }
+      for(const ref of this.opinion?.references??[]){
+        items+=`<article><small>${esc(ref.name)} · 按引用日展示，原帖内容和发布时间待核</small>
+          ${source(ref.url,'被引用的作品')}${source(ref.citing_url,'引用出处 · '+ref.citing_title)}</article>`;
+      }
       hint='来源|发帖 / 提问|评论 / 回答|状态';
     }else{
       const bloggers=this.opinion?.bloggers;
@@ -380,8 +468,12 @@ export class RobotOverview {
     const headers=hint?'<div class="ro-row ro-head">'+hint.split('|').map(s=>'<span>'+s+'</span>').join('')+'</div>':'';
     const empty=this.tab===1 ? (this.news?'本页暂无相关报道':'正在读取新闻出处') :
         !this.opinion?'当日来源待加载':this.tab===3?(this.opinion.bloggers?'暂无符合条件的作品或本人回复':'博主资料暂不可读取'):'当日样本暂无可展示的相关条目';
+    const retry=(this.opinionError && this.tab!==1?
+      '<p>部分出处读取失败</p><button data-retry="opinion">重试读取出处</button>':'')+
+      (this.newsError && (this.tab===1||this.tab===5)?
+        '<p>新闻出处读取失败</p><button data-retry="news">重试读取新闻</button>':'');
     this.get('.ro-sources').innerHTML=`<div>${headers}${table||'<p>当日样本待补充</p>'}</div>
-      <div class="ro-links"><h4>当日出处</h4>${items||'<p>'+empty+'</p>'}</div>`;
+      <div class="ro-links"><h4>当日出处</h4>${retry}${items||(retry?'':'<p>'+empty+'</p>')}</div>`;
     this.health.labels();
   }
 }

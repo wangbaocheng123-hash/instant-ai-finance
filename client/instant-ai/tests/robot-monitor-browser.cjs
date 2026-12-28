@@ -12,6 +12,7 @@ async function main() {
       const page = await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});
       const errors = [];
       const apiRequests = [];
+      let opinionError=false,newsError=false;
       let statusError=false, channelError=false, recovered=false;
       let selectedRange = null;
       let selectedReport = null;
@@ -53,6 +54,7 @@ async function main() {
               {id:'google',name:'谷歌新闻',group:'新闻检索',state:'ok',note:'最近检查通过'},
             ]}});
           }
+          if(route.request().postDataJSON().action==='catalog')return route.fulfill({json:{history:[],watches:[],authors:[],groups:[]}});
           assert.equal(route.request().postDataJSON().action,'watch_status');
           if(statusError)return route.fulfill({status:503,json:{error:'unavailable'}});
           const now=1798272000;
@@ -66,9 +68,11 @@ async function main() {
         }
         if (url.pathname === '/api/robots') {
           selectedRange = url.searchParams.get('days');
-          return route.fulfill({json:{state:'ok',today:'2026-12-26',fixed_version:'fixed-v1',
+          return route.fulfill({json:{state:'ok',today:'2026-12-26',last_tick:'2026-12-26T07:35:00Z',fixed_version:'fixed-v1',
             fixed_sources:['fixed-0'],version:1,rules:{anchors:[],categories:{},warning:150},growth:{1:null,7:null},
             fund:[{day:'2026-12-25',nav:1.1245,nav_change:-0.95}],series:{fixed:[point],expanded:[point]},today_points:{fixed:point,expanded:point},activity,platform_sources:platformSources,
+            opinion:{platforms:[{key:'forum',name:'测试社区',url:'https://example.com/forum',scope:'公开讨论'}],
+              days:[{source:'forum',day:'2026-12-26',state:'live',observed:'2026-12-26T07:30:00Z',posts:1,replies:0}]},
             hot_platforms:[{src:'douyin_hot',kind:'hotlist',day:'2026-12-26',samples:2,slots:40,topics:1,observations:2,
               checks:1,hours:1,score:.5,best_rank:2,last_sample:'2026-12-26T15:35:00'}],
             highlights:[],external:[],hotlist:[],hot_details:[],sources:[{key:'gdelt', name:'GDELT 索引',
@@ -84,12 +88,17 @@ async function main() {
           }});
         }
         if (url.pathname === '/api/robots/opinion/evidence') {
+          if(opinionError)return route.fulfill({status:503,json:{error:'unavailable'}});
           const day=url.searchParams.get('day');
-          return route.fulfill({json:{day,discussion:[],ranked:day!=='2026-12-26'?[]:[
+          return route.fulfill({json:{day,discussion:[],
+            posts:[{name:'测试平台',url:'https://example.com/post',title:'测试帖子',published:day+'T01:08:00Z'}],
+            references:[{name:'外部平台',url:'https://example.com/source',citing_title:'仅作引用',citing_url:'https://example.com/quote'}],
+            ranked:day!=='2026-12-26'?[]:[
             {src:'douyin_hot',kind:'hotlist',title:'测试机器人话题',name:'抖音热榜',hours:1,best_rank:2,
              peak_heat:123456,url:'https://www.douyin.com/hot/12345'}]}});
         }
         if (url.pathname === '/api/robots/evidence') {
+          if(newsError)return route.fulfill({status:503,json:{error:'unavailable'}});
           assert.ok(['2026-12-25','2026-12-26'].includes(url.searchParams.get('day')));
           return route.fulfill({json:{items:[evidence],total:1,offset:0}});
         }
@@ -119,8 +128,37 @@ async function main() {
       assert.equal(selectedRange,'30');
       await page.getByRole('img',{name:'机器人产业综合热度曲线，单位分'}).waitFor();
       assert.equal(await page.locator('.robot-activity-score').textContent(),'6.85 / 100');
-      assert.equal(await page.locator('.robot-opinion-legend').getByText('黑客新闻科技热榜',{exact:true}).count(),4);
-      assert.equal(await page.locator('.robot-opinion-legend').getByText('GitHub Trending',{exact:true}).count(),0);
+      const dayPanel=page.locator('.ro-day');
+      assert.equal(await dayPanel.count(),1);
+      assert.equal(await page.getByText(/采集管理 · 新闻、博主与持续监测|分渠道舆情与出处/).count(),0);
+      assert.equal(await dayPanel.locator('#topic-monitor').isVisible(),false);
+      assert.equal(await page.locator('.translate-button').isVisible(),false);
+      await page.locator('#headlineNotice').evaluate(el=>el.classList.remove('hidden'));
+      assert.equal(await page.locator('#headlineNotice').isVisible(),false);
+      assert.match(await page.locator('.ro-flow').textContent(),/固定新闻 2 \/ 23.*平台覆盖 2 \/ 2.*扩展新闻 2.*15:35 北京时间/s);
+      await dayPanel.getByRole('button',{name:'平台趋势'}).click();
+      const trends=dayPanel.locator('.robot-opinion');
+      await trends.locator('canvas').waitFor();
+      assert.equal(await trends.locator('canvas').count(),1);
+      assert.equal(await trends.locator('.robot-opinion-legend').getByText('黑客新闻科技热榜',{exact:true}).count(),1);
+      assert.equal(await trends.locator('.robot-opinion-legend').getByText('GitHub Trending',{exact:true}).count(),0);
+      await trends.getByLabel('平台趋势来源').selectOption('douyin_hot');
+      assert.equal(await trends.locator('.robot-opinion-legend span').count(),1);
+      await trends.getByLabel('平台趋势指标').selectOption('8');
+      await trends.getByRole('img',{name:/主帖与提问/}).evaluate(canvas=>{
+        canvas.dispatchEvent(new MouseEvent('click',{clientX:canvas.getBoundingClientRect().right-1}));
+      });
+      await dayPanel.locator('[data-tab="2"][aria-pressed=true]').waitFor();
+      await dayPanel.getByRole('link',{name:/测试帖子/}).waitFor();
+      assert.equal(await dayPanel.getByRole('link',{name:/引用出处/}).getAttribute('href'),'https://example.com/quote');
+      await dayPanel.locator('[data-open="query"]').click();
+      await dayPanel.locator('.tm-search').waitFor();
+      assert.equal(await dayPanel.locator('.ro-tabs').isVisible(),false);
+      await dayPanel.getByRole('button',{name:'返回舆情'}).click();
+      await dayPanel.locator('[data-tab="2"][aria-pressed=true]').waitFor();
+      assert.equal(await dayPanel.locator('.tm-search').isVisible(),false);
+      await dayPanel.locator('[data-tab="5"]').click();
+      assert.equal(apiRequests.filter(r=>r.startsWith('/api/robots/opinion/evidence')).length,1);
       const health=page.locator('.rc');
       const channel=id=>health.locator('[data-channel="'+id+'"]');
       await channel('douyin_hot').waitFor();
@@ -155,8 +193,20 @@ async function main() {
       await dy.getByText(/榜单峰值 123,456/).waitFor({timeout:4000});
       assert.match(await dy.textContent(),/最近一期 15:35.*采到 2 期.*1 个小时段/s);
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+      opinionError=newsError=true;
       await page.locator('.ro-canvas canvas').press('ArrowLeft');
+      const retry=dayPanel.getByRole('button',{name:'重试读取出处'});
+      const retryNews=dayPanel.getByRole('button',{name:'重试读取新闻'});
+      await retry.waitFor();
+      await retryNews.waitFor();
+      opinionError=false;
+      await retry.click();
+      await retry.waitFor({state:'detached'});
+      newsError=false;
+      await retryNews.click();
+      await retryNews.waitFor({state:'detached'});
       assert.match(await dy.locator('summary').textContent(),/缺采/);
+      assert.doesNotMatch(await page.locator('.ro-flow').textContent(),/最近汇总|15:35/);
       assert.equal(await page.locator('.ro-row .rc-tag').count(),0);
       assert.match(await dy.textContent(),/未纳入综合热度/);
       assert.doesNotMatch(await dy.textContent(),/15:35|123,456/);
@@ -167,7 +217,11 @@ async function main() {
       assert.match(await watchItems.nth(1).textContent(),/黄金.*等待连接.*看多 .*看空.*1.2 位已查完.*采集器未连接/s);
       assert.match(await watchItems.nth(2).textContent(),/已暂停/);
       assert.doesNotMatch(await watchItems.nth(2).textContent(),/下次/);
-      assert.match(await page.locator('.ro-day h3').textContent(),/12\/25/);
+      assert.match(await page.locator('.ro-day > .ro-top h3').textContent(),/12\/25/);
+      await dayPanel.locator('[data-open="channels"]').click();
+      await dayPanel.locator('.ch-main').waitFor();
+      await dayPanel.getByRole('button',{name:'返回舆情'}).click();
+      assert.match(await page.locator('.ro-day > .ro-top h3').textContent(),/12\/25/);
       await page.locator('.ro-canvas canvas').press('ArrowRight');
       await page.locator('.ro-metrics [data-metric="2"]').click();
       assert.match(await dy.locator('summary').textContent(),/1 个/);
@@ -247,6 +301,7 @@ async function main() {
         assert(apiRequests.length>0 && apiRequests.every(request=>request.split('?')[0]===endpoint),
           `${id} refreshed unrelated endpoints: ${apiRequests}`);
         if (id === 'china') {
+          assert.equal(await page.locator('.translate-button').isVisible(),true);
           assert.deepEqual(apiRequests.map(request=>new URL(request,page.url()).searchParams.get('topic')),['中国财经']);
         }
         assert.equal(new URL(page.url()).searchParams.get('section'),id);

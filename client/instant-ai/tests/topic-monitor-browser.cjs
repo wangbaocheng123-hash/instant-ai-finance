@@ -150,6 +150,11 @@ async function main(){
   await action('plan').click();
   await tm.locator('dialog input[name="aliases"]').waitFor();
   await action('close').click();
+  // Closing the inline tools removes the old deep link without modifying saved watches.
+  assert.ok(new URL(page.url()).searchParams.has('query'));
+  await page.getByRole('button',{name:'返回舆情'}).click();
+  assert.equal(new URL(page.url()).searchParams.has('query'),false);
+  assert.equal(await tm.isVisible(),false);
   // Topic status stays available even if the robot chart did not load.
   await page.locator('.rw-item[data-watch="test-id"]').click();
   await page.waitForFunction(id=>new URL(location.href).searchParams.get('query')===id,jobs[0].id);

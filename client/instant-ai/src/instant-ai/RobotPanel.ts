@@ -2,7 +2,7 @@ import { WatchStatus } from './WatchStatus';
 import { RobotOverview } from './RobotOverview';
 import type { TopicPanel } from './TopicPanel';
 import './robot-research.css';
-import { RobotOpinionPanel, type OpinionSnapshot, type PlatformHotDay, type SnapshotSource, type RestrictedPlatform } from "./RobotOpinionPanel.js";
+import { type OpinionSnapshot, type PlatformHotDay, type SnapshotSource, type RestrictedPlatform } from "./RobotOpinionPanel.js";
 import { RobotGptPanel } from "./RobotGptPanel.js";
 import { instantApi } from './api.js';
 import { robotSourceLabel } from './robotSourceLabel.js';
@@ -151,10 +151,9 @@ export class RobotPanel {
   private readonly chartHost = el('div', undefined, 'robot-chart');
   private readonly overview = new RobotOverview(day=>this.selectDay(day), range=>this.setRange(range), action=>this.openTopics(action));
   private readonly watches:WatchStatus;
-  private readonly tools = el('details', undefined, 'ro-tools');
+  private readonly tools = el('div', undefined, 'ro-tools');
   private readonly analysis = el('div');
   private readonly gpt = new RobotGptPanel();
-  private readonly opinion = new RobotOpinionPanel();
   private active = false;
   private range = 30;
   private metric: Metric = 'effective';
@@ -178,12 +177,9 @@ export class RobotPanel {
     });
     this.overview.element.querySelector('.ro-grid')!.append(this.watches.element);
     topics.element.addEventListener('watch-changed',()=>this.watches.refresh());
-    this.opinion.onEvidence = data => this.overview.social(data);
-    this.tools.append(el('summary','采集管理 · 新闻、博主与持续监测'), topics.element);
-    this.tools.ontoggle = () => {
-      const visible = this.active && this.tools.open;
-      if (visible === topics.element.hidden) topics.show(visible);
-    };
+    this.tools.hidden = true;
+    this.tools.append(topics.element);
+    this.overview.mountTools(this.tools);
     topics.element.addEventListener('topic-complete', () => {
       if(this.active) void this.refresh();
     });
@@ -194,16 +190,23 @@ export class RobotPanel {
     title.append(el('h2','机器人信息监测'), el('span','公开来源 · 每日归档'));
     header.append(title, this.badge);
     this.analysis.append(el('p','正在读取监测数据…'));
-    this.body.append(this.overview.element, this.tools, this.analysis);
+    this.body.append(this.overview.element, this.analysis);
     this.element.append(header, this.body);
   }
 
   openTopics(action:string): void {
-    this.tools.open=true;
+    if(action==='overview'){
+      if(this.tools.hidden)return;
+      this.topics.returnToOverview();
+      this.tools.hidden=true;
+      this.overview.manage(false);
+      return;
+    }
+    this.tools.hidden=false;
+    this.overview.manage(true);
     if(this.topics.element.hidden)this.topics.show(true);
     if(action==='douyin')this.topics.openDouyinBoard();
     if(action==='query'||action==='authors')this.topics.openRobotQuery(this.day||this.snapshot?.today||'', action==='authors');
-    this.tools.scrollIntoView({block:'start'});
     if(action==='channels')this.topics.channels.open();
   }
 
@@ -220,12 +223,11 @@ export class RobotPanel {
     if (!active) {
       this.overview.hide();
       this.gpt.show(false);
-      this.opinion.hide();
       this.inspectEvidence = undefined;
     }
     this.watches.show(active);
     this.topics.channels.watch(active);
-    if(this.tools.open)this.topics.show(active);
+    if(!this.tools.hidden)this.topics.show(active);
     if (!active) this.chartObserver?.disconnect();
     else void this.refresh();
   }
@@ -235,7 +237,7 @@ export class RobotPanel {
     // Refresh may run on app resume. Preserve any open keyword editor.
     if (!force && this.body.querySelector('form:focus-within')) return;
     if(force)this.watches.refresh();
-    if(force && this.tools.open)void this.topics.refresh();
+    if(force && !this.tools.hidden)void this.topics.refresh();
     else if(force)void this.topics.channels.reload();
     const request = ++this.request;
     this.busy = true;
@@ -278,7 +280,6 @@ export class RobotPanel {
     if (data.state === 'starting') {
       this.analysis.append(el('p', '正在等待首轮真实采集。没有数据的日期会留空。'));
     }
-    this.opinion.render(data, this.range, range => this.setRange(range), day => this.selectDay(day), this.day);
 
     const history = this.history(data);
     this.gpt.setActivity(data.activity ?? []);
@@ -301,7 +302,7 @@ export class RobotPanel {
     }
     overview.append(cards, el('p', `完整日窗口增长率 · 昨日 ${format(data.growth?.['1'],'%')} · 7日 ${format(data.growth?.['7'],'%')} · 20日 ${format(data.growth?.['20'],'%')} · 30日 ${format(data.growth?.['30'],'%')}`),
       el('p','固定新闻样本以此前 28 个达标完整日为基准 100，可在历史趋势中查看。'));
-    this.analysis.append(history, this.opinion.element, this.gpt.element, overview, this.rankings(data), this.alerts(data), this.sources(data), this.rules(data));
+    this.analysis.append(history, this.gpt.element, overview, this.rankings(data), this.alerts(data), this.sources(data), this.rules(data));
     this.gpt.show(true);
   }
 
@@ -315,7 +316,6 @@ export class RobotPanel {
     }
     this.overview.day(day);
     this.inspectEvidence?.(day);
-    this.opinion.setDay(day);
   }
 
   private history(data: RobotSnapshot): HTMLElement {
@@ -483,7 +483,9 @@ export class RobotPanel {
       }
       container.append(controls);
     } catch {
-      if (request === this.evidenceRequest) container.replaceChildren(el('p','来源读取失败，可重新选择日期。'));
+      if (request !== this.evidenceRequest) return;
+      this.overview.evidence(day);
+      container.replaceChildren(el('p','来源读取失败，可重新选择日期。'));
     }
   }
 
