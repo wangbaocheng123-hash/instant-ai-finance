@@ -57,6 +57,22 @@ class MonitorTests(unittest.TestCase):
             monitor._source(db, key, key, "https://www.example.com", "instant-ai", "fixed",
                            "en", "美国", monitor.now_text(NOW))
 
+    def test_extended_discovery_requires_context_and_keeps_fixed_baseline(self):
+        rules = {"anchors": [], "categories": {}}
+        for title, category in (("新款灵巧手发布", "灵巧手"), ("robotic arm in manufacturing", "工业机器人"),
+                                ("具身大模型的训练", "具身智能"), ("協働ロボの応用", "工业机器人")):
+            row = monitor.classify(title, "", rules, "ofweek-components", "expanded")
+            self.assertIn(category, row["categories"])
+            self.assertFalse(monitor.classify(title, "", rules, "sample", "fixed")["relevant"])
+        for title in ("扩产行星滚柱丝杠", "六维力传感器落地"):
+            self.assertFalse(monitor.classify(title, "", rules, "other", "expanded")["relevant"])
+            self.assertTrue(monitor.classify(title, "", rules, "ofweek-components", "expanded")["relevant"])
+        for title in ("智元拟发行债券", "拓普集团业绩报告", "普通伺服电机", "robotic process automation"):
+            self.assertFalse(monitor.classify(title, "", rules, "topic-bing", "expanded")["relevant"])
+        for title, company in (("宇树发布新款机器犬", "宇树科技"), ("智元具身智能产品", "智元机器人"),
+                               ("두산로보틱스 협동로봇", "斗山机器人"), ("银河通用人形机器人", "银河通用")):
+            self.assertIn(company, monitor.classify(title, "", rules, "topic-bing", "expanded")["companies"])
+
     def test_multilingual_context_and_unverified_reports(self):
         rules = {"anchors": [], "categories": {}}
         for term in ("紫金矿业铜矿增长", "Auto servo motor sales", "A figure about weather"):
@@ -199,6 +215,8 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(result[0],200)
                 method["Cookie"] = result[1].split(";",1)[0]
                 self.assertEqual(request("GET","/api/robots?days=7", headers=method)[0],200)
+                self.assertEqual(request("GET","/api/robots/evidence?day=2026-12-26&cohort=expanded", headers=method)[0],200)
+                self.assertEqual(request("GET","/api/robots/evidence?day=2026-12-26&cohort=unknown", headers=method)[0],400)
                 self.assertEqual(request("GET","/api/robots?days=-1", headers=method)[0],400)
                 self.assertEqual(request("POST","/api/robots/rules",{"anchors":[],"categories":{},"warning":175}, method)[0],200)
             finally:
@@ -220,6 +238,8 @@ class MonitorTests(unittest.TestCase):
         self.assertIsNone(parse_entries(arxiv,sample)[0].published_at)
         gdelt = next(f for f in FEEDS if f.key=="gdelt-robotics")
         response = {"timeline":[{"series":"Article Count","data":[{"date":"20261225T000000Z","value":12}]}]}
+        self.assertEqual(parse_series(gdelt,json.dumps(response).encode(),NOW),[("2026-12-25","articles",12)])
+        response["timeline"][0]["data"].append({"date":"20261226T000000Z","value":4})
         self.assertEqual(parse_series(gdelt,json.dumps(response).encode(),NOW),[("2026-12-25","articles",12)])
         response["timeline"][0]["data"].append({"date":"20261225T040000Z","value":9})
         with self.assertRaises(ValueError):

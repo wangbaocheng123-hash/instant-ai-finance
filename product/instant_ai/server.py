@@ -1284,6 +1284,7 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
         elif path == "/api/robots/evidence":
             try:
                 self._json(robot_monitor.evidence(query.get("day", [""])[0],
+                                                  cohort=query.get("cohort", ["all"])[0],
                                                   offset=int(query.get("offset", ["0"])[0])))
             except ValueError as error:
                 self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)

@@ -1,12 +1,16 @@
 import { ChannelHealth } from './ChannelHealth';
 import { dt, esc, icon } from './TopicCharts';
-import type { RobotSnapshot, RobotEvidencePage } from './RobotPanel';
+import type { RobotSnapshot, RobotEvidencePage, RobotEvidenceScope } from './RobotPanel';
 import { instantApi } from './api.js';
 import { RobotOpinionPanel, type OpinionEvidence } from './RobotOpinionPanel';
 
 const DAY = 86400000;
 const metrics = ['综合热度', '新闻量', '上榜话题', '讨论量'];
 const units = ['分', '篇', '个', '条'];
+const newsScopes = [
+  ['expanded', '扩展新闻'], ['professional', '专业与科研'], ['search', '检索线索'],
+] as const;
+type EvidenceView = { offset: number; page?: RobotEvidencePage; error?: boolean };
 const short = (day:string) => day.slice(5).replace('-', '/');
 const fmt = (value?:number|null) => value == null ? '—' : value.toLocaleString('zh-CN', {maximumFractionDigits:2});
 const source = (url:string, label:string) => /^https?:\/\//i.test(url)
@@ -26,7 +30,8 @@ function timeline(data:RobotSnapshot, range:number):Trace[] {
     if (row.state === 'complete' && !row.issue && row.posts!=null && row.replies!=null) sum.complete++;
     discussion.set(row.day,sum);
   }
-  const first = [data.today, ...heat.keys(), ...discussion.keys(), ...hot.keys(), ...news.keys(), ...(data.hot_platforms??[]).map(row=>row.day), ...(data.series?.fixed??[]).map(row=>row.day)].sort()[0]!;
+  const first = [data.today, ...heat.keys(), ...discussion.keys(), ...hot.keys(), ...(data.hot_platforms??[]).map(row=>row.day),
+    ...Object.values(data.series??{}).flatMap(points=>points.map(row=>row.day))].sort()[0]!;
   const end = Date.parse(data.today);
   const count = range || 1 + (end - Date.parse(first))/DAY;
   return Array.from({length:count}, (_, i) => {
@@ -159,8 +164,9 @@ export class RobotOverview {
   private opinionError = false;
   private trends = new RobotOpinionPanel();
   private renderedTrends?: RobotSnapshot;
-  private news?:RobotEvidencePage;
-  private newsError=false;
+  private newsScope:RobotEvidenceScope='expanded';
+  private pages=new Map<RobotEvidenceScope,EvidenceView>();
+  private counts?:RobotEvidencePage['counts'];
   private get(selector:string) {return this.element.querySelector<HTMLElement>(selector)!;}
 
   constructor(private select:(day:string)=>void, private changeRange:(range:number)=>void,
@@ -203,11 +209,21 @@ export class RobotOverview {
       if(target.range)this.changeRange(Number(target.range));
       if(target.open)this.open(target.open);
       if(target.retry==='opinion')void this.loadOpinion();
-      if(target.retry==='news')this.select(this.rows[this.selected]!.day);
+      const scope=newsScopes.find(([key])=>key===target.newsScope);
+      if(scope){
+        this.newsScope=scope[0];
+        this.sources();
+      }
+      if(target.newsOffset!==undefined){
+        const cohort=this.tab===5?'fixed':this.newsScope;
+        void this.loadNews(cohort,Number(target.newsOffset));
+        this.sources();
+      }
 
       if(target.metric){
         this.open('overview');
         this.metric=Number(target.metric);
+        if(this.metric===1)this.newsScope='expanded';
         this.tab=[5,1,0,2][this.metric]!;
         this.update();
       }
@@ -230,6 +246,7 @@ export class RobotOverview {
     this.trends.hide();
     this.renderedTrends=undefined;
     ++this.opinionRequest;
+    this.pages.clear();
   }
   render(data:RobotSnapshot,range:number,day:string,ranges:[number,string][]){
     this.element.classList.remove('ro-waiting');
@@ -243,6 +260,8 @@ export class RobotOverview {
     this.day(day);
   }
   day(day:string){
+    this.pages.clear();
+    this.counts=undefined;
     this.selected=this.rows.findIndex(r=>r.day===day);
     if(this.selected<0){
       // A manual date can precede the earliest archived record in the all-history view.
@@ -257,16 +276,23 @@ export class RobotOverview {
       return;
     }
     if(this.opinion?.day!==day)this.opinion=undefined;
-    this.newsError=false;
-    this.news=undefined;
     void this.loadOpinion();
     this.update();
   }
-  evidence(day:string, data?:RobotEvidencePage){
-    if(this.rows[this.selected]?.day!==day)return;
-    this.newsError=!data;
-    this.news=data;
-    this.sources();
+  private async loadNews(cohort:RobotEvidenceScope,offset:number){
+    const day=this.rows[this.selected]?.day;
+    if(!day)return;
+    const view:EvidenceView={offset};
+    this.pages.set(cohort,view);
+    try{
+      view.page=await instantApi.robotEvidence(day,offset,cohort);
+    }catch{
+      view.error=true;
+    }
+    // A date change or refresh discards outstanding pages for the previous snapshot.
+    if(this.pages.get(cohort)!==view)return;
+    if(view.page?.counts)this.counts=view.page.counts;
+    if(cohort===(this.tab===5?'fixed':this.tab===1?this.newsScope:null))this.sources();
   }
   private async loadOpinion(){
     const day=this.rows[this.selected]?.day;
@@ -388,7 +414,11 @@ export class RobotOverview {
       }
       return;
     }
-    let table='', items='', hint='';
+    const cohort=this.tab===5?'fixed':this.tab===1?this.newsScope:null;
+    if(cohort && !this.pages.has(cohort))void this.loadNews(cohort,0);
+    const view=cohort?this.pages.get(cohort):undefined;
+    const news=view?.page;
+    let table='', items='', hint='', controls='';
     const line=(name:string, label:string, value:string, info:string, missing=false,id='')=>{
       const status=id && day===data.today?`<small data-receipt="${esc(id)}"></small>`:'';
       table+=`<div class="ro-row"><div><b>${esc(name)}</b>${status}</div><span>${esc(label)}</span><strong>${esc(value)}</strong>
@@ -412,7 +442,7 @@ export class RobotOverview {
         line(title,ratio(r?.observations,r?.slots),pct(r?.slots&&r.observations!=null?100*r.observations/r.slots:null),
           r?.hours?r.hours+' 小时段':'缺采',!r?.hours,board(s.key));
       }
-      for(const r of this.news?.items??[])if(r.cohort==='fixed')article(r.name,r.title,r.url);
+      for(const r of news?.items??[])article(r.name,r.title,r.url);
       for(const r of this.opinion?.ranked??[])if(data.platform_sources?.some(s=>s.key===r.src && s.composite!==false && (!s.composite_from || day>=s.composite_from)))
         article(r.name+(r.best_rank?' · 最高第 '+r.best_rank+' 名':''),r.title,r.url);
       hint='统计来源|命中 / 样本|占比|权重与覆盖';
@@ -431,9 +461,11 @@ export class RobotOverview {
       }
       hint='渠道|命中 / 观测位|去重话题|覆盖';
     }else if(this.tab===1){
+      controls=`<div class="ro-news-scopes" role="group" aria-label="当日来源记录">
+        ${newsScopes.map(([key,label])=>`<button data-news-scope="${key}" aria-pressed="${this.newsScope===key}">${label} ${fmt(this.counts?.[key])}</button>`).join('')}
+        <small>按出处计数，扩展新闻含固定来源。曲线按报道去重。</small></div>`;
       const seen=new Map<string,{name:string,count:number}>();
-      for(const r of this.news?.items??[]){
-        if(!['fixed','expanded'].includes(r.cohort))continue;
+      for(const r of news?.items??[]){
         const name=r.name;
         const channel=data.sources?.find(s=>s.key===r.src)?.channel;
         const id=channel==='topic'?r.src.slice(6):channel==='instant-ai'?'wire:'+r.src:'robot:'+r.src;
@@ -451,6 +483,13 @@ export class RobotOverview {
           article(platform.name+' · '+(e.kind==='reply'?'回复所在话题':'主帖')+' · '+dt(e.stamp).slice(11),e.title,e.url);
         }
       }
+      const samples=this.opinion?.post_counts??[];
+      if(samples.length){
+        const total=samples.reduce((sum,row)=>sum+row.total,0);
+        table+='<h4>补充讨论样本</h4>';
+        for(const sample of samples)line(sample.name,fmt(sample.total),'—','单独统计');
+        table+='<p>共 '+fmt(total)+' 条，列出 '+fmt(this.opinion?.posts?.length)+' 条出处。讨论量曲线仅统计上方社区。</p>';
+      }
       for(const post of this.opinion?.posts??[]){
         article(post.name+' · '+dt(Date.parse(post.published)/1000),post.title,post.url);
       }
@@ -466,14 +505,24 @@ export class RobotOverview {
         <button data-open="authors">选择博主并查询</button>`;
     }
     const headers=hint?'<div class="ro-row ro-head">'+hint.split('|').map(s=>'<span>'+s+'</span>').join('')+'</div>':'';
-    const empty=this.tab===1 ? (this.news?'本页暂无相关报道':'正在读取新闻出处') :
+    const empty=this.tab===1 ? (news?'当日暂未收录该类记录':'正在读取出处') :
         !this.opinion?'当日来源待加载':this.tab===3?(this.opinion.bloggers?'暂无符合条件的作品或本人回复':'博主资料暂不可读取'):'当日样本暂无可展示的相关条目';
     const retry=(this.opinionError && this.tab!==1?
       '<p>部分出处读取失败</p><button data-retry="opinion">重试读取出处</button>':'')+
-      (this.newsError && (this.tab===1||this.tab===5)?
-        '<p>新闻出处读取失败</p><button data-retry="news">重试读取新闻</button>':'');
-    this.get('.ro-sources').innerHTML=`<div>${headers}${table||'<p>当日样本待补充</p>'}</div>
-      <div class="ro-links"><h4>当日出处</h4>${retry}${items||(retry?'':'<p>'+empty+'</p>')}</div>`;
+      (view?.error?`<p>新闻出处读取失败</p><button data-news-offset="${view.offset}">重试读取新闻</button>`:'');
+    let pager='';
+    if(view && news){
+      const start=view.offset;
+      const end=start+news.items.length;
+      const label=cohort==='fixed'?'固定新闻出处':'出处';
+      pager=`<div class="ro-news-pager">
+        <small>${label} ${start||end<news.total?`${start+1}–${end} / `:''}${fmt(news.total)} 条</small>
+        ${start>0?`<button data-news-offset="${Math.max(0,start-80)}">上一页</button>`:''}
+        ${end<news.total && end>start?`<button data-news-offset="${end}">下一页</button>`:''}
+      </div>`;
+    }
+    this.get('.ro-sources').innerHTML=`${controls}<div>${headers}${table||'<p>当日样本待补充</p>'}</div>
+      <div class="ro-links"><h4>当日出处</h4>${pager}${retry}${items||(retry?'':'<p>'+empty+'</p>')}</div>`;
     this.health.labels();
   }
 }

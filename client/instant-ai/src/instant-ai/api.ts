@@ -1,6 +1,6 @@
 import type { OpinionEvidence, YoutubeSnapshot } from "./RobotOpinionPanel.js";
 import type { RobotGptSnapshot } from "./RobotGptPanel.js";
-import type { RobotEvidencePage, RobotRules, RobotSnapshot } from "./RobotPanel.js";
+import type { RobotEvidencePage, RobotEvidenceScope, RobotRules, RobotSnapshot } from "./RobotPanel.js";
 import type {
   AppStatus, AuthLoginResult, AuthStatus, BloggerCreatorsResponse, BloggerCreatorWorksResponse,
   BloggerLibraryStatus, BloggerWorkDetail, FinanceItem, FinanceItemDetail, ModelMrChatConfig, ModelMrChatResult,
@@ -63,7 +63,11 @@ export const instantApi = {
   robotSnapshot: (days: number) => request<RobotSnapshot>(`/api/robots?days=${days}`),
   robotYoutube: () => request<YoutubeSnapshot>('/api/robots/youtube', { signal: AbortSignal.timeout(32_000) }),
   robotOpinionEvidence: (day: string) => request<OpinionEvidence>(`/api/robots/opinion/evidence?day=${encodeURIComponent(day)}`),
-  robotEvidence: (day: string, offset: number) => request<RobotEvidencePage>(`/api/robots/evidence?day=${encodeURIComponent(day)}&offset=${offset}`),
+  robotEvidence: (day: string, offset: number, cohort?: RobotEvidenceScope) => {
+    const query = new URLSearchParams({ day, offset: String(offset) });
+    if (cohort) query.set('cohort', cohort);
+    return request<RobotEvidencePage>(`/api/robots/evidence?${query}`);
+  },
   robotGpt: (days: number, day?: string, revision?: number) => {
     const query = new URLSearchParams({ days: String(days) });
     if (day) query.set('day', day);

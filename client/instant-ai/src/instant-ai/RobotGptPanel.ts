@@ -281,7 +281,7 @@ export class RobotGptPanel {
     }
     const rank = el('div');
     for (const [title, rows] of [['细分产业', m.categories], ['企业', m.companies]] as const) {
-      if (rows.length) rank.append(el('p', `${title} · ${rows.slice(0, 12).map(([name, count]) => `${name} ${count}`).join('，')}`));
+      if (rows.length) rank.append(el('p', `${title} · ${rows.map(([name, count]) => `${name} ${count}`).join('，')}`));
     }
     if (rank.childNodes.length) panel.append(disclosure('样本排行', rank));
     const byId = new Map(selected.sources.map(source => [source.id, source]));

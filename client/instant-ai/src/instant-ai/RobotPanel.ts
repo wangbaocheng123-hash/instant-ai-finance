@@ -104,7 +104,13 @@ export interface RobotSnapshot {
   rank_trends?: Record<string, Record<string, { count: number; growth: number | null }>>;
   heat_alert?: { day: string; heat: number; baseline: number; threshold: number } | null;
 }
-export interface RobotEvidencePage { items: Evidence[]; total: number; offset?: number }
+export type RobotEvidenceScope = 'fixed' | 'expanded' | 'professional' | 'search';
+export interface RobotEvidencePage {
+  items: Evidence[];
+  total: number;
+  offset?: number;
+  counts?: Record<RobotEvidenceScope, number>;
+}
 type Metric = 'raw' | 'effective' | 'events' | 'spread' | 'denominator' | 'risks' | 'search' | 'share' | 'heat' | 'hotlist' | 'technology' | 'commercial' | 'tone' | 'gdelt' | 'views';
 
 const METRICS: [Metric, string][] = [
@@ -245,7 +251,10 @@ export class RobotPanel {
       const data = await instantApi.robotSnapshot(this.range);
       if (request !== this.request || !this.active) return;
       if(!data.today)throw new Error('统计日期缺失');
-      if(this.day===this.snapshot?.today)this.day=data.today;
+      if(this.day===this.snapshot?.today && this.day!==data.today){
+        this.day=data.today;
+        this.evidenceOffset=0;
+      }
       this.snapshot = data;
       this.badge.textContent = data.state === 'starting' ? '首次采集中' : data.state === 'stale' ? '更新延迟' : '汇总任务正常';
       this.render();
@@ -275,7 +284,10 @@ export class RobotPanel {
     if (!data) return;
     this.chartObserver?.disconnect();
     this.analysis.replaceChildren();
-    if(!this.day || this.day>data.today || (this.range && Date.parse(data.today)-Date.parse(this.day)>=this.range*86400000))this.day=data.today;
+    if(!this.day || this.day>data.today || (this.range && Date.parse(data.today)-Date.parse(this.day)>=this.range*86400000)){
+      this.day=data.today;
+      this.evidenceOffset=0;
+    }
     this.overview.render(data,this.range,this.day,RANGES);
     if (data.state === 'starting') {
       this.analysis.append(el('p', '正在等待首轮真实采集。没有数据的日期会留空。'));
@@ -289,18 +301,21 @@ export class RobotPanel {
     overview.append(el('p', `${data.today} 北京时间实时累计 · 固定样本 ${sample || '待初始化'}，规则 v${data.version || '—'}`));
     const cards = el('div', undefined, 'robot-cards');
     const labelData = [
-      ['今日原始机器人条目',format(today?.raw)], ['去重后有效信息',format(today?.effective)],
-      ['独立事件估计',format(today?.events)], ['报道占比',format(today?.share,'%')],
-      ['最近可比日热度',format(data.latest_heat?.heat)], ['固定来源正常',`${(data.sources || []).filter(s => s.cohort === 'fixed' && s.state === 'ok').length} / ${data.fixed_sources?.length ?? '—'}`],
-      ['正向报道线索',format(today?.effective ? today.positive / today.effective * 100 : null,'%')],
-      ['负向报道线索',format(today?.effective ? today.negative / today.effective * 100 : null,'%')],
+      ['扩展新闻（含固定）',format(data.today_points?.expanded?.effective)],
+      ['专业与科研',format(data.today_points?.professional?.effective)],
+      ['主动检索线索',format(data.today_points?.search?.effective)],
+      ['固定新闻原始条目',format(today?.raw)], ['固定新闻去重篇数',format(today?.effective)],
+      ['固定新闻事件估计',format(today?.events)], ['固定新闻报道占比',format(today?.share,'%')],
+      ['固定样本最近可比日热度',format(data.latest_heat?.heat)], ['固定来源正常',`${(data.sources || []).filter(s => s.cohort === 'fixed' && s.state === 'ok').length} / ${data.fixed_sources?.length ?? '—'}`],
+      ['固定新闻正向线索占比',format(today?.effective ? today.positive / today.effective * 100 : null,'%')],
+      ['固定新闻负向线索占比',format(today?.effective ? today.negative / today.effective * 100 : null,'%')],
     ];
     for (const [label, amount] of labelData) {
       const card = el('div', undefined, 'robot-card');
       card.append(el('span',label), el('strong',amount));
       cards.append(card);
     }
-    overview.append(cards, el('p', `完整日窗口增长率 · 昨日 ${format(data.growth?.['1'],'%')} · 7日 ${format(data.growth?.['7'],'%')} · 20日 ${format(data.growth?.['20'],'%')} · 30日 ${format(data.growth?.['30'],'%')}`),
+    overview.append(cards, el('p', `固定新闻完整日增长率 · 昨日 ${format(data.growth?.['1'],'%')} · 7日 ${format(data.growth?.['7'],'%')} · 20日 ${format(data.growth?.['20'],'%')} · 30日 ${format(data.growth?.['30'],'%')}`),
       el('p','固定新闻样本以此前 28 个达标完整日为基准 100，可在历史趋势中查看。'));
     this.analysis.append(history, this.gpt.element, overview, this.rankings(data), this.alerts(data), this.sources(data), this.rules(data));
     this.gpt.show(true);
@@ -471,7 +486,6 @@ export class RobotPanel {
     try {
       const page = await instantApi.robotEvidence(day,this.evidenceOffset);
       if (request !== this.evidenceRequest) return;
-      this.overview.evidence(day,page);
       container.replaceChildren(el('h4', `${day} · ${page.total} 条来源记录`));
       this.evidenceRows(container,page.items);
       const controls = el('div', undefined, 'robot-controls');
@@ -484,7 +498,6 @@ export class RobotPanel {
       container.append(controls);
     } catch {
       if (request !== this.evidenceRequest) return;
-      this.overview.evidence(day);
       container.replaceChildren(el('p','来源读取失败，可重新选择日期。'));
     }
   }
@@ -508,17 +521,25 @@ export class RobotPanel {
     ] as const) {
       const box = el('div');
       box.append(el('h4',title));
-      const rows = Object.entries(values || {}).sort((a,b) => b[1]-a[1]).slice(0,12);
+      const rows = Object.entries(values || {}).sort((a,b) => b[1]-a[1]);
       const list = el('ol');
+      const rest = el('ol');
+      rest.start = 13;
       for (const [name,value] of rows) {
         const trend = data.rank_trends?.[field]?.[name];
         const label = name + ' · ' + value + (trend ? ' · 固定样本 7 日 ' + format(trend.growth, '%') : '');
-        list.append(el('li',label));
+        const target = list.childElementCount < 12 ? list : rest;
+        target.append(el('li',label));
       }
       box.append(rows.length ? list : el('p','今天暂无记录'));
+      if (rest.childElementCount) {
+        const more = el('details');
+        more.append(el('summary',`其余 ${rest.childElementCount} 项`),rest);
+        box.append(more);
+      }
       panel.append(box);
     }
-    section.append(el('p','扩展样本今日累计，允许同一条报道属于多个标签。地区依据已登记媒体所在地。'), panel);
+    section.append(el('p','扩展新闻今日累计，单篇可有多个标签。地区按媒体所在地统计。7 日增幅取截至昨天的连续 14 个同口径完整日，前 7 天至少 3 篇才计算。'), panel);
     return section;
   }
 

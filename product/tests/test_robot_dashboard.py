@@ -192,6 +192,54 @@ class DashboardTests(unittest.TestCase):
             self.topics.refresh_robot_news(STAMP)
             self.assertEqual([call.args[1] for call in fetch.call_args_list], ["google"])
 
+    def test_background_search_rotates_only_in_idle_slots_and_respects_cache(self):
+        urls = topic_monitor.news.sources(topic_monitor.configuration(dict(q="机器人", scope="search")))
+        searches = topic_monitor.news.ROBOT_SEARCH_URLS
+        observed = []
+        for index in range(len(searches)):
+            slot = STAMP + 1800 * index
+            with self.topics.open(True) as db:
+                for url in urls.values():
+                    db.execute("REPLACE INTO cursors VALUES(?,NULL,NULL,?,?)",
+                               (topic_monitor.digest(url), slot, slot))
+            with patch.object(self.topics, "_fetch") as fetch:
+                self.topics.refresh_robot_news(slot + 900)
+                fetch.assert_called_once()
+                job, channel, url = fetch.call_args.args
+                self.assertEqual((channel, job["id"], job["robot"]), ("bing", "", True))
+                observed.append(url)
+            with self.topics.open(True) as db:
+                db.execute("REPLACE INTO cursors VALUES(?,NULL,NULL,?,?)",
+                           (topic_monitor.digest(url), slot + 900, slot))
+            with patch.object(self.topics, "_fetch") as fetch:
+                self.topics.refresh_robot_news(slot + 900)
+                fetch.assert_not_called()
+        self.assertCountEqual(observed, searches)
+
+    def test_filter_sources_before_paging_and_keep_all_as_default(self):
+        with monitor.connect(self.file, write=True) as db:
+            for scope, size in (("professional", 90), ("expanded", 81), ("search", 2), ("fixed", 1)):
+                monitor._source(db, scope, scope, "", "public", scope, "en", "", monitor.now_text(NOW))
+                for idx in range(size):
+                    monitor._observe(db, source=scope, cohort=scope, identity=str(idx),
+                        title=f"Robotics {scope} {idx}", url=f"https://example.com/{scope}/{idx}",
+                        summary="", publisher=scope, published=NOW.isoformat(), observed=NOW)
+        def page(scope, offset=0):
+            return monitor.evidence(DAY, path=self.file, now=NOW, cohort=scope, offset=offset)
+
+        combined = monitor.evidence(DAY, path=self.file, now=NOW)
+        self.assertEqual(combined["total"], 174)
+        self.assertEqual(combined["counts"], dict(fixed=1, expanded=82, search=2, professional=90))
+        for scope, count in combined["counts"].items():
+            pages = [page(scope, start) for start in range(0, count, 80)]
+            self.assertTrue(all(p["total"] == count and p["counts"] == combined["counts"] for p in pages))
+            sources = [item for p in pages for item in p["items"]]
+            self.assertEqual(len({item["url"] for item in sources}), count)
+            self.assertEqual({item["cohort"] for item in sources},
+                             {"fixed", "expanded"} if scope == "expanded" else {scope})
+        with self.assertRaises(ValueError):
+            page("unknown")
+
     def test_retired_etf_is_not_requested_or_shown_and_history_survives(self):
         key = "efunds-159530"
         self.assertNotIn(key, [feed.key for feed in robot_sources.FEEDS])

@@ -148,6 +148,14 @@ def sources(cfg):
             (scope == "fixed" and k in FIXED) or (scope == "search" and k in ("google", "bing"))}
 
 
+# Fixed public terms only. Each query shares the ordinary Bing cursor and rate limit.
+ROBOT_SEARCH_URLS = tuple(_bing_news(term, language=locale) for term, locale in (
+    ("具身智能", "zh-cn"), ("robotic arm", "en-us"), ("ロボット", "ja-jp"),
+    ("灵巧手", "zh-cn"), ("humanoid robot", "en-us"), ("로봇", "ko-kr"),
+    ("机器人 零部件", "zh-cn"), ("surgical robot", "en-us"), ("工业机器人", "zh-cn"),
+))
+
+
 class Headlines(HTMLParser):
     """HN's public HTML is a supplemental observation, never a dated story."""
     active = False

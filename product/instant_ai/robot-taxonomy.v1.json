@@ -1,5 +1,40 @@
 {
   "anchor": "机器人|機器人|具身智能|ロボット|具身知能|로봇|휴머노이드|피지컬 AI|physical ai|embodied (?:ai|intelligence)|robot(?:s|ics|ers?|ik(?:jahr)?)?|humanoids?|humanoide(?:r|n)? roboter|industrieroboter|serviceroboter|automatisierungsroboter",
+  "discovery": {
+    "anchor": "机械臂|機械臂|协作机械手|灵巧手|靈巧手|具身(?:大模型|模型|操作|学习|导航)|人形机甲|四足机器狗|机械狗|机器犬|机械犬|机器人本体|ロボティクス|ヒューマノイド|로보틱스|로봇팔|cobots?|robotic (?:arms?|hands?|grippers?|manipulation|systems?|surgery|exoskeletons?|platforms?|automation|skills?|navigation)|dexterous hands?|legged locomotion",
+    "specialist": "关节模组|一体化关节|无框力矩电机|谐波减速器|行星滚柱丝杠|六维力传感器|足式运动|具身|エンドエフェクタ|協働ロボ|협동로봇|end effectors?",
+    "aliases": {
+      "宇树科技": "宇树|宇樹|유니트리",
+      "智元机器人": "智元|智元创新|애지봇",
+      "特斯拉 Optimus": "옵티머스|オプティマス",
+      "优必选": "유비테크",
+      "傅利叶": "傅利叶智能|傅利叶机器人",
+      "斗山机器人": "두산로보틱스|doosan robotics|斗山机器人",
+      "乐聚机器人": "乐聚机器人|leju robotics",
+      "银河通用": "银河通用|galbot",
+      "逐际动力": "逐际动力|limx dynamics",
+      "小鹏": "小鹏|xpeng",
+      "Agility Robotics": "agility robotics",
+      "1X Technologies": "1x technologies",
+      "三花智控": "三花智控",
+      "拓普集团": "拓普集团",
+      "绿的谐波": "绿的谐波",
+      "汇川技术": "汇川技术",
+      "奥比中光": "奥比中光|orbbec"
+    },
+    "categories": {
+      "人形机器人": "人形机甲|人形機器人|人型ロボ|人形ロボ|휴머노이드",
+      "工业机器人": "工业机械手|机械臂|機械臂|协作机器人|焊接机器人|码垛机器人|协作机械手|협동로봇|협동 로봇|로봇팔|協働ロボ|cobots?\\b|robotic (?:arms?|automation)|collaborative robot",
+      "服务机器人": "清洁机器人|扫地机器人|康复机器人|餐饮机器人|物流机器人|仓储机器人|robotic (?:surgery|exoskeletons?)|warehouse robot|mobile robot|手術支援ロボ|수술로봇",
+      "具身智能": "具身|embodied intelligence|フィジカルai|피지컬ai",
+      "灵巧手": "靈巧手|末端执行器|夹爪|robotic gripper|end effector|エンドエフェクタ",
+      "执行与控制": "关节模组|一体化关节|运动控制|力控|joint module|servo drive",
+      "电机与伺服": "无框电机|空心杯电机|伺服驱动|coreless motor",
+      "滚柱丝杠": "滚柱丝杆|滚珠丝杆",
+      "视觉传感": "机器视觉|深度相机|三维视觉|触觉感知|力觉|depth camera|tactile sensing",
+      "开源与研究": "数据集|仿真平台|dataset|simulation framework"
+    }
+  },
   "categories": {
     "人形机器人": "人形机器人|仿人机器人|humanoid|ヒューマノイド|人型ロボット|휴머노이드|humanoide",
     "工业机器人": "工业机器人|工业机械臂|industrial robot|robotic arm|産業用ロボット|산업용 로봇|industrieroboter",

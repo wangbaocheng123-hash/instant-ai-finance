@@ -455,8 +455,16 @@ class Monitor:
         """Share cursors, cache and throttling with manual and scheduled searches."""
         cfg = configuration({"q": "机器人", "scope": "search"})
         with self.open() as db:
-            recent = {row[0] for row in db.execute("SELECT id FROM cursors WHERE success>?", (now - 1800,))}
-        pending = {channel: url for channel, url in news.sources(cfg).items() if digest(url) not in recent}
+            recent = dict(db.execute("SELECT id,success FROM cursors WHERE success>?", (now - 1800,)))
+        general = news.sources(cfg)
+        pending = {channel: url for channel, url in general.items() if digest(url) not in recent}
+        # Use the idle check between broad searches for one specialist edition.
+        # Leave a freshly completed manual search alone, and never double-poll the same channel.
+        if "bing" not in pending and now - recent[digest(general["bing"])] >= 600:
+            urls = news.ROBOT_SEARCH_URLS
+            url = urls[(now // 1800) % len(urls)]
+            if digest(url) not in recent:
+                pending["bing"] = url
         for channel, url in pending.items():
             self._fetch(dict(id="", start=now-DAY, end=now, robot=True), channel, url)
         if pending:

@@ -21,7 +21,7 @@ async function main() {
       const point = {day:'2026-12-26',scope:'fixed',state:'live',sample:'fixed-v1',version:1,
         raw:3,effective:2,events:1,spread:3,denominator:23,share:8.7,heat:null,positive:1,negative:0,neutral:1,risk:0,
         commercial_claims:0,verified_releases:0,preprints:0,expectations:0,
-        categories:{'人形机器人':2},companies:{'宇树科技':1},regions:{'美国':2}};
+        categories:{'人形机器人':2},companies:Object.fromEntries(Array.from({length:13},(_,i)=>['样本公司'+(i+1),1])),regions:{'美国':2}};
       const evidence = {title:'合成证据与测试链接',url:'https://www.example.com/synthetic',
         published:'2026-12-26T01:00:00Z',seen:'2026-12-26T01:08:00Z',name:'示例来源',stage:'reported',version:1};
       const activity = [
@@ -70,7 +70,8 @@ async function main() {
           selectedRange = url.searchParams.get('days');
           return route.fulfill({json:{state:'ok',today:'2026-12-26',last_tick:'2026-12-26T07:35:00Z',fixed_version:'fixed-v1',
             fixed_sources:['fixed-0'],version:1,rules:{anchors:[],categories:{},warning:150},growth:{1:null,7:null},
-            fund:[{day:'2026-12-25',nav:1.1245,nav_change:-0.95}],series:{fixed:[point],expanded:[point]},today_points:{fixed:point,expanded:point},activity,platform_sources:platformSources,
+            fund:[{day:'2026-12-25',nav:1.1245,nav_change:-0.95}],series:{fixed:[point],expanded:[point]},
+            today_points:{fixed:point,expanded:point,professional:{...point,effective:79},search:{...point,effective:1}},activity,platform_sources:platformSources,
             opinion:{platforms:[{key:'forum',name:'测试社区',url:'https://example.com/forum',scope:'公开讨论'}],
               days:[{source:'forum',day:'2026-12-26',state:'live',observed:'2026-12-26T07:30:00Z',posts:1,replies:0}]},
             hot_platforms:[{src:'douyin_hot',kind:'hotlist',day:'2026-12-26',samples:2,slots:40,topics:1,observations:2,
@@ -91,6 +92,7 @@ async function main() {
           if(opinionError)return route.fulfill({status:503,json:{error:'unavailable'}});
           const day=url.searchParams.get('day');
           return route.fulfill({json:{day,discussion:[],
+            post_counts:[{name:'测试平台',total:12}],
             posts:[{name:'测试平台',url:'https://example.com/post',title:'测试帖子',published:day+'T01:08:00Z'}],
             references:[{name:'外部平台',url:'https://example.com/source',citing_title:'仅作引用',citing_url:'https://example.com/quote'}],
             ranked:day!=='2026-12-26'?[]:[
@@ -100,7 +102,24 @@ async function main() {
         if (url.pathname === '/api/robots/evidence') {
           if(newsError)return route.fulfill({status:503,json:{error:'unavailable'}});
           assert.ok(['2026-12-25','2026-12-26'].includes(url.searchParams.get('day')));
-          return route.fulfill({json:{items:[evidence],total:1,offset:0}});
+          const offset=Number(url.searchParams.get('offset'));
+          const cohort=url.searchParams.get('cohort')||'all';
+          if(url.searchParams.get('day')==='2026-12-25'){
+            const items=cohort==='all'?[evidence]:[];
+            return route.fulfill({json:{items,total:items.length,offset}});
+          }
+          const entries=(group,label,n)=>Array.from({length:n},(_,index)=>({
+            ...evidence,title:label+(index+1),cohort:group,src:group,name:label,
+          }));
+          const professional=entries('professional','研究资料',81);
+          const search=entries('search','检索结果',2);
+          const fixed=entries('fixed','固定来源',1);
+          const expanded=[...entries('expanded','扩展报道',80),...fixed];
+          const all=[...professional,...search,...expanded];
+          const rows={fixed,expanded,professional,search,all}[cohort];
+          assert.ok(rows);
+          return route.fulfill({json:{items:rows.slice(offset,offset+80),total:rows.length,offset,
+            counts:{fixed:1,expanded:81,professional:81,search:2}}});
         }
         if (url.pathname === '/api/robots/rules') {
           assert.equal(route.request().method(),'POST');
@@ -124,7 +143,10 @@ async function main() {
       assert.equal(new URL(page.url()).pathname,'/acheng/');
       assert.equal(new URL(page.url()).searchParams.get('section'),'robot-monitor');
       assert.equal(new URL(page.url()).searchParams.get('mobile-preview'),'1');
-      await page.getByText('今日原始机器人条目').waitFor();
+      await page.getByText('固定新闻原始条目').waitFor();
+      assert.match(await page.locator('.robot-card').filter({hasText:'专业与科研'}).textContent(),/79/);
+      await page.locator('.robot-ranked summary').click();
+      await page.locator('.robot-ranked').getByText('样本公司13 · 1').waitFor();
       assert.equal(selectedRange,'30');
       await page.getByRole('img',{name:'机器人产业综合热度曲线，单位分'}).waitFor();
       assert.equal(await page.locator('.robot-activity-score').textContent(),'6.85 / 100');
@@ -150,6 +172,7 @@ async function main() {
       });
       await dayPanel.locator('[data-tab="2"][aria-pressed=true]').waitFor();
       await dayPanel.getByRole('link',{name:/测试帖子/}).waitFor();
+      assert.match(await dayPanel.locator('.ro-sources').textContent(),/共 12 条，列出 1 条出处/);
       assert.equal(await dayPanel.getByRole('link',{name:/引用出处/}).getAttribute('href'),'https://example.com/quote');
       await dayPanel.locator('[data-open="query"]').click();
       await dayPanel.locator('.tm-search').waitFor();
@@ -227,7 +250,30 @@ async function main() {
       assert.match(await dy.locator('summary').textContent(),/1 个/);
       await page.locator('.ro-metrics [data-metric="1"]').click();
       await page.locator('.ro-tabs [data-tab="1"][aria-pressed="true"]').waitFor();
+      const articles=dayPanel.locator('.ro-links');
+      await articles.getByText('出处 1–80 / 81 条').waitFor();
+      assert.equal(await articles.locator('article').count(),80);
+      assert.equal(await articles.getByRole('link',{name:/研究资料/}).count(),0);
+      await articles.getByRole('button',{name:'下一页'}).click();
+      await articles.getByRole('link',{name:/固定来源1/}).waitFor();
+      assert.equal(await articles.locator('article').count(),1);
+      const history=page.locator('.robot-section').filter({hasText:'历史趋势与来源追溯'});
+      await history.getByRole('link',{name:'研究资料1',exact:true}).waitFor();
+      await history.getByRole('button',{name:'下一页'}).click();
+      await history.getByRole('link',{name:'研究资料81',exact:true}).waitFor();
+      assert.equal(await articles.locator('article').count(),1);
+      await dayPanel.getByRole('button',{name:'专业与科研 81'}).click();
+      await articles.getByRole('link',{name:/研究资料1 /}).waitFor();
+      await dayPanel.getByRole('button',{name:'检索线索 2'}).click();
+      await articles.getByRole('link',{name:/检索结果2/}).waitFor();
+      assert.equal(await articles.locator('article').count(),2);
+      await dayPanel.getByRole('button',{name:'扩展新闻 81'}).click();
+      await articles.getByText('出处 81–81 / 81 条').waitFor();
+      await articles.getByRole('button',{name:'上一页'}).click();
+      await articles.getByRole('link',{name:/扩展报道1 /}).waitFor();
       await page.locator('.ro-metrics [data-metric="0"]').click();
+      await articles.getByRole('link',{name:/固定来源1/}).waitFor();
+      assert.equal(await articles.getByRole('link',{name:/扩展报道/}).count(),0);
       const scheduled = page.getByRole('link',{name:'在 ChatGPT 查看定时和运行记录'});
       await scheduled.waitFor();
       assert.equal(await scheduled.getAttribute('href'),'https://chatgpt.com/scheduled');

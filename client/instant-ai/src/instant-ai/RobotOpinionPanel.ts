@@ -30,6 +30,7 @@ export interface PlatformHotDay {
   topics: number | null; observations: number | null; score: number | null; best_rank: number | null;
 }
 export interface OpinionEvidence {
+  post_counts?: Array<{ name: string; total: number }>;
   posts?: Array<{ name: string; url: string; title: string; published: string }>;
   references?: Array<{ name: string; url: string; citing_url: string; citing_title: string }>;
   bloggers?: { online:boolean; total:number; items:Array<{kind:string;title:string;excerpt:string;url:string;at:number;author:string}> } | null;

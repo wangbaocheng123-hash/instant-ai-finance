@@ -58,6 +58,44 @@ class IndustryHarvestTests(unittest.TestCase):
         entries = sources.parse_entries(FEEDS["ofweek-robot"], html.encode("gb18030"))
         self.assertEqual([e.published_at for e in entries], ["2025-12-24"] * 2)
 
+    def test_ofweek_sections_match_local_timestamps_to_each_article(self):
+        feed = FEEDS["ofweek-components"]
+        link = "https://robot.ofweek.com/2026-12/ART-8321201-12003-30719007.html"
+        card = (f'<div class="list_model"><div class="model_right"><h3><a href="{link}">灵巧手</a></h3>'
+                '<p>2026-12-26 08:30</p><div class="tag"><span class="date">'
+                '<a href="/CAT-8321201-JQRPJ.html">零部件</a> | 2026-12-27 00:05</span></div></div></div>')
+        invalid = [card.replace("12-27", "11-27"), card.replace("00:05", "24:15"),
+                   card.replace("12-27", "12-32"), card.replace("robot.ofweek", "other.ofweek"),
+                   card.replace('class="date"', 'class="detail"'), card.replace("list_model", "ad")]
+        with self.assertRaises(ValueError):
+            sources.parse_entries(feed, "".join(invalid).encode("gb18030"))
+        entries = sources.parse_entries(feed, (card * 2).encode("gb18030"))
+        self.assertEqual([(e.url, e.title, e.published_at) for e in entries],
+                         [(link, "灵巧手", "2026-12-26T16:05:00+00:00")])
+
+    def test_ofweek_duplicate_cross_listing_counts_once_for_day_and_publisher(self):
+        link = "https://robot.ofweek.com/2026-12/ART-8321201-12003-30719007.html"
+        home = (f'<div class="deep_read_cont_info"><a href="{link}">工业机器人</a>'
+                '<span class="deep_read_title">12-27</span></div>')
+        section = (f'<div class="list_model"><h3><a href="{link}">工业机器人</a></h3>'
+                   '<span class="date">2026-12-27 00:05</span></div>')
+        feeds = [FEEDS["ofweek-robot"], FEEDS["ofweek-industrial"]]
+
+        def get(host, url, **kwargs):
+            if url.endswith("/robots.txt"):
+                return ALLOW
+            data = home if url == feeds[0].url else section
+            return {"status": 200, "body": data.encode("gb18030")}
+
+        with patch.object(monitor, "FEEDS", feeds):
+            monitor._ingest_feeds(self.path, NOW, get)
+            monitor._ingest_feeds(self.path, NOW + timedelta(hours=3), get)
+        with monitor.connect(self.path, write=True) as db:
+            monitor.rebuild_days(db, NOW + timedelta(hours=3))
+            row = db.execute("SELECT payload FROM days WHERE day=? AND cohort='expanded'", (TODAY.isoformat(),)).fetchone()
+            counts = json.loads(row["payload"])
+            self.assertEqual((counts["raw"], counts["effective"], counts["spread"]), (2, 1, 1))
+
     def test_korean_local_time_and_explicit_time_zones(self):
         rows = sources.parse_entries(FEEDS["robot-news-kr"], rss(
             ("2026-12-27 00:10:00", "로봇"), ("2026-12-26T15:10:00Z", "휴머노이드")))

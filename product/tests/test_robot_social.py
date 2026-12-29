@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlsplit
 
 from instant_ai import robot_channels, robot_monitor as monitor, robot_social as social, robot_sources as sources
 
@@ -146,6 +147,17 @@ class SocialSamples(unittest.TestCase):
                 social.project_topics(db, src, NOW, monitor._discussion_relevant)
             self.assertEqual(social.diagnostics(db)["samples"], {"facebook": 1})
 
+    def test_busy_platform_does_not_hide_small_communities(self):
+        with monitor.connect(self.path, write=True) as db:
+            rows = [(f"https://dev.to/robotics/{i}", "Robotics", NOW, []) for i in range(85)]
+            social.save_posts(db, "dev", "dev-robotics", rows, NOW)
+            social.save_posts(db, "zenn", "zenn-robotics",
+                              [("https://zenn.dev/dev/articles/robot", "ロボット", NOW, [])], NOW)
+        out = monitor.opinion_evidence(monitor.day_of(NOW), path=self.path, now=NOW)
+        self.assertEqual(len(out["posts"]), 80)
+        self.assertIn("Zenn · 日本机器人开发者", {item["name"] for item in out["posts"]})
+        self.assertEqual([row["total"] for row in out["post_counts"]], [85, 1])
+
     def test_real_rss_path_citations_are_not_posts(self):
         feed = next(f for f in sources.FEEDS if f.key == "robohub")
         rss = f"""<rss><channel><item><title>Wearable robotic hand</title>
@@ -171,11 +183,82 @@ class SocialSamples(unittest.TestCase):
                 dict(row, reblog={"status": 1}), dict(row, tags=[{"name": "other"}])]
         self.assertEqual(len(social.discussion(feed, json.dumps(data).encode(), NOW)), 1)
 
+    def test_discussion_rss_is_dated_scoped_and_separate_from_news(self):
+        feeds = [f for f in sources.DISCUSSION_FEEDS if f.adapter == "discussion-rss"]
+        forum = "https://forum.universal-robots.com/t/robot-hand/41002"
+        zenn = "https://zenn.dev/reader/articles/robot-hand"
+        urls = {f.url: forum if f.key == "ur-forum" else zenn for f in feeds}
+
+        def read(host, url, **kwargs):
+            if url.endswith("robots.txt"):
+                return {"status": 200, "body": b"User-agent: *\nAllow: /"}
+            entries = []
+            for link, date in ((urls[url], POST_TIME), (urls[url] + "/reply", POST_TIME),
+                               ("https://example.org/t/robot-hand/41002", POST_TIME),
+                               (urls[url] + "1", "2026-10-01T12:00:00Z"),
+                               (urls[url] + "2", "2026-12-30T12:00:00Z"), (urls[url] + "3", "")):
+                entries.append(f"""<item><title>Robot hand 2026-12-27</title><link>{link}</link>
+                    <pubDate>{date}</pubDate><description>{LINKS['x']}</description></item>""")
+            return {"status": 200, "body": ("<rss><channel>" + "".join(entries) + "</channel></rss>").encode()}
+
+        with patch.object(monitor, "FEEDS", feeds):
+            monitor._ingest_feeds(self.path, NOW, read)
+            urls[next(f.url for f in feeds if f.key == "ur-forum")] = forum.replace("robot-hand", "renamed")
+            monitor._ingest_feeds(self.path, NOW + timedelta(hours=4), read)
+        out = monitor.opinion_evidence("2026-12-27", now=NOW, path=self.path)
+        self.assertEqual({r["url"] for r in out["posts"]}, {forum, zenn})
+        self.assertEqual(len(out["posts"]), 2)
+        self.assertEqual(len(out["references"]), 2)
+        with monitor.connect(self.path) as db:
+            self.assertEqual(social.diagnostics(db)["citations"], {"x": 1})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM observations").fetchone()[0], 0)
+        with self.assertRaises(ValueError):
+            social.discussion(feeds[0], b"<rss><channel/></rss>", NOW)
+
+    def test_atom_xhtml_citations_are_scoped_to_the_entry_body(self):
+        article = "https://example.org/story"
+        body = f"""<feed xmlns="http://www.w3.org/2005/Atom">
+            <entry><link href="{article}"/><author><uri>{LINKS['instagram']}</uri></author>
+            <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
+              <p><a href="{LINKS['x']}?tracking=discard">source</a></p>
+            </div></content></entry></feed>"""
+        self.assertEqual(social.feed_links(body.encode()), {article: [social.canonical(LINKS["x"])]})
+
+    def test_mastodon_additional_topics_share_a_single_post(self):
+        tags = {"humanoidrobots", "ros2", "robotik", "robotique"}
+        feeds = [f for f in sources.DISCUSSION_FEEDS if f.scope in tags]
+        self.assertEqual(len(feeds), len(tags))
+        post = dict(visibility="public", url="https://example.org/@sample/42", created_at=POST_TIME,
+                    tags=[{"name": tag.upper()} for tag in tags], content="Robot arm")
+        with monitor.connect(self.path, write=True) as db:
+            for feed in feeds:
+                items = social.discussion(feed, json.dumps([post]).encode(), NOW)
+                self.assertEqual(len(items), 1)
+                social.save_posts(db, feed.platform, feed.key, items, NOW)
+            self.assertEqual(social.diagnostics(db)["samples"], {"mastodon": 1})
+
+    def test_crossref_only_requests_dated_papers_and_keeps_valid_neighbors(self):
+        feed = next(f for f in sources.FEEDS if f.key == "crossref-robotics")
+        params = parse_qs(urlsplit(sources.source_url(feed, NOW)).query)
+        self.assertIn("robotics", params["query.title"][0])
+        self.assertIn("until-pub-date:2026-12-27", params["filter"][0])
+        good = {"DOI": "10.1000/example", "title": ["Robot control"], "URL": "https://doi.org/10.1000/example",
+                "published": {"date-parts": [[2026, 12, 26]]}}
+        invalid = [dict(good, published={"date-parts": parts}) for parts in ([], [[2026]], [[2026, 12, 32]])]
+        body = json.dumps({"message": {"items": [*invalid, good]}}).encode()
+        self.assertEqual([e.published_at for e in sources.parse_entries(feed, body)], ["2026-12-26"])
+        with self.assertRaises(ValueError):
+            sources.parse_entries(feed, json.dumps({"message": {"items": invalid}}).encode())
+
     def test_github_issues_exclude_pr_and_release_labels(self):
         feed = next(f for f in sources.FEEDS if f.key == "lerobot-issues")
         row = dict(html_url="https://github.com/huggingface/lerobot/issues/42", title="SDK support", created_at=POST_TIME)
         data = [row, dict(row, pull_request={})]
         self.assertEqual(len(social.discussion(feed, json.dumps(data).encode(), NOW)), 1)
+        bad = dict(row, created_at="not-a-date")
+        self.assertEqual(len(social.discussion(feed, json.dumps([bad, row]).encode(), NOW)), 1)
+        with self.assertRaises(ValueError):
+            social.discussion(feed, json.dumps([bad]).encode(), NOW)
         rule = {"anchors": [], "categories": {}}
         self.assertEqual(monitor.classify("Version 2", "", rule, "mujoco-releases", "professional")["stage"], "verified_release")
 

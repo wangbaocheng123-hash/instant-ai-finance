@@ -46,6 +46,25 @@ INDUSTRY_FEEDS = (
          "public", "expanded", "zh", "中国", 60, "robot-china"),
     Feed("ofweek-robot", "OFweek 机器人网", "https://robot.ofweek.com/",
          "public", "expanded", "zh", "中国", 60, "ofweek"),
+    # The front page only features a subset of the dated category lists.
+    *(Feed("ofweek-" + key, "OFweek · " + name, f"https://robot.ofweek.com/CAT-{section}.html",
+           "public", "expanded", "zh", "中国", 180, "ofweek-section")
+      for key, name, section in (
+          ("humanoid", "人形机器人", "898890-humanoidRobot"),
+          ("industrial", "工业机器人", "8321202-GYJQR"),
+          ("service", "服务机器人", "8321203-FWQJQR"),
+          ("components", "机器人零部件", "8321201-JQRPJ"),
+      )),
+    Feed("qbitai-tech", "量子位 · AI 科技资讯", "https://www.qbitai.com/feed",
+         "public", "expanded", "zh", "中国", 60, "headlines"),
+    Feed("digitimes-tech", "DIGITIMES · 科技供应链", "https://www.digitimes.com/rss/daily.xml",
+         "public", "expanded", "en", "台湾地区", 60, "headlines"),
+    Feed("newatlas-robot", "New Atlas · 机器人技术", "https://newatlas.com/robotics/index.rss",
+         "public", "expanded", "en", "", 180),
+    Feed("sifted-tech", "Sifted · 欧洲科技创投", "https://sifted.eu/feed",
+         "public", "expanded", "en", "", 180, "headlines"),
+    Feed("eu-startups-tech", "EU-Startups · 欧洲初创企业", "https://www.eu-startups.com/feed/",
+         "public", "expanded", "en", "", 180, "headlines"),
     Feed("ithome-tech", "IT之家 · 科技资讯", "https://www.ithome.com/rss/",
          "public", "expanded", "zh", "中国", 30, "headlines"),
     Feed("cnbeta-tech", "cnBeta · 科技资讯", "https://www.cnbeta.com.tw/backend.php",
@@ -97,11 +116,17 @@ DISCUSSION_FEEDS = (
       for key, (name, repo) in ROBOT_PROJECTS.items() if key in {"lerobot", "nav2", "isaaclab"}),
     Feed("dev-robotics", "DEV · 机器人开发者", "https://dev.to/api/articles?tag=robotics&per_page=50",
          "discussion", "external", "多语言", "", 120, "dev", "dev"),
+    Feed("ur-forum", "优傲机器人 · 开发者论坛主帖", "https://forum.universal-robots.com/latest.rss",
+         "discussion", "external", "多语言", "", 180, "discussion-rss", "ur-forum"),
+    Feed("zenn-robotics", "Zenn · 日本机器人开发者", "https://zenn.dev/topics/robotics/feed",
+         "discussion", "external", "ja", "日本", 180, "discussion-rss", "zenn"),
     *(Feed("mastodon-" + key, "Mastodon · #" + tag,
            "https://mastodon.social/api/v1/timelines/tag/" + quote(tag) + "?limit=40",
-           "discussion", "external", "多语言", "", 60, "mastodon", "mastodon", tag)
-      for key, tag in (("robotics", "robotics"), ("humanoid", "humanoidrobot"),
-                       ("zh", "机器人"), ("ja", "ロボット"), ("humanoid-en", "humanoid"))),
+           "discussion", "external", "多语言", "", minutes, "mastodon", "mastodon", tag)
+      for key, tag, minutes in (("robotics", "robotics", 60), ("humanoid", "humanoidrobot", 60),
+                                ("zh", "机器人", 60), ("ja", "ロボット", 60), ("humanoid-en", "humanoid", 60),
+                                ("ros2", "ros2", 180), ("humanoids", "humanoidrobots", 180),
+                                ("de", "robotik", 180), ("fr", "robotique", 180))),
 )
 FEEDS = (
     Feed("ieee-spectrum", "IEEE Spectrum 全栏目", "https://spectrum.ieee.org/feeds/feed.rss",
@@ -195,9 +220,10 @@ def source_url(feed: Feed, now: datetime) -> str:
         return feed.url + "?" + urlencode({"query": query, "format": "json", "pageSize": 500,
                                           "sort": "FIRST_PDATE_D desc"})
     if feed.adapter == "crossref":
-        past = now.astimezone(UTC).date() - timedelta(days=7)
-        query = urlencode({"query.bibliographic": "robotics humanoid robot",
-            "filter": f"from-pub-date:{past},type:journal-article",
+        end = now.astimezone(UTC).date()
+        past = end - timedelta(days=7)
+        query = urlencode({"query.title": "robotics humanoid robot",
+            "filter": f"from-pub-date:{past},until-pub-date:{end},type:journal-article",
             "select": "DOI,title,published,URL", "rows": "15", "sort": "score"})
         return feed.url + "?" + query
     if feed.adapter == "wikimedia":
@@ -257,14 +283,19 @@ class _IndustryList(HTMLParser):
         self.card_depth = 0
         self.link = self.title = self.capture = self.label = ""
 
-    def add(self, url, title, day):
+    def add(self, url, title, day, clock=None):
         try:
-            datetime.strptime(day, "%Y-%m-%d")
+            if clock:
+                stamp = datetime.strptime(f"{day} {clock} +0800", "%Y-%m-%d %H:%M %z")
+                published = stamp.astimezone(UTC).isoformat()
+            else:
+                datetime.strptime(day, "%Y-%m-%d")
+                published = day
         except ValueError:
             return
         title = clean_text(title)
         if title and len(self.entries) < 200:
-            self.entries[url] = Entry(url, title, url, "", day)
+            self.entries[url] = Entry(url, title, url, "", published)
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
@@ -276,7 +307,9 @@ class _IndustryList(HTMLParser):
                     self.add(href, values.get("title") or "", "-".join(match.groups()))
             return
         classes = (values.get("class") or "").split()
-        if tag == "div" and {"deep_read_cont_info", "deep_read_cont_info_noimg"}.intersection(classes):
+        section = self.adapter == "ofweek-section"
+        cards = {"list_model"} if section else {"deep_read_cont_info", "deep_read_cont_info_noimg"}
+        if tag == "div" and cards.intersection(classes):
             self.card_depth = 1
             self.link = self.title = self.capture = self.label = ""
         elif self.card_depth:
@@ -284,7 +317,7 @@ class _IndustryList(HTMLParser):
                 self.card_depth += 1
             elif tag == "a" and re.fullmatch(r"https://robot\.ofweek\.com/\d{4}-\d{2}/ART-\d+-\d+-\d+\.html", href):
                 self.link, self.title, self.capture = href, "", "a"
-            elif tag == "span" and "deep_read_title" in classes:
+            elif tag == "span" and ("date" if section else "deep_read_title") in classes:
                 self.label, self.capture = "", "span"
 
     def handle_data(self, data):
@@ -300,18 +333,24 @@ class _IndustryList(HTMLParser):
             return
         self.capture = ""
         if tag == "span" and self.card_depth and self.link:
-            # OFweek prints MM-DD. Require agreement with the URL's YYYY-MM.
+            # The front page prints MM-DD, sections give Beijing local time.
+            # Match the URL month and the card date before accepting either.
             month = urlsplit(self.link).path.split("/")[1]
             label = self.label.strip()
-            if re.fullmatch(r"\d{2}-\d{2}", label) and month[-2:] == label[:2]:
+            if self.adapter == "ofweek-section":
+                stamp = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})", label.rsplit("|", 1)[-1].strip())
+                if stamp and stamp[1][:7] == month:
+                    self.add(self.link, self.title, stamp[1], stamp[2])
+                self.link = ""
+            elif re.fullmatch(r"\d{2}-\d{2}", label) and month[-2:] == label[:2]:
                 self.add(self.link, self.title, month[:5] + label)
                 self.link = ""
 
 
 def parse_entries(feed: Feed, body: bytes) -> list[Entry]:
-    if feed.adapter in {"robot-china", "ofweek"}:
+    if feed.adapter in {"robot-china", "ofweek", "ofweek-section"}:
         reader = _IndustryList(feed.adapter)
-        reader.feed(body.decode("gb18030" if feed.adapter == "ofweek" else "utf-8-sig"))
+        reader.feed(body.decode("utf-8-sig" if feed.adapter == "robot-china" else "gb18030"))
         reader.close()
         if not reader.entries:
             raise ValueError("no dated industry headlines")
@@ -335,12 +374,19 @@ def parse_entries(feed: Feed, body: bytes) -> list[Entry]:
             raise ValueError("invalid metadata result")
         result = []
         for row in records:
-            parts = row.get("published", {}).get("date-parts", [[]])[0]
-            titles = row.get("title") or []
-            if len(parts) != 3 or not titles:
+            try:
+                parts = row["published"]["date-parts"][0]
+                if not isinstance(parts, list) or len(parts) != 3 or not isinstance(row["title"], list):
+                    continue
+                day = datetime(*parts).date().isoformat()
+                doi, title, url = row["DOI"], row["title"][0], row["URL"]
+            except (KeyError, IndexError, ValueError, TypeError, OverflowError):
+                # Crossref records can have missing fields or incomplete calendar dates.
                 continue
-            day = datetime(*parts).date().isoformat()
-            result.append(Entry(row["DOI"], clean_text(titles[0]), row["URL"], "", day))
+            if all(isinstance(value, str) and value for value in (doi, title, url)):
+                result.append(Entry(doi, clean_text(title), url, "", day))
+        if records and not result:
+            raise ValueError("no complete Crossref metadata")
         return result
     if feed.adapter == "europe-pmc":
         results = json.loads(body)["resultList"]["result"]
@@ -470,10 +516,13 @@ def parse_series(feed: Feed, body: bytes, now: datetime) -> list[tuple[str, str,
                 raise ValueError("too many time bins")
             at = datetime.strptime(row[day_key], fmt).replace(tzinfo=UTC)
             val = row[value_key]
-            if (at.hour or at.minute or at.date() >= now.astimezone(UTC).date()
+            if (at.hour or at.minute or at.second or at.date() > now.astimezone(UTC).date()
                     or at.date() in previous or isinstance(val, bool) or not isinstance(val, (float, int))
                     or not math.isfinite(val) or val < 0 or val != int(val)):
                 raise ValueError("invalid daily observation")
             previous.add(at.date())
+            # A rolling timeline can end with the current, incomplete UTC day.
+            if at.date() == now.astimezone(UTC).date():
+                continue
             points.append((at.date().isoformat(), metric, val))
     return points

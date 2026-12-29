@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from . import collectors, topic_platforms
+from .robot_sources import parse_entries
 from .rules import clean_text, normalized_url
 
 ZONE = ZoneInfo("Asia/Shanghai")
@@ -23,7 +24,12 @@ HOME = {"tiktok": "https://www.tiktok.com/", "facebook": "https://www.facebook.c
         "x": "https://x.com/", "instagram": "https://www.instagram.com/",
         "wechat_channels": "https://channels.weixin.qq.com/"}
 DISCUSSIONS = {"github": "GitHub 机器人项目问题", "dev": "DEV 机器人开发者",
-               "mastodon": "Mastodon 公开标签"}
+               "mastodon": "Mastodon 公开标签", "ur-forum": "优傲机器人 · 开发者论坛主帖",
+               "zenn": "Zenn · 日本机器人开发者"}
+DISCUSSION_LINKS = {
+    "ur-forum": re.compile(r"https://forum\.universal-robots\.com/t/[^/?#\\\s]{1,300}/[1-9][0-9]{0,15}/?"),
+    "zenn": re.compile(r"https://zenn\.dev/[a-zA-Z0-9_-]+/articles/[a-zA-Z0-9_-]+/?"),
+}
 LINKS = re.compile(r"""https://[a-zA-Z0-9.-]{1,80}/[^，。；！？<>\s"'\\]{1,1200}""")
 PUBLIC_ID = r"[A-Za-z0-9_-]{5,180}"
 
@@ -100,8 +106,15 @@ def feed_links(body):
     for node in ElementTree.fromstring(body).iter():
         if collectors._local_name(node.tag) not in {"entry", "item"}:
             continue
-        text = " ".join(e.text or "" for e in node
-                        if collectors._local_name(e.tag) in {"content", "encoded", "description", "summary"})
+        # Atom XHTML entries can place the link on a nested anchor, outside the
+        # content element's direct text. Ignore profiles and navigation outside the item.
+        parts = []
+        for field in node:
+            if collectors._local_name(field.tag) not in {"content", "encoded", "description", "summary"}:
+                continue
+            parts.extend(field.itertext())
+            parts.extend(e.get("href", "") for e in field.iter() if collectors._local_name(e.tag) == "a")
+        text = " ".join(parts)
         links = references(text)
         if links:
             link = collectors._entry_link(node)
@@ -126,12 +139,29 @@ def _time(value, now):
     return stamp.astimezone(UTC).replace(microsecond=0)
 
 
+def _discussion_rss(feed, body, now):
+    entries = [e for e in parse_entries(feed, body)
+               if e.published_at and DISCUSSION_LINKS[feed.platform].fullmatch(e.url)]
+    if not entries:
+        raise ValueError("no dated discussion links")
+    links = feed_links(body)
+    rows = []
+    for entry in entries:
+        stamp = datetime.fromisoformat(entry.published_at)
+        if now - timedelta(days=30) <= stamp <= now + timedelta(minutes=5):
+            rows.append((entry.url, entry.title[:230], stamp, links.get(entry.url, [])))
+    return rows
+
+
 def discussion(feed, body, now):
     """Repository issues exclude pull requests. Federated timelines overlap by permalink."""
+    if feed.adapter == "discussion-rss":
+        return _discussion_rss(feed, body, now)
     rows = json.loads(body)
     if not isinstance(rows, list) or len(rows) > (50 if feed.adapter == "dev" else 40):
         raise ValueError("unexpected discussion response")
     data = []
+    invalid_dates = False
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("invalid discussion entry")
@@ -141,12 +171,12 @@ def discussion(feed, body, now):
             url = row["html_url"]
             if not re.fullmatch("https://github[.]com/" + re.escape(feed.scope) + r"/issues/[1-9][0-9]*", url, re.I):
                 raise ValueError("unexpected issue repository")
-            title, text, published = row["title"], row.get("body"), row["created_at"]
+            title, text, published = row["title"], row.get("body"), row.get("created_at")
         elif feed.adapter == "dev":
             url = row["url"]
             if not re.fullmatch(r"https://dev\.to/[\w-]+/[\w-]+", url) or "robotics" not in row["tag_list"]:
                 continue
-            title, text, published = row["title"], row.get("description"), row["published_at"]
+            title, text, published = row["title"], row.get("description"), row.get("published_at")
         else:
             if (row["visibility"] != "public" or row.get("sensitive") or row.get("reblog")
                     or not any(tag["name"].casefold() == feed.scope.casefold() for tag in row["tags"])):
@@ -154,26 +184,40 @@ def discussion(feed, body, now):
             url = row["url"]
             if not url or not re.fullmatch(r"https://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/[^?#\s\\]{1,500}", url):
                 continue
-            text, published = row["content"], row["created_at"]
+            text, published = row["content"], row.get("created_at")
             if feed.scope == "humanoid" and not re.search(r"robot|机器人|ロボット|로봇", clean_text(text), re.I):
                 continue
             title = re.sub(r"https?://\S+", " ", clean_text(text))
-        stamp = _time(published, now)
+        try:
+            stamp = _time(published, now)
+        except (ValueError, OverflowError):
+            invalid_dates = True
+            continue
         title = clean_text(title)[:230]
         if title and stamp >= now - timedelta(days=30):
             data.append((url, title, stamp, references(text)))
+    if invalid_dates and not data:
+        raise ValueError("no usable dated discussion entries")
     return data
 
 
 def save_posts(db, key, via, rows, now):
     added = 0
+    seen = now.astimezone(UTC).isoformat(timespec="seconds")
     for url, title, stamp, links in rows:
         day = stamp.astimezone(ZONE).date().isoformat()
         identity = canonical(url)[1] if key in NAMES else url
-        seen = now.astimezone(UTC).isoformat(timespec="seconds")
-        added += db.execute("INSERT OR IGNORE INTO social_posts VALUES(?,?,?,?,?,?,?,?,?)",
-                            (key, identity, title, url, day, stamp.isoformat(), seen, via, "post")).rowcount
-        save_references(db, links, url, title, day, seen, via)
+        if key == "ur-forum":
+            # The title slug may change when a thread is renamed.
+            identity = url.rstrip("/").rsplit("/", 1)[1]
+        inserted = db.execute("INSERT OR IGNORE INTO social_posts VALUES(?,?,?,?,?,?,?,?,?)",
+                              (key, identity, title, url, day, stamp.isoformat(), seen, via, "post")).rowcount
+        added += inserted
+        if links:
+            if not inserted:
+                url, title, day = db.execute("SELECT url,title,day FROM social_posts WHERE platform=? AND identity=?",
+                                             (key, identity)).fetchone()
+            save_references(db, links, url, title, day, seen, via)
     return added
 
 
@@ -341,9 +385,17 @@ def coverage(db):
 
 def evidence(db, day):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='social_posts'").fetchone():
-        return [], []
-    posts = [dict(r) for r in db.execute("""SELECT platform,title,url,published,via FROM social_posts
-        WHERE day=? ORDER BY published DESC,platform,identity LIMIT 80""", (day,))]
+        return [], [], []
+    # Keep busy channels from displacing every example from smaller communities.
+    posts = [dict(r) for r in db.execute("""WITH samples AS (
+            SELECT platform,title,url,published,via,identity,
+                   ROW_NUMBER() OVER (PARTITION BY platform ORDER BY published DESC,identity) AS position
+            FROM social_posts WHERE day=?
+        ) SELECT platform,title,url,published,via FROM samples
+        ORDER BY position,published DESC,platform LIMIT 80""", (day,))]
+    counts = [{"name": DISCUSSIONS.get(key) or NAMES[key], "total": count}
+              for key, count in db.execute("""SELECT platform,COUNT(*) FROM social_posts
+                  WHERE day=? GROUP BY platform ORDER BY COUNT(*) DESC,platform""", (day,))]
     for item in posts:
         key = item.pop("platform")
         item["name"] = DISCUSSIONS.get(key) or NAMES[key] + " · " + item["via"]
@@ -351,7 +403,7 @@ def evidence(db, day):
         WHERE day=? ORDER BY platform,identity,citing_url LIMIT 50""", (day,))]
     for ref in refs:
         ref["name"] = NAMES[ref.pop("platform")]
-    return posts, refs
+    return posts, refs, counts
 
 
 def diagnostics(db):

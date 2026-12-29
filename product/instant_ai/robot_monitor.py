@@ -31,6 +31,7 @@ ZONE = ZoneInfo("Asia/Shanghai")
 ROOT = LIBRARY_ROOT / "robot-monitor"
 SCHEMA = 1
 TAXONOMY = json.loads(Path(__file__).with_name("robot-taxonomy.v1.json").read_text(encoding="utf-8"))
+DISCOVERY = TAXONOMY["discovery"]
 LOG = logging.getLogger(__name__)
 POLL_LOCK = threading.Lock()
 RELEASE_KEYS = {"ros2-releases", "moveit-releases"} | {feed.key for feed in RELEASE_FEEDS}
@@ -71,6 +72,7 @@ def match(pattern: str, value: str) -> bool:
 
 def classify(title: str, summary: str, rules: dict, source: str, cohort: str) -> dict:
     context = normalize(title + " " + summary[:500])
+    discovery = cohort in {"expanded", "search"}
     companies = [name for name, terms in TAXONOMY["companies"].items()
                  if match(r"(?<![a-z])(?:" + terms + r")(?![a-z])", context)]
     # A general company name still needs robotics context unless it is a robotics-only product or company.
@@ -79,10 +81,20 @@ def classify(title: str, summary: str, rules: dict, source: str, cohort: str) ->
                 or (source in INDUSTRY_KEYS and match(r"\brobotic\b", context))
                 or match(r"(?<![a-z])(?:" + TAXONOMY["anchor"] + r")(?![a-z])", context)
                 or any(term.casefold() in context for term in rules["anchors"]))
+    # Broaden discovery without moving the fixed-news or platform heat baselines.
+    if discovery and not relevant:
+        specialist = source.startswith("ofweek-") or source in {"robot-china", "robot-start", "robot-news-kr"}
+        relevant = (match(r"(?<![a-z])(?:" + DISCOVERY["anchor"] + r")(?![a-z])", context)
+                    or specialist and match(DISCOVERY["specialist"], context))
     if not relevant:
         return {"relevant": 0, "categories": [], "companies": [], "tone": "neutral",
                 "stage": "other", "event": "", "event_tag": ""}
     categories = [name for name, terms in TAXONOMY["categories"].items() if match(terms, context)]
+    if discovery:
+        companies.extend(name for name, terms in DISCOVERY["aliases"].items()
+                         if name not in companies and match(r"(?<![a-z])(?:" + terms + r")(?![a-z])", context))
+        categories.extend(name for name, terms in DISCOVERY["categories"].items()
+                          if name not in categories and match(terms, context))
     categories.extend(name for name, terms in rules["categories"].items()
                       if name not in categories and any(term.casefold() in context for term in terms))
     plan = match(PLANNING, context)
@@ -671,6 +683,8 @@ def _ingest_feeds(path, now, getter):
                 cutoff = (INDUSTRY_DAYS if feed.key in INDUSTRY_KEYS else
                           {"ifr": 365, "github": 120, "europe-pmc": 30}.get(feed.adapter, 7))
                 publisher = "IEEE Spectrum 全栏目" if feed.key == "spectrum-robot" else feed.name
+                if feed.key.startswith("ofweek-"):
+                    publisher = "OFweek 机器人网"
                 for item in entries:
                     inserted, matched = _observe(db, source=feed.key, cohort=feed.cohort, identity=item.source_item_id,
                         title=item.title, url=item.url, summary=item.summary, publisher=publisher,
@@ -1096,22 +1110,33 @@ def view(days: int, *, path=None, now=None):
                 "rank_trends": {field: _rank_trends(yesterday, fixed, field) for field in ("categories", "companies")}}
 
 
-def evidence(day: str, *, path=None, now=None, conn=None, offset=0):
+def evidence(day: str, *, path=None, now=None, conn=None, offset=0, cohort="all"):
     now = now or datetime.now(UTC)
     d = date.fromisoformat(day)
     if d.isoformat() != day or d > now.astimezone(ZONE).date() or not 0 <= offset <= 10_000:
         raise ValueError("无效的日期或分页")
+    if cohort not in {"all", "fixed", "expanded", "professional", "search"}:
+        raise ValueError("无效的来源范围")
+    counts = dict.fromkeys(("fixed", "expanded", "professional", "search"), 0)
     if conn is None:
         with connect(path) as db:
-            return evidence(day, path=path, now=now, conn=db, offset=offset) if db else {"items": [], "total": 0}
+            if db is None:
+                return {"items": [], "total": 0, "offset": offset, "counts": counts}
+            db.execute("BEGIN")
+            return evidence(day, now=now, conn=db, offset=offset, cohort=cohort)
+    counts.update(conn.execute("""SELECT cohort, count(*) FROM observations
+        WHERE day=? AND relevant=1 GROUP BY cohort""", (day,)))
+    total = sum(counts.values())
+    # Match the daily expanded series. Page within the selected scope, not across all sources.
+    counts["expanded"] += counts["fixed"]
     items = conn.execute("""SELECT o.src, o.title,o.url,o.published,o.seen,o.cohort,o.publisher,o.categories,
         o.companies,o.tone,o.stage,o.event,o.version,s.name,s.region
         FROM observations o JOIN sources s ON o.src=s.key
-        WHERE o.day=? AND o.relevant=1 ORDER BY o.published DESC,o.src,o.identity LIMIT 80 OFFSET ?""",
-        (day, offset)).fetchall()
-    count = conn.execute("SELECT count(*) FROM observations WHERE day=? AND relevant=1", (day,)).fetchone()[0]
+        WHERE o.day=? AND o.relevant=1 AND (?='all' OR o.cohort=? OR (?='expanded' AND o.cohort='fixed'))
+        ORDER BY o.published DESC,o.src,o.identity LIMIT 80 OFFSET ?""",
+        (day, cohort, cohort, cohort, offset)).fetchall()
     return {"items": [{**dict(row), "categories": json.loads(row["categories"]), "companies": json.loads(row["companies"])}
-              for row in items], "total": count, "offset": offset}
+              for row in items], "total": total if cohort == "all" else counts[cohort], "offset": offset, "counts": counts}
 
 
 def opinion_evidence(day: str, *, path=None, now=None, topics=None):
@@ -1143,9 +1168,9 @@ def opinion_evidence(day: str, *, path=None, now=None, topics=None):
             for row in ranked:
                 if row["src"] == DOUYIN_BOARD:
                     row["peak_heat"] = peaks.get(hash_text(row["url"]))
-        posts, references = robot_social.evidence(db, day)
+        posts, references, post_counts = robot_social.evidence(db, day)
         result = {"day": day, "discussion": robot_opinion.sources_for_day(db, day), "ranked": ranked,
-                  "posts": posts, "references": references}
+                  "posts": posts, "references": references, "post_counts": post_counts}
     if topics is not None:
         try:
             result["bloggers"] = blogger_evidence(day, rule, topics)
