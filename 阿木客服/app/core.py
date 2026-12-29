@@ -6,9 +6,9 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 from formats import normal, parse, safeurl, date_text, ocrlines
 from intent import LABELS, classify, draft, norm, query
-import connect
+import connect, browser
 from collections import Counter
-VER=(HERE/'VERSION').read_text(encoding='utf-8-sig').strip()
+VER=browser.version()
 def now():return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 def stamp():return datetime.now().strftime('%Y%m%d-%H%M%S-%f')
 def clean(x):return str(x or '').replace('\x00','').strip()
@@ -51,7 +51,7 @@ class Desk:
         CREATE INDEX IF NOT EXISTS by_ref ON history(ref);
         CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, ts TEXT,label TEXT,added INT,duplicate INT,skipped INT);
         """)
-        self.preview=None;self.session=None;self.cache=None
+        self.preview=None;self.session=None;self.cache=None;self.web=browser.Tasks()
         if demo:
             self.ingest([dict(name=n,body=b,uid=n,cid=str(200+i),published=now(),title='一块木头做成的鲁班凳' if i!=9 else '木制鲁班锁') for i,(n,b) in enumerate(DEMO)],{},'示例')
     def backup(self,migrate=False):
@@ -179,7 +179,7 @@ class Desk:
         start=max(0,min(int(p.get('start',0)),max(0,(len(out)-1)//60*60)))
         items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited')} for r in out[start:start+60]]
         vids={r['vid']:r['title'] or r['vid'] for r in self.cache if r['vid']}
-        return dict(items=items,total=len(out),filtered=filtered,all=len(self.cache),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS)
+        return dict(items=items,total=len(out),filtered=filtered,all=len(self.cache),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
     def export(self,p,template=False):
         dest=self.root/'导出';dest.mkdir(exist_ok=True)
         fp=dest/(('评论导入模板' if template else '筛选结果')+'-'+stamp()+'.csv')
@@ -245,6 +245,8 @@ class Desk:
             return dict(totals,warning='仅获取部分，'+str(ex))
         return dict(totals)
     def call(self,op,p):
+        if op.startswith('web.'):return self.web.call(self,op,p)
+        if op in ('sync','upgrade') and self.web.busy():raise ValueError('请先结束浏览器任务。')
         if op=='list':return self.listpage(p)
         if op=='detail':return self.detail(p['id'])
         if op=='sync':return self.sync(p)
@@ -255,7 +257,7 @@ class Desk:
             raw=parse(p.get('text',''),p.get('file',''),p.get('base64',''))
             must(0<len(raw)<=50000,'未找到评论或超过单批 5 万条限制。')
             cfg={k:clean(p.get(k)) for k in ('url','title','account')}
-            must(not cfg['url'] or safeurl(cfg['url']),'请提供抖音作品网址或留空。')
+            must(not cfg['url'] or safeurl(cfg['url']),'请提供抖音或小红书作品网址，或留空。')
             self.preview=raw,cfg,'文件' if p.get('file') else '粘贴'
             return dict(n=len(raw),rows=raw[:8])
         if op=='import':
@@ -307,6 +309,7 @@ def main():
         try:
             pkt=json.loads(line);i=pkt['id'];op=pkt['op'];params=pkt.get('p') or {}
             if op=='demo':
+                must(not desk.web.busy(),'请先结束浏览器任务。')
                 if active is not desk:active.conn.close()
                 active=Desk(root,True) if params.get('on') else desk
                 value=True
@@ -318,5 +321,6 @@ def main():
                 sys.stderr.write(type(e).__name__+' at line '+str(traceback.extract_tb(e.__traceback__)[-1].lineno)+'\n')
             output={'id':i,'error':message[:250]}
         print(json.dumps(output,ensure_ascii=True),flush=True)
+    desk.web.close()
     desk.conn.close()
 if __name__=='__main__':main()

@@ -33,6 +33,10 @@ def normal(row):
     return out
 
 def safeurl(value):
+    if 'xiaohongshu.com' in str(value) or '/note/' in str(value):
+        from browser import work_url
+        try:return work_url(str(value).strip())['canonical']
+        except ValueError:return ''
     m=re.search(r'https://[a-zA-Z0-9.-]+\.douyin\.com(?:/[^\s，。；、“”]*)?',str(value).strip())
     if not m:return ''
     link=m.group(0)

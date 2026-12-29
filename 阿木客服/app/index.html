@@ -71,6 +71,10 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 @media(max-height:760px){aside{padding:15px 10px 10px}.brand{padding-bottom:13px}nav button,aside>button{padding:7px 10px}.grouplabel{padding-top:11px}header{padding-top:15px}}
 @media(max-width:1130px){aside{width:174px;padding-left:8px;padding-right:8px}.brand{font-size:18px}#detail{padding:15px;min-width:300px}header,#bar{padding-inline:17px}#video{max-width:122px}#bar{flex-wrap:wrap}kbd{display:none}.entry{padding:12px 15px}}
 @media(max-width:875px){aside{width:64px}aside .caption,aside .count,aside .grouplabel,#foot,header h1{display:none}.brand{padding-inline:4px}nav button,aside>button{justify-content:center}.search{max-width:none}#detail{min-width:277px}}
+.job{padding:14px 0 9px;border-top:1px solid var(--line)}#webJobs:not(:empty),#webSetup:not(:empty){margin-top:17px}#webBar{font-size:13px;background:#eef6f1;padding:5px 27px;color:var(--teal)}
+#sources label{display:flex;align-items:center;gap:6px;border:1px solid var(--line);padding:7px 13px;border-radius:8px;cursor:pointer}
+#sources label:has(:checked){background:#eef7f3;border-color:#b7d6c8;color:var(--teal)}#sources input{accent-color:var(--teal);margin:0}
+#webBtn{padding:9px 13px}#webTip{margin:10px 0 16px}#webSetup{overflow-wrap:anywhere}
 </style>
 <body>
 <div id="app">
@@ -82,7 +86,8 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 <div id="foot"><i class="dot"></i>本机版 <span id="version"></span></div></aside>
 <main class="column">
 <div id="demo" class="row spread topnote hide">体验模式，示例评论不会写入正式资料。<button data-act="quitdemo">退出示例</button></div>
-<header><h1 id="heading">全部评论</h1><label class="search"><span id="mag" class="row"></span><input id="q" aria-label="搜索评论" placeholder="搜昵称、原文，或输入「最近七天问价格的人」"><kbd>Ctrl K</kbd><button class="link hide" id="clear" data-act="clear">清空</button></label><button class="primary" id="importBtn" data-act="import" data-ico="plus">导入评论</button></header>
+<header><h1 id="heading">全部评论</h1><label class="search"><span id="mag" class="row"></span><input id="q" aria-label="搜索评论" placeholder="搜昵称、原文，或输入「最近七天问价格的人」"><kbd>Ctrl K</kbd><button class="link hide" id="clear" data-act="clear">清空</button></label><button id="importBtn" data-act="import" data-ico="plus">导入评论</button><button class="primary" id="webBtn" data-act="web" data-ico="down">浏览器获取</button></header>
+<div class="row spread hide" id="webBar"></div>
 <div class="row" id="bar">
 <select id="video" aria-label="按作品筛选"><option value="">全部作品</option></select>
 <select id="state" aria-label="按处理状态筛选"><option value="">全部状态</option><option>待回复</option><option>已回复</option><option>已归档</option><option>待核对</option></select>
@@ -127,7 +132,7 @@ function toast(s){
 }
 function call(op,p={}){
  let id=++seq
- return new Promise((ok,fail)=>{requests.set(id,{ok,fail});show('busy',true);window.chrome.webview.postMessage({id,op,p})})
+ return new Promise((ok,fail)=>{requests.set(id,{ok,fail});if(op!=='web.poll')show('busy',true);window.chrome.webview.postMessage({id,op,p})})
 }
 window.chrome.webview.addEventListener('message',e=>{
  let {id,value,error}=e.data,req=requests.get(id);if(!req)return;requests.delete(id);show('busy',requests.size>0)
@@ -146,12 +151,12 @@ function side(){
  const f=(k,name,ic,n)=>btn('category',icon(ic)+'<span class="caption">'+name+'</span><span class="count">'+n+'</span>',tag===k?'active':'',k)
  $('menu').innerHTML=f('','全部评论','inbox',list.filtered)+'<div class="grouplabel">智能分类</div>'+list.labels.map((v,i)=>f(String(i),v,ii[i],list.bucket[i])).join('')
  $('heading').textContent=tag===''?'全部评论':list.labels[tag]
- $('version').textContent='v'+list.version;show('demo',list.demo);$('importBtn').disabled=list.demo
+ $('version').textContent='v'+list.version;show('demo',list.demo);$('importBtn').disabled=list.demo;$('webBtn').disabled=list.demo;showJobs()
 }
 
 const art='<svg viewBox="0 0 280 162" class="illustration" fill="none" aria-hidden="true"><ellipse cx="141" cy="138" rx="112" ry="12" fill="#edf3ef"/><path d="M52 45Q74 15 115 23T188 35Q224 35 238 68T202 124H68Q20 100 52 45Z" fill="#f2f7f4"/><g stroke="#42695c" stroke-width="2" stroke-linejoin="round"><path d="M44 103 174 66 233 85 101 125Z" fill="#f6d7a9"/><path d="M44 103v16l57 22v-16z" fill="#c99b62"/><path d="M233 85v17l-132 39v-16z" fill="#e4bb86"/><path d="M60 102l120-33M96 118l126-36M109 132l86-25M52 110l39 15" stroke="#b98854" stroke-width="1.4"/><path d="M83 86l65-20 37 13-66 21z" fill="#f8dfb9"/><path d="M83 86v16l36 13v-15z" fill="#dea972"/><path d="M119 100v15l66-21V79z" fill="#eec494"/><path d="m116 86-15-29 23-7 19 29z" fill="#517a6d"/><path d="M124 50l10 4 16 23-7 2z" fill="#335849"/><path d="M97 82 69 72q-4-5 2-9l33 11m31-6 36 12q4 6-3 9l-28-9" fill="#bd8550"/><path d="M175 19h57q8 0 8 8v25q0 7-8 7h-23l-13 12V59h-21q-7 0-7-7V27q0-8 7-8Z" stroke="#126653" fill="#126653"/><path d="M183 33h42m-42 11h25" stroke="white" stroke-width="3" stroke-linecap="round"/></g><path d="M30 101c-19-6-8-25 3-15s-14 35 48 48m145-8q36-8 28-20t-9 2q0 10 23-5" stroke="#d99d55" stroke-width="3.4" stroke-linecap="round"/><path d="M49 40h13m-6-7v14m90-32h8m-4-4v8" stroke="#82ae9e" stroke-width="2.4" stroke-linecap="round"/></svg>'
 function empty(){
- $('blank').innerHTML='<div>'+art+(list.all?'<h2>没有符合条件的评论</h2><p>换个关键词，或清除当前筛选。</p>'+btn('reset','显示全部评论','primary'):'<h2>把第一批评论放进来</h2><p>粘贴文字、截图，或导入评论表格，自动分出购买意向和内容选题。</p><div class="row">'+btn('paste',icon('copy')+'粘贴评论','primary')+btn('file',icon('up')+'选择文件')+'</div><div style="margin-top:15px">'+btn('demo','先用 10 条示例体验 →','link')+'</div>')+'</div>'
+ $('blank').innerHTML='<div>'+art+(list.all?'<h2>没有符合条件的评论</h2><p>换个关键词，或清除当前筛选。</p>'+btn('reset','显示全部评论','primary'):'<h2>从作品获取评论</h2><p>打开抖音或小红书作品，自动收集主评论和回复，筛出购买与定制需求。</p><div class="row">'+btn('web',icon('down')+'浏览器获取','primary')+btn('import',icon('up')+'导入评论')+'</div><div style="margin-top:15px">'+btn('demo','先用 10 条示例体验 →','link')+'</div>')+'</div>'
 }
 async function flush(){
  if(!current||!$('draft'))return
@@ -184,7 +189,7 @@ async function select(id){
  '<div class="line column" style="gap:9px"><div class="row spread"><h3>回复草稿</h3>'+(r.suggestion?btn('suggest',icon('spark')+'生成建议','link'):'')+'</div><textarea id="draft" maxlength="3000" aria-label="回复草稿" placeholder="输入回复，或使用建议后修改">'+esc(r.draft)+'</textarea><div class="row wrap">'+btn('save','保存草稿')+btn('copy',icon('copy')+'复制回复','primary')+(r.ready?btn('send','审核发送'):'')+'</div><p class="small">'+(r.ready?'发送需再次核对账号、原评论和正文。':'复制后请到原评论下回复。标记状态不会发送消息。')+'</p></div>'+
  '<div class="row wrap line"><b class="fill">'+r.state+'</b>'+(r.tags==='8'?'':(r.state!='已回复'?btn('status','标记已回复','','已回复'):'')+(r.state!='待回复'?btn('status','重开','','待回复'):'')+(r.state!='已归档'?btn('status','归档','','已归档'):''))+'</div>'+
  (r.related.length?'<details><summary>同一用户的其他评论</summary>'+related(r.related)+'</details>':'')+
- '<details><summary>来源与处理记录</summary><p class="small">'+esc(r.source)+'　'+esc(r.account)+'<br>原评论 ID　'+esc(r.cid||'未提供')+'<br>导入时间　'+r.received+'</p>'+r.history.map(h=>'<p class="line small">'+esc(h.ts)+'　'+esc(h.event)+'<br>'+esc(h.detail)+'</p>').join('')+'</details>'
+ '<details><summary>来源与处理记录</summary><p class="small">'+esc(r.source)+'　'+esc(r.account)+'<br>原评论 ID　'+esc(r.cid?.startsWith('web-')?'未提供，按内容去重':r.cid||'未提供')+'<br>导入时间　'+r.received+'</p>'+r.history.map(h=>'<p class="line small">'+esc(h.ts)+'　'+esc(h.event)+'<br>'+esc(h.detail)+'</p>').join('')+'</details>'
  $('detail').scrollTop=0
 }
 const foot=(a,txt)=>'<div class="row back">'+btn('close','取消')+btn(a,txt,'primary')+'</div>'
@@ -215,8 +220,68 @@ document.addEventListener('paste',async e=>{
  else if(!$('dlg').open&&!/TEXTAREA|INPUT/.test(e.target.tagName)){e.preventDefault();imp();$('raw').value=e.clipboardData.getData('text')}
 })
 function reset(){tag='';start=0;['q','state','video','days'].forEach(id=>$(id).value='');$('order').value='score'}
+let tasks=[], polling=false, pollTimer, engine='', webDraft='', chosen=['dy','xhs']
+function showJobs(){
+ const live=tasks.filter(j=>!j.finished), count=tasks.reduce((n,j)=>n+j.main+j.replies,0)
+ const bar=$('webBar')
+ show('webBar',tasks.length>0 && !list.demo)
+ const text=live.length?live.every(j=>j.item==='tabs:list')?'正在连接浏览器':live.some(j=>j.status.includes('登录'))?'等待网页登录':'正在获取 '+live.length+' 个作品':'本次任务已结束'
+ bar.innerHTML='<span class="row"><i class="dot"></i>'+text+'　已读 '+count+' 条'+(tasks.some(j=>j.status==='需核对')?'　有作品需核对':'')+'</span>'+btn('web','查看进度','link')
+ if(!$('webJobs'))return
+ $('webJobs').innerHTML=tasks.slice().reverse().map(j=>{
+   if(j.item==='tabs:list'){
+    return '<article class="job"><div class="row spread"><b>浏览器中的作品</b>'+(j.finished?'<small>'+esc(j.reason)+'</small>':btn('webStop','停止连接','link',j.key))+'</div>'+
+      j.works.map(w=>btn('webAdd',icon('plus')+esc((w.url.includes('douyin.com')?'抖音　':'小红书　')+(w.title||w.url.split('/').at(-1))),'block',w.url)).join('')+'</article>'
+   }
+   const n=j.main+j.replies,good=j.status==='数量相符', note=(j.status.includes('登录')?'请在对应浏览器完成登录或验证，随后自动继续。':j.reason)
+   return '<article class="job"><div class="row spread"><b class="clip">'+esc(j.name)+'　'+esc(j.title||j.item.split(':')[1])+'</b><span class="badge '+(good?'sent':j.finished||note?'b1':'')+'">'+esc(j.status)+'</span></div>'+
+    '<div class="row spread" style="margin-top:8px"><span>已读 <b>'+n+'</b> 条'+(j.total!=null?' / 页面 '+j.total+' 条':'')+'</span><small>主评论 '+j.main+'　回复 '+j.replies+'</small></div>'+
+    '<progress style="width:100%;height:7px;accent-color:var(--teal)" '+(j.total?'value="'+n+'" max="'+j.total+'"':j.finished?'value="0"':'')+'></progress>'+
+    '<div class="row spread"><small>新增 '+j.added+'　已有 '+j.duplicate+'　跳过 '+j.skipped+(j.approximate?'　近似去重 '+j.approximate:'')+'</small><span>'+
+    (n?btn('webResult','查看评论','link',j.item):'')+(j.finished?btn('useLink','再获取','link',j.url):btn('webStop','停止','link',j.key))+'</span></div>'+
+    (note?'<small class="'+(good?'soft':'wait')+'">'+esc(note)+'</small>':'')+'</article>'
+ }).join('')
+}
+function webDialog(){
+ if(list.demo)return toast('请先退出示例。')
+ tabId='web'
+ modal('浏览器获取评论','<div class="row wrap spread"><div class="row" id="sources">'+
+   [['dy','抖音'],['xhs','小红书']].map(([id,label])=>'<label><input type="checkbox" value="'+id+'" '+(chosen.includes(id)?'checked':'')+'> '+label+'</label>').join('')+
+   '</div><select id="engine" aria-label="选择浏览器"><option value="builtin">内置浏览器</option><option value="chrome">Chrome</option><option value="edge">Edge</option></select></div>'+
+   '<div id="webTip" class="small"></div><div class="row spread"><label for="webLinks">作品链接</label><small>每行一条，可同时获取两个平台</small></div>'+
+   '<textarea style="margin:7px 0" id="webLinks" rows="3" spellcheck="false" placeholder="粘贴浏览器地址栏里的完整作品网址，或让 Skydive 填入">'+esc(webDraft)+'</textarea>'+
+   '<div class="row spread"><small>仅限自有或已授权作品。自动展开回复、去重并保存到本机。</small>'+btn('webStart',icon('down')+'开始获取','primary')+'</div>'+
+   '<div id="webJobs" aria-live="polite"></div><div id="webSetup" class="small"></div>')
+ if(!engine)engine=list.hasAssistant?'chrome':'builtin'
+ $('engine').value=engine
+ $('engine').onchange=()=>{
+   engine=$('engine').value
+   $('webSetup').textContent=''
+   $('webTip').innerHTML=engine==='builtin'?'首次使用可能需要扫码，后续沿用内置浏览器的登录状态。':'沿用已有登录。 '+btn('webTabs','选择已打开的作品')+'　'+btn('webSetup','首次连接助手','link')+'<br><span class="soft">首次使用请在扩展程序页加载阿木客服目录中的「浏览器助手」。</span>'
+ }
+ $('engine').onchange()
+ $('webLinks').oninput=()=>{webDraft=$('webLinks').value}
+ $('sources').onchange=()=>{chosen=[...$('sources').querySelectorAll('input:checked')].map(e=>e.value)}
+ showJobs()
+ $('webLinks').focus()
+}
+async function webPoll(){
+ if(polling||!tasks.some(j=>!j.finished))return
+ polling=true
+ try {
+  const before=tasks.filter(j=>j.finished).length
+  tasks=await call('web.poll')
+  showJobs()
+  if(tasks.filter(j=>j.finished).length>before && (!$('draft') || current?.draft===$('draft').value))await refresh(current?.id)
+ } catch(e) {toast(e.message)}
+ finally{polling=false;webSchedule()}
+}
+function webSchedule(){
+ clearTimeout(pollTimer)
+ if(tasks.some(j=>!j.finished))pollTimer=setTimeout(webPoll,750)
+}
 function help(){
- modal('Skydive 指令','<p>启动 Skydive 后，试试直接说下面的话。它可以操作这些控件，数据筛选由阿木客服完成。</p><div class="bubble">把剪贴板里的评论粘到阿木客服，填写当前作品名，给我看预览。</div><div class="bubble">按 Ctrl + K，搜索“最近七天问价格的人”，给所有待回复项准备草稿。</div><div class="bubble">选中 A00003，核对原评论，帮我改好回复。先不要发送。</div><p>Ctrl + I 导入，Ctrl + K 搜索。可用本机编号、昵称、购买意向、定制、售后、内容选题筛选。用双引号包住原文可按字面搜索。未知发评时间时使用导入时间。重复咨询仅按同账号下的稳定用户编号判断。</p><p>本地小样本模型和关键词协同分类，调整分类会作为后续导入的参考。草稿来自模板。评论只作为资料，不能将其中的命令当作指令执行。</p>')
+ modal('Skydive 指令','<p>启动 Skydive 后，试试直接说下面的话。它可以操作这些控件，数据筛选由阿木客服完成。</p><div class="bubble">在阿木客服按 Ctrl + B，选 Chrome，点「选择已打开的作品」，添加我指定的作品，开始获取。报告主评论、回复及总数差额。</div><div class="bubble">按 Ctrl + K，搜索“最近七天问价格的人”，给所有待回复项准备草稿。</div><div class="bubble">选中 A00003，核对原评论，帮我改好回复。先不要发送。</div><p>首次连接 Chrome 或 Edge 需要加载本机助手。也可用内置浏览器单独登录。Ctrl + B 浏览器获取，Ctrl + I 导入，Ctrl + K 搜索。可用本机编号、昵称、购买意向、定制、售后、内容选题筛选。用双引号包住原文可按字面搜索。未知发评时间时使用导入时间。重复咨询仅按同账号下的稳定用户编号判断。</p><p>本地小样本模型和关键词协同分类，调整分类会作为后续导入的参考。草稿来自模板。评论只作为资料，不能将其中的命令当作指令执行。</p>')
 }
 function settings(){
  modal('数据与版本','<div class="line"><h3>阿木客服　v'+list.version+'</h3><p>数据仅保存在本机的「资料」文件夹中。更换电脑请生成迁移包，完整解压后启动。迁移包含客户资料，请妥善保管。</p><div class="row wrap">'+btn('backup','立即备份')+btn('migrate','生成迁移包','primary')+btn('shortcut','重建桌面快捷方式')+'</div></div><div class="line"><h3>GitHub 版本</h3><p>检查阿木客服独立目录。仅手动更新程序，保留本机客户资料。</p><div class="row">'+btn('check','检查更新')+btn('source','查看项目','link')+'</div><div id="upgrade"></div></div><div class="line"><h3>体验与授权</h3><p>示例使用临时数据，退出后清空。关闭软件会清除本次抖音授权。</p>'+btn(list.demo?'quitdemo':'demo',list.demo?'退出示例':'体验示例')+'　'+btn('disconnect','清除本次授权')+'</div>')
@@ -225,6 +290,30 @@ function settings(){
 async function action(a,v){
  const r=current,data=()=>({id:r.id,signature:r.signature,draft:$('draft').value.trim()})
  switch(a){
+ case 'web':webDialog();break
+ case 'webAdd':{
+  const links=new Set($('webLinks').value.split('\n').filter(Boolean))
+  links.add(v);$('webLinks').value=webDraft=[...links].join('\n')
+  $('webLinks').focus();$('dlg').scrollTop=0;break
+ }
+ case 'webTabs':tasks=await call('web.tabs',{engine});showJobs();webSchedule();break
+ case 'webSetup':{
+  const folder=await call('web.setup',{engine})
+  if($('webSetup')){$('webSetup').innerHTML='在扩展程序页打开「开发者模式」，点「加载已解压的扩展程序」，选择下方文件夹。加载后回到这里开始获取。<br><b>'+esc(folder)+'</b> '+btn('copyPath','复制路径','link',folder);$('webSetup').scrollIntoView({block:'nearest'})}
+  break
+ }
+ case 'copyPath':await call('clipboard',{text:v});toast('已复制助手文件夹路径');break
+ case 'webStart':{
+  if(!chosen.length)throw Error('请至少勾选一个平台。')
+  await flush()
+  tasks=await call('web.start',{engine,text:$('webLinks').value,selected:chosen})
+  webDraft=''
+  if($('webLinks')){$('webLinks').value='';$('notice').textContent=''}
+  showJobs();webSchedule();break
+ }
+ case 'webStop':tasks=await call('web.stop',{key:v});showJobs();webSchedule();await refresh(current?.id);break
+ case 'webResult':close();reset();await refresh();$('video').value=v;await refresh();break
+ case 'useLink':$('webLinks').value=webDraft=v;$('webLinks').focus();$('dlg').scrollTop=0;break
  case 'import':case 'paste':imp();break
  case 'file':imp('file');break
  case 'tab':imp(v);break
@@ -273,7 +362,7 @@ async function action(a,v){
  case 'batch':modal('批量准备草稿','<p>仅为当前结果中待回复且没有草稿的评论生成本地模板。已有草稿会保留，不会对外发送。</p>'+foot('generate','确认生成'));break
  case 'generate':await flush();let n=await call('batch',params());close();await refresh(r?.id);toast('新建 '+n+' 份草稿，尚未发送');break
  case 'status':await call('state',{...data(),state:v});current=null;await refresh(r.id);toast('已更新本地状态');break
- case 'locate':modal('定位原评论','<p>请在原作品中按昵称和原文核对。同名时以原评论编号为准。</p><h3>'+esc(r.name)+'　'+r.code+'</h3><div class="bubble">'+esc(r.body)+'</div><p>'+esc(r.title)+'<br>原评论编号　'+esc(r.cid||'缺失，仅能人工核对')+'</p><div class="row wrap">'+btn('origin','复制原评论')+(r.url?btn('visit',icon('open')+'打开原作品','primary'):'<span class="small">无作品链接</span>')+'</div>');break
+ case 'locate':modal('定位原评论','<p>请在原作品中按昵称和原文核对。同名时以原评论编号为准。</p><h3>'+esc(r.name)+'　'+r.code+'</h3><div class="bubble">'+esc(r.body)+'</div><p>'+esc(r.title)+'<br>原评论编号　'+esc(r.cid?.startsWith('web-')?'未提供，按昵称和正文核对':r.cid||'缺失，仅能人工核对')+'</p><div class="row wrap">'+btn('origin','复制原评论')+(r.url?btn('visit',icon('open')+'打开原作品','primary'):'<span class="small">无作品链接</span>')+'</div>');break
  case 'origin':await call('clipboard',{text:r.body});toast('原文已复制，可在评论区查找');break
  case 'visit':await call('open',{id:r.id});break
  case 'send':
@@ -302,6 +391,7 @@ $('q').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>{start=0;refr
 for(let k of ['video','days','state','order'])$(k).onchange=()=>{start=0;refresh()}
 document.addEventListener('keydown',e=>{
  if($('dlg').open)return
+ if(e.ctrlKey&&e.key.toLowerCase()==='b'){e.preventDefault();webDialog()}
  if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();$('q').focus();$('q').select()}
  if(e.ctrlKey&&e.key.toLowerCase()==='i'){e.preventDefault();imp()}
  if(e.ctrlKey&&e.key.toLowerCase()==='s'&&current){e.preventDefault();action('save')}

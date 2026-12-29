@@ -21,6 +21,19 @@ python -B -X utf8 tests/test_desk.py
 
 ## 评论来源与边界
 
-使用经授权的文字、表格、JSON 或截图。按评论编号、账号和作品去重，缺失编号时用可用字段做近似去重。以用户标识识别重复咨询，昵称不作为稳定身份。文档支持[评论列表](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/server/basic-abilities/video-id-convert/video-review-data/comment-list)、[楼中楼](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/server/basic-abilities/video-id-convert/video-review-data/comment-reply-list)与[定向回复](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/server/basic-abilities/video-id-convert/video-review-data/video-comment-reply)的适配。小程序评论列表文档当前标注暂不开放，真实账号能力以平台核准及实测为准。普通分享链接仅用于回看作品。
+使用经授权的文字、表格、JSON 或截图。按评论编号、账号和作品去重，缺失编号时用可用字段做近似去重。以用户标识识别重复咨询，昵称不作为稳定身份。文档支持[评论列表](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/server/basic-abilities/video-id-convert/video-review-data/comment-list)、[楼中楼](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/server/basic-abilities/video-id-convert/video-review-data/comment-reply-list)与[定向回复](https://developer.open-douyin.com/docs/resource/zh-CN/mini-app/develop/server/basic-abilities/video-id-convert/video-review-data/video-comment-reply)的适配。小程序评论列表文档当前标注暂不开放，真实账号能力以平台核准及实测为准。普通分享链接需要先在浏览器里打开，获取完整作品网址。
 
 本地筛选综合规则与字符片段近邻分类器。手动改分类作为后续相似例句，非生成式大模型。批量生成只写草稿。没有有效授权时只支持复制内容、打开作品和手动核对。Skydive 使用可见界面和快捷键，见 [Windows 操作说明](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)。
+
+## 浏览器工作流
+
+0.2.0 需整包安装。按 Ctrl+B，选择内置浏览器或 Chrome、Edge。选择一个或两个平台，输入打开后的作品完整网址，每行一个。首次连接外部浏览器时按提示加载本机生成的「浏览器助手」，之后可直接从已打开的作品中选择。登录及验证由用户处理。普通作品网址可用于浏览器读取和回看，开放平台接口另有独立的授权与作品编号要求。
+
+任务启动后可以关闭获取面板，主工作台保留进度入口。程序退出即停止，已读数据会保留。页面显示数与实际数、缺失和近似去重都需要核对。图片使用文本占位。外部浏览器连接和截止条件见 [设计决定](docs/ADR-0002.md)。更新扩展代码后需在浏览器扩展管理页重新加载。功能验证边界见 [当前状态](STATUS.md)。
+
+~~~powershell
+python -B -X utf8 tests/test_browser.py
+node --check app/scan.js
+node --check app/worker.js
+node --check app/launch.js
+~~~

@@ -2,7 +2,7 @@ import io,sys,unittest,tempfile,time,zipfile,json,hashlib,sqlite3
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).absolute().parents[1]/'app'))
-from core import Desk
+from core import Desk, VER
 from formats import parse, safeurl, ocrlines
 from intent import classify
 import connect
@@ -94,17 +94,17 @@ class DeskTests(unittest.TestCase):
         import update
         self.d.ingest([dict(body='测试')],{})
         folder=self.dir/'程序';folder.mkdir()
-        (folder/'VERSION').write_text('0.1.0',encoding='utf8')
+        (folder/'BROWSER_VERSION').write_text(VER,encoding='utf8')
         def stub(url):
             if 'commits?' in url:return json.dumps([dict(sha='a'*40)]).encode()
-            if url.endswith('/VERSION'):return b'0.1.1'
+            if url.endswith('/BROWSER_VERSION'):return b'9.0.0'
             return b'# fixture'
         with patch.object(update,'get',side_effect=stub):
             info=self.d.call('check',{})
             self.assertTrue(info['available'])
             with self.assertRaises(ValueError):self.d.call('upgrade',dict(sha='wrong'))
             self.d.call('upgrade',info)
-        self.assertTrue((folder/'VERSION').read_text()=='0.1.1')
+        self.assertTrue((folder/'BROWSER_VERSION').read_text()=='9.0.0')
         self.assertEqual(self.d.get(1)['body'],'测试')
     def test_sync(self):
         data=[dict(list=[dict(comment_id='q',nick_name='小草',content='求购',reply_comment_total=1)],cursor=7,has_more=True),

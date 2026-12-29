@@ -23,7 +23,7 @@ $lib=Join-Path $Target '界面组件'
 Copy-Item -LiteralPath $py -Destination "$Target\运行库" -Recurse
 foreach ($dll in ('Core','WinForms')){Copy-Item -LiteralPath "$wv\lib\net462\Microsoft.Web.WebView2.$dll.dll" -Destination $lib}
 Copy-Item -LiteralPath "$wv\build\native\x64\WebView2Loader.dll","$wv\LICENSE.txt","$wv\NOTICE.txt" -Destination $lib
-foreach ($file in ('index.html','core.py','connect.py','intent.py','formats.py','update.py','ocr.ps1','VERSION')){
+foreach ($file in ('index.html','core.py','connect.py','intent.py','formats.py','update.py','ocr.ps1','VERSION','BROWSER_VERSION','browser.py','scan.js','worker.js','launch.js')){
     Copy-Item -LiteralPath "$PSScriptRoot\app\$file" -Destination "$Target\程序"
 }
 Copy-Item -LiteralPath "$PSScriptRoot\使用说明.txt" -Destination $Target
@@ -52,4 +52,6 @@ if($IconPng){
 }
 & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/win32icon:$ico" "/out:$Target\阿木客服.exe" /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Drawing.dll /r:Microsoft.CSharp.dll "/r:$lib\Microsoft.Web.WebView2.Core.dll" "/r:$lib\Microsoft.Web.WebView2.WinForms.dll" "$PSScriptRoot\Shell.cs"
 if($LASTEXITCODE){throw '编译失败'}
+& "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/win32icon:$ico" "/out:$lib\Reader.exe" /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Drawing.dll "/r:$lib\Microsoft.Web.WebView2.Core.dll" "/r:$lib\Microsoft.Web.WebView2.WinForms.dll" "$PSScriptRoot\Reader.cs"
+if($LASTEXITCODE){throw '浏览器组件编译失败'}
 Write-Output "已构建阿木客服 $Target"

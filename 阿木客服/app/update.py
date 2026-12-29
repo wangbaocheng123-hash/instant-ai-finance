@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 REPO='wangbaocheng123-hash/instant-ai-finance'
 FOLDER=urllib.parse.quote('阿木客服/app/')
-FILES=('VERSION','index.html','core.py','intent.py','formats.py','connect.py','update.py','ocr.ps1')
+FILES=('BROWSER_VERSION','browser.py','scan.js','worker.js','launch.js','VERSION','index.html','core.py','intent.py','formats.py','connect.py','update.py','ocr.ps1')
 def get(url):
     req=urllib.request.Request(url,headers={'User-Agent':'Amu-Desk-Version-Check'})
     with urllib.request.urlopen(req,timeout=12) as response:
@@ -18,7 +18,7 @@ def update(desk,op,p):
         head=json.loads(get('https://api.github.com/repos/'+REPO+'/commits?path='+FOLDER+'&sha=main&per_page=1'))[0]['sha']
         if not re.fullmatch('[0-9a-f]{40}',head):raise KeyError()
         url='https://raw.githubusercontent.com/'+REPO+'/'+head+'/'+FOLDER
-        version=get(url+'VERSION').decode('utf-8-sig').strip()
+        version=get(url+'BROWSER_VERSION').decode('utf-8-sig').strip()
         if not re.fullmatch(r'\d+\.\d+\.\d+',version):raise KeyError()
         newer=tuple(map(int,version.split('.')))>tuple(map(int,core.VER.split('.')))
     except Exception:raise ValueError('暂时无法核对 GitHub 版本。本机仍可离线使用。') from None
@@ -27,14 +27,14 @@ def update(desk,op,p):
     current=desk.root/'程序'
     tag=datetime.now().strftime('%Y%m%d%H%M%S%f')
     stage=desk.root/('新版-'+tag)
-    if (current/'VERSION').read_text(encoding='utf-8-sig').strip()!=core.VER:raise ValueError('已更新，请重启。')
+    if (current/'BROWSER_VERSION').read_text(encoding='utf-8-sig').strip()!=core.VER:raise ValueError('已更新，请重启。')
     try:
         stage.mkdir()
         for file in FILES:
             buf=get(url+file)
             if file.endswith('.py'):compile(buf,file,'exec')
             (stage/file).write_bytes(buf)
-        if (stage/'VERSION').read_text(encoding='utf-8-sig').strip()!=version:raise ValueError()
+        if (stage/'BROWSER_VERSION').read_text(encoding='utf-8-sig').strip()!=version:raise ValueError()
         desk.backup()
         older=desk.root/'备份'/('程序-'+tag)
         current.rename(older)

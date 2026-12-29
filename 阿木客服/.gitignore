@@ -25,3 +25,6 @@
 *.pyd
 *.pyc
 __pycache__/
+
+/浏览器助手/
+**/pair.js
