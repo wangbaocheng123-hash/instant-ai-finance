@@ -77,13 +77,29 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 #sources label{display:flex;align-items:center;gap:6px;border:1px solid var(--line);padding:7px 13px;border-radius:8px;cursor:pointer}
 #sources label:has(:checked){background:#eef7f3;border-color:#b7d6c8;color:var(--teal)}#sources input{accent-color:var(--teal);margin:0}
 #webBtn{padding:9px 13px}#webTip{margin:10px 0 16px}#webSetup{overflow-wrap:anywhere}
+#book{display:none;min-height:0;flex:1}main.library #book{display:flex}main.library>header,main.library>#bar,main.library>#body{display:none}
+#book h1{white-space:nowrap}#book .search{max-width:440px}#bookTools,#bookSummary{padding:0 27px 15px;gap:9px}
+#bookWork{max-width:min(32vw,390px)}#bookSummary{padding-block:12px;background:#f8faf8;border-block:1px solid var(--line)}
+#bookRows{overflow:auto;flex:1}#bookRows article{padding:18px 27px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) minmax(170px,27%) auto;gap:24px;align-items:center}
+#bookRows article:hover{background:#fbfcfa}#bookRows article .answer{font-size:14px;margin:7px 0 4px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+#bookRows article .scope{font-size:13px;overflow-wrap:anywhere}#bookRows .tools{display:grid;grid-template-columns:auto auto;gap:4px}
+#bookRows .tools button:first-child{grid-column:span 2}.kEmpty{text-align:center;margin:10vh auto;max-width:390px;padding:20px;line-height:1.85}.kEmpty p{margin:10px 0 18px;color:var(--muted)}
+.kEmpty svg.i{height:40px;width:40px;stroke-width:1.2;color:var(--teal);margin-bottom:14px}
+.kbox{padding:10px 12px;border-left:3px solid #73a998;background:#f2f8f5;overflow-wrap:anywhere;font-size:13px}.kbox.warn{border-color:#dca14e;background:#fff7e8;color:#7d531d}.kbox p{margin:5px 0;white-space:pre-wrap}
+.kbox .link{padding:2px 0}.kref{color:#22614e;background:#def0e9}.kWrap{min-width:0;overflow-wrap:anywhere}
+#kForm{gap:11px}#kForm select{width:100%;margin-top:4px}#kForm textarea{margin-top:4px;resize:vertical}#kForm .back{margin-top:2px}#kForm .small{margin-top:5px}
+#kPreview:empty{display:none}#kPreview{border-top:1px solid var(--line);padding-top:9px}#kPreview p{margin-block:5px}
+#knowledge{max-width:148px}#bar{flex-wrap:wrap}#summary{gap:4px;flex-wrap:wrap}#summary button{white-space:nowrap}
+#detail textarea{min-height:90px}#detail .kDraft{gap:9px}#detail .kDraft button{padding:6px 9px}#detail .kDraft .link{padding:4px 2px}
+#bookRows .link.danger{color:#a54236}#bookRows .link.danger:hover{background:#fff0eb}
+@media(max-width:1090px){#bookRows article{padding:14px 18px;gap:14px}#bookTools,#bookSummary{padding-inline:17px}#summary{padding:8px 13px}#bar{gap:6px}#bar select{padding-inline:6px}#bar .fill{display:none}}
+@media(max-width:800px){#bookRows article{grid-template-columns:minmax(0,1fr) auto}#bookRows .scope{grid-column:1}#bookRows .tools{grid-column:2;grid-row:1/3}}
 </style>
 <body>
 <div id="app">
 <aside class="column"><div class="brand"><div class="logo"><!--brand--><svg width="29" height="29" viewBox="0 0 32 32" fill="none" stroke="#fff" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22H4V6Q4 4 6 4H26Q28 4 28 6V22Q28 24 26 24H16L10 29V24"/><path d="M16 8V21M9 12H23M16 12L9 19M16 12L23 19"/></svg></div><span class="caption">阿木客服</span></div>
 <nav id="menu"></nav><div style="flex:1;min-height:15px"></div>
 <button data-act="history" data-ico="clock"><span class="caption">导入记录</span></button>
-<button data-act="help" data-ico="mic"><span class="caption">Skydive 指令</span></button>
 <button data-act="settings" data-ico="settings"><span class="caption">数据与版本</span></button>
 <div id="foot"><i class="dot"></i>本机版 <span id="version"></span></div></aside>
 <main class="column">
@@ -93,10 +109,21 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 <div class="row" id="bar">
 <select id="video" aria-label="按作品筛选"><option value="">全部作品</option></select>
 <select id="state" aria-label="按处理状态筛选"><option value="">全部状态</option><option>待回复</option><option>已回复</option><option>已归档</option><option>待核对</option></select>
+<select id="knowledge" aria-label="按知识和审核筛选"><option value="">知识与审核</option><option value="questions">相关问题</option><option value="wood">询问木材</option><option value="match">已匹配知识</option><option value="missing">待补充知识</option><option value="conflict">知识冲突</option><option value="generated">已生成回复</option><option value="review">待审核</option><option value="approved">已审核</option><option value="stale">需复核</option></select>
 <select id="days" aria-label="按日期筛选"><option value="">全部时间</option><option value="1">今天</option><option value="7">近 7 天</option><option value="30">近 30 天</option></select>
 <select id="order" aria-label="排序"><option value="score">优先处理</option><option value="time">最新在前</option><option value="likes">点赞最多</option></select>
 <span class="fill"></span><button data-act="reset" class="link">重置</button><button data-act="export" data-ico="down">导出结果</button>
 </div>
+<section id="book" class="column">
+ <header><h1>木工知识库</h1><label class="search"><span class="row" id="bookMag"></span><input id="bookQuery" aria-label="搜索知识" placeholder="搜索标题、问法、回复或作品"></label><button class="primary" data-act="kNew" data-ico="plus">新增知识</button></header>
+ <div class="row wrap" id="bookTools">
+  <select id="bookCat" aria-label="知识分类"></select><select id="bookWork" aria-label="适用范围"></select>
+  <select id="bookState" aria-label="知识状态"><option value="">全部状态</option><option value="1">已启用</option><option value="0">待确认</option></select>
+  <span class="fill"></span><button class="link" data-act="kMissing">查看待补充问题</button>
+ </div>
+ <div id="bookSummary" class="row spread small"></div>
+ <div id="bookRows"></div>
+</section>
 <div id="body">
 <section id="blank" class="hide"></section>
 <section id="list"><div class="row spread" id="summary"></div><div id="items"></div><div class="row spread" id="pager"></div></section>
@@ -108,6 +135,7 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 'use strict';
 const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+book:'M12 6C9 3 5 3 2 4v15c3-1 7-1 10 2 3-3 7-3 10-2V4c-3-1-7-1-10 2v15',
 inbox:'M3 14 6 5h12l3 9v5H3z M3 14h5l2 3h4l2-3h5',
 bag:'M4 7h16l1 14H3z M8 10V6a4 4 0 0 1 8 0v4',
 tool:'M4 20l6-6m2-2 6-6-2-2 4-1 1 4-2-1 M3 6l3-3 15 15-3 3z M7 6l-1 1m5 3-1 1m5 3-1 1',
@@ -141,7 +169,7 @@ window.chrome.webview.addEventListener('message',e=>{
  if(error)req.fail(Error(error));else req.ok(value)
 })
 window.addEventListener('unhandledrejection',ev=>{ev.preventDefault();toast(ev.reason.message||'操作未完成')})
-const params=()=>Object.assign({tag,start},Object.fromEntries(['q','state','video','days','order'].map(k=>[k,$(k).value])))
+const params=()=>Object.assign({tag,start},Object.fromEntries(['q','state','video','knowledge','days','order'].map(k=>[k,$(k).value])))
 const badge=t=>'<span class="badge b'+t+'">'+list.labels[t]+'</span>'
 const badges=r=>r.tags.split(',').map(badge).join(' ')
 const avatar=r=>'<span class="avatar a'+r.id%4+'">'+esc(Array.from(r.name)[0])+'</span>'
@@ -150,8 +178,8 @@ const close=()=>{review=null;$('dlg').close();$('dc').innerHTML='';tabId='';pick
 function modal(title,html){$('dlgtitle').textContent=title;$('dc').innerHTML=html;$('notice').textContent='';if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}
 function side(){
  const ii=['bag','tool','life','box','brief','bulb','chat','spam','reply']
- const f=(k,name,ic,n)=>btn('category',icon(ic)+'<span class="caption">'+name+'</span><span class="count">'+n+'</span>',tag===k?'active':'',k)
- $('menu').innerHTML=f('','全部评论','inbox',list.filtered)+'<div class="grouplabel">智能分类</div>'+list.labels.map((v,i)=>f(String(i),v,ii[i],list.bucket[i])).join('')
+ const f=(k,name,ic,n)=>btn('category',icon(ic)+'<span class="caption">'+name+'</span><span class="count">'+n+'</span>',!inBook()&&tag===k?'active':'',k)
+ $('menu').innerHTML=f('','全部评论','inbox',list.filtered)+btn('kb',icon('book')+'<span class="caption">木工知识库</span><span class="count">'+list.knowledgeCount+'</span>',inBook()?'active':'')+'<div class="grouplabel">智能分类</div>'+list.labels.map((v,i)=>f(String(i),v,ii[i],list.bucket[i])).join('')
  $('heading').textContent=tag===''?'全部评论':list.labels[tag]
  $('version').textContent='v'+list.version;show('demo',list.demo);$('importBtn').disabled=list.demo;$('webBtn').disabled=list.demo;showJobs()
 }
@@ -163,7 +191,10 @@ function empty(){
 async function flush(){
  if(!current||!$('draft'))return
  let text=$('draft').value.trim(), ref=current
- if(text!==ref.draft){await call('save',{id:ref.id,signature:ref.signature,draft:text});ref.draft=text}
+ if(text!==ref.draft){
+  const saved=await call('save',{id:ref.id,signature:ref.signature,draft:text})
+  Object.assign(ref,saved)
+ }
 }
 async function refresh(prefer=0){
  const n=++rev
@@ -173,8 +204,8 @@ async function refresh(prefer=0){
  const full=!!list.items.length;show('blank',!full);show('list',full);show('detail',full)
  show('clear',!!$('q').value)
  if(!full){current=null;detailRev++;$('detail').innerHTML='';empty();return}
- $('summary').innerHTML='<span>共 '+list.total+' 条　'+list.pending+' 条待回复</span>'+btn('batch',icon('spark')+'批量准备草稿','link')
- $('items').innerHTML=list.items.map((r,i)=>'<button class="entry" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'"><div class="row">'+avatar(r)+'<b class="clip">'+esc(r.name)+'</b><small>'+r.code+'</small><small class="fill clip">'+esc((r.published||r.received).slice(0,16))+'</small><small class="'+(r.state==='待回复'?'wait':'sent')+'">'+r.state+'</small></div><div class="msg">'+esc(r.body)+'</div><div class="row"><span>'+badges(r)+'</span><span class="fill clip small">'+esc(r.title)+'</span><small>赞 '+r.likes+'</small></div></button>').join('')
+ $('summary').innerHTML='<span>共 '+list.total+' 条　'+list.pending+' 条待回复</span>'+btn('batch',icon('spark')+'批量生成草稿','link')
+ $('items').innerHTML=list.items.map((r,i)=>'<button class="entry" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'"><div class="row">'+avatar(r)+'<b class="clip">'+esc(r.name)+'</b><small>'+r.code+'</small><small class="fill clip">'+esc((r.published||r.received).slice(0,16))+'</small><small class="'+(r.state==='待回复'?'wait':'sent')+'">'+r.state+'</small></div><div class="msg">'+esc(r.body)+'</div><div class="row"><span class="clip">'+badges(r)+'</span>'+kBadge(r)+'<span class="fill clip small">'+esc(r.title)+'</span><small>赞 '+r.likes+'</small></div></button>').join('')
  $('pager').innerHTML='<span>第 '+(start+1)+'–'+(start+list.items.length)+' 条</span><span>'+(start?btn('prev','上一页','link'):'')+(start+60<list.total?btn('next','下一页','link'):'')+'</span>'
  show('pager',list.total>60)
  if(!prefer)$('items').scrollTop=0
@@ -188,10 +219,11 @@ async function select(id){
  $('detail').innerHTML='<div class="row spread"><h3>评论详情</h3>'+btn('locate',icon('open')+'定位原评论','link')+'</div>'+
  '<div class="line"><div class="row">'+avatar(r)+'<b class="fill clip">'+esc(r.name)+'</b><small>'+r.code+'</small></div><div class="bubble">'+esc(r.body)+'</div><div class="row wrap">'+badges(r)+(r.tags!='8'?btn('label','调整','link'):'')+'</div><p class="small">'+esc(r.reason)+'</p><p class="small" style="margin-top:10px">'+esc(r.title||'未关联作品')+'　'+esc(r.published||r.received+' 导入')+'</p></div>'+
  (r.thread.length?'<details open><summary>同楼对话（'+r.thread.length+'）</summary>'+related(r.thread)+'</details>':'')+
- '<div class="line column" style="gap:9px"><div class="row spread"><h3>回复草稿</h3>'+(r.suggestion?btn('suggest',icon('spark')+'生成建议','link'):'')+'</div><textarea id="draft" maxlength="3000" aria-label="回复草稿" placeholder="输入回复，或使用建议后修改">'+esc(r.draft)+'</textarea><div class="row wrap">'+btn('save','保存草稿')+btn('copy',icon('copy')+'复制回复','primary')+(r.ready?btn('send','审核发送'):'')+'</div><p class="small">'+(r.ready?'发送需再次核对账号、原评论和正文。':'复制后请到原评论下回复。标记状态不会发送消息。')+'</p></div>'+
+ replyPanel(r)+
  '<div class="row wrap line"><b class="fill">'+r.state+'</b>'+(r.tags==='8'?'':(r.state!='已回复'?btn('status','标记已回复','','已回复'):'')+(r.state!='待回复'?btn('status','重开','','待回复'):'')+(r.state!='已归档'?btn('status','归档','','已归档'):''))+'</div>'+
  (r.related.length?'<details><summary>同一用户的其他评论</summary>'+related(r.related)+'</details>':'')+
  '<details><summary>来源与处理记录</summary><p class="small">'+esc(r.source)+'　'+esc(r.account)+'<br>原评论 ID　'+esc(r.cid?.startsWith('web-')?'未提供，按内容去重':r.cid||'未提供')+'<br>导入时间　'+r.received+'</p>'+r.history.map(h=>'<p class="line small">'+esc(h.ts)+'　'+esc(h.event)+'<br>'+esc(h.detail)+'</p>').join('')+'</details>'
+ if($('draft'))$('draft').oninput=()=>{const approval=$('detail').querySelector('[data-act="kApprove"]');if(approval)approval.textContent='审核通过'}
  $('detail').scrollTop=0
 }
 const foot=(a,txt)=>'<div class="row back">'+btn('close','取消')+btn(a,txt,'primary')+'</div>'
@@ -221,7 +253,7 @@ document.addEventListener('paste',async e=>{
  if(imgs.length&&(!$('dlg').open||['paste','ocr'].includes(tabId))){e.preventDefault();if(tabId!=='ocr')imp('ocr');await readShots(imgs)}
  else if(!$('dlg').open&&!/TEXTAREA|INPUT/.test(e.target.tagName)){e.preventDefault();imp();$('raw').value=e.clipboardData.getData('text')}
 })
-function reset(){tag='';start=0;['q','state','video','days'].forEach(id=>$(id).value='');$('order').value='score'}
+function reset(){tag='';start=0;['q','state','video','knowledge','days'].forEach(id=>$(id).value='');$('order').value='score'}
 let tasks=[], polling=false, pollTimer, engine='', webDraft='', chosen=['dy','xhs']
 function showJobs(){
  const live=tasks.filter(j=>!j.finished), count=tasks.reduce((n,j)=>n+j.main+j.replies,0)
@@ -252,7 +284,7 @@ function webDialog(){
    [['dy','抖音'],['xhs','小红书']].map(([id,label])=>'<label><input type="checkbox" value="'+id+'" '+(chosen.includes(id)?'checked':'')+'> '+label+'</label>').join('')+
    '</div><select id="engine" aria-label="选择浏览器"><option value="builtin">内置浏览器</option><option value="chrome">Chrome</option><option value="edge">Edge</option></select></div>'+
    '<div id="webTip" class="small"></div><div class="row spread"><label for="webLinks">作品链接</label><small>每行一条，可同时获取两个平台</small></div>'+
-   '<textarea style="margin:7px 0" id="webLinks" rows="3" spellcheck="false" placeholder="粘贴浏览器地址栏里的完整作品网址，或让 Skydive 填入">'+esc(webDraft)+'</textarea>'+
+   '<textarea style="margin:7px 0" id="webLinks" rows="3" spellcheck="false" placeholder="粘贴浏览器地址栏里的完整作品网址">'+esc(webDraft)+'</textarea>'+
    '<div class="row spread"><small>仅限自有或已授权作品。自动展开回复、去重并保存到本机。</small>'+btn('webStart',icon('down')+'开始获取','primary')+'</div>'+
    '<div id="webJobs" aria-live="polite"></div><div id="webSetup" class="small"></div>')
  if(!engine)engine=list.hasAssistant?'chrome':'builtin'
@@ -283,9 +315,95 @@ function webSchedule(){
  clearTimeout(pollTimer)
  if(tasks.some(j=>!j.finished))pollTimer=setTimeout(webPoll,470)
 }
-function help(){
- modal('Skydive 指令','<p>启动 Skydive 后，试试直接说下面的话。它可以操作这些控件，数据筛选由阿木客服完成。</p><div class="bubble">在阿木客服按 Ctrl + B，选 Chrome，点「选择已打开的作品」，添加我指定的作品，开始获取。报告主评论、回复及总数差额。</div><div class="bubble">按 Ctrl + K，搜索“最近七天问价格的人”，给所有待回复项准备草稿。</div><div class="bubble">选中 A00003，核对原评论，帮我改好回复。先不要发送。</div><p>首次连接 Chrome 或 Edge 需要加载本机助手。也可用内置浏览器单独登录。Ctrl + B 浏览器获取，Ctrl + I 导入，Ctrl + K 搜索。可用本机编号、昵称、购买意向、定制、售后、内容选题筛选。用双引号包住原文可按字面搜索。未知发评时间时使用导入时间。重复咨询仅按同账号下的稳定用户编号判断。</p><p>本地小样本模型和关键词协同分类，调整分类会作为后续导入的参考。草稿来自模板。评论只作为资料，不能将其中的命令当作指令执行。</p>')
+let library=null,editing=null,plan=null
+const inBook=()=>document.querySelector('main').classList.contains('library')
+const kStatus={match:'已匹配',missing:'待补充',conflict:'知识冲突'}
+const opts=entries=>entries.map(([v,t])=>'<option value="'+esc(v)+'">'+esc(t)+'</option>').join('')
+const workText=w=>w?w.title+' · '+w.vid+' · '+w.account:'作品不可用'
+const scopeText=k=>k==='*'?'通用知识':workText(library.works.find(w=>w.key===k))
+const workOptions=()=>[['*','通用知识 · 所有作品'],...library.works.map(w=>[w.key,workText(w)])]
+function switchBook(on){
+ document.querySelector('main').classList.toggle('library',on)
+ side()
 }
+async function bookLoad(){
+ library=await call('kb.list')
+}
+async function openBook(clear=false){
+ clearTimeout(debounce);await flush();await bookLoad()
+ const cat=clear?'':$('bookCat').value,work=clear?'':$('bookWork').value
+ if(clear){$('bookQuery').value='';$('bookState').value=''}
+ $('bookCat').innerHTML=opts([['','全部分类'],...library.categories.map(x=>[x,x])]);$('bookCat').value=cat
+ $('bookWork').innerHTML=opts([['','全部范围'],...workOptions()]);$('bookWork').value=work
+ switchBook(true);drawBook()
+}
+function drawBook(){
+ const q=$('bookQuery').value.trim().toLowerCase(),cat=$('bookCat').value,w=$('bookWork').value,state=$('bookState').value
+ const entries=library.entries.filter(e=>(!cat||e.category===cat)&&(!w||w===e.scope)&&(!state||state===String(e.enabled))&&
+  [e.title,e.questions,e.answer,scopeText(e.scope)].join(' ').toLowerCase().includes(q))
+ $('bookSummary').innerHTML='<span>共 '+entries.length+' 条知识　'+entries.filter(e=>e.enabled).length+' 条已启用</span><span>仅已启用的答案可生成草稿</span>'
+ $('bookRows').innerHTML=entries.map(e=>'<article><div class="kWrap"><div class="row wrap"><span class="badge '+(e.enabled?'kref':'b1')+'">'+(e.enabled?'已启用':'待确认')+'</span><h3>'+esc(e.title)+'</h3></div>'+
+ '<div class="answer">'+esc(e.answer)+'</div><div class="clip small" title="'+esc(e.questions)+'">'+esc(e.category)+'　'+esc(e.questions.split('\n').join(' / '))+'</div></div>'+
+ '<div class="scope"><b>'+(e.scope==='*'?'所有作品':'仅限此作品')+'</b><div class="msg" title="'+esc(scopeText(e.scope))+'">'+esc(e.scope==='*'?'跨作品通用':scopeText(e.scope))+'</div><small>'+esc(e.updated.slice(0,10))+' 更新</small></div>'+
+ '<div class="tools">'+(e.enabled?btn('kHits','相关评论 '+e.hits,'',e.id):btn('kEdit','查看并确认','',e.id))+btn('kEdit','编辑','link',e.id)+btn('kRemove','删除','link danger',e.id)+'</div></article>').join('')||
+ '<div class="kEmpty">'+icon('book')+'<h2>'+(library.entries.length?'没有符合条件的知识':'从一个常见问题开始')+'</h2><p>'+(library.entries.length?'换个关键词，或清除筛选。':'把常见问法和核实过的答案记在一起。作品用材、工具等信息可以只用于对应作品。')+'</p>'+(library.entries.length?btn('kReset','清除筛选'):btn('kNew','录入第一条知识','primary'))+'</div>'
+}
+function entryForm(e,from=null){
+ editing=e||{id:0}
+ const q=e?.questions||from?.body||'',title=e?.title||q.slice(0,32),scope=e?.scope||from?.scope||''
+ const cat=e?.category||(/木头|木材|木料|树种|材质/.test(q)?'木材知识':'评论回复')
+ modal(e?'编辑知识':from?'从评论录入知识':'新增知识',
+  '<div class="column" id="kForm"><div class="row"><label class="fill">知识标题<input id="kTitle" maxlength="90" value="'+esc(title)+'" placeholder="例如，本集的木材"></label>'+
+  '<label>分类<select id="kCat">'+opts(library.categories.map(x=>[x,x]))+'</select></label></div>'+
+  '<label>适用范围<select id="kScope">'+opts([['','请选择对应作品或通用知识'],...workOptions()])+'</select><div id="kHint" class="small"></div></label>'+
+  '<label>常见问法 · 每行一种<textarea id="kQuestions" rows="3" placeholder="这是什么木头？&#10;爷爷用的是什么木材？">'+esc(q)+'</textarea></label>'+
+  '<label>标准回复<textarea id="kAnswer" maxlength="3000" rows="3" placeholder="填写核实过的答案，生成草稿时沿用原文。">'+esc(e?.answer??(from?$('draft').value.trim():''))+'</textarea></label>'+
+  '<div id="kPreview"></div><div class="row wrap back">'+btn('kTest','预览匹配','link')+'<span class="fill"></span>'+btn('close','取消')+btn('kPending','存为待确认')+btn('kEnable','确认并启用','primary')+'</div></div>')
+ $('kCat').value=cat;$('kScope').value=scope
+ function hint(){
+  const key=$('kScope').value
+  $('kHint').textContent=key==='*'?'适用于所有作品。具体作品的用材必须单独关联。':key?'仅适用于 '+scopeText(key):'作品知识需要可识别的作品编号。'
+ }
+ hint();$('kForm').oninput=()=>{$('kPreview').innerHTML='';$('notice').textContent='';hint()}
+}
+const kValues=enabled=>({id:editing.id,revision:editing.revision,title:$('kTitle').value,category:$('kCat').value,scope:$('kScope').value,questions:$('kQuestions').value,answer:$('kAnswer').value,enabled})
+function kBadge(r){
+ if(r.stale)return '<span class="badge b1">需复核</span>'
+ if(r.hasDraft&&r.state==='待回复')return '<span class="badge kref">'+(r.approved?'已审核':'待审核')+'</span>'
+ return kStatus[r.kb]?'<span class="badge '+(r.kb==='match'?'kref':r.kb==='conflict'?'b1':'')+'">'+kStatus[r.kb]+'</span>':''
+}
+function replyPanel(r){
+ const can=r.state==='待回复'&&r.kb!=='skip',matched=r.kb==='match'
+ let info=''
+ if(matched){
+  const e=r.choices[0]
+  info='<div class="kbox"><div class="row spread"><b class="clip">'+esc(e.title)+'</b>'+btn('kEdit','编辑知识','link',e.id)+'</div><p>'+esc(r.suggestion)+'</p><small>'+(e.scope==='*'?'通用知识':'仅限当前作品')+' · '+esc(e.category)+'</small></div>'
+ }else if(r.kb==='conflict'){
+  info='<div class="kbox warn">多个答案冲突，核实后再生成。<div class="row wrap">'+r.choices.map(e=>btn('kEdit',esc(e.title.slice(0,16)),'link',e.id)).join('')+'</div></div>'
+ }else if(r.kb==='missing')info='<div class="kbox warn">待补充知识 · 暂无适用的已确认答案</div>'
+ return '<div class="line column kDraft"><div class="row spread"><h3>回复草稿</h3>'+(r.kb!=='skip'?btn('kFrom',icon('book')+'加入知识库','link'):'')+'</div>'+info+
+ (r.stale?'<div class="kbox warn">原知识有变化，已保留旧草稿。请重新生成或核对后审核通过。</div>':'')+
+ (can&&matched?'<div class="row spread">'+btn('kGenerate',icon('spark')+'生成回复','link')+'<small>仅生成草稿</small></div>':'')+
+ '<textarea id="draft" maxlength="3000" aria-label="回复草稿" placeholder="输入回复，或使用已匹配的知识">'+esc(r.draft)+'</textarea>'+
+ '<div class="row wrap">'+btn('save','保存草稿')+(can?btn('kApprove',r.approved?'已审核':'审核通过',r.approved?'link':''):'')+btn('copy',icon('copy')+'复制回复','primary')+(r.ready?btn('send','审核发送'):'')+
+ (can&&!matched&&r.kb!=='conflict'&&r.template?btn('templateDraft','查看通用话术','link'):'')+
+ '</div><p class="small">'+(r.ready?'发送前需逐条确认账号、原评论和正文。':'审核仅保存在本机。复制后请到原作品逐条回复。')+'</p></div>'
+}
+const kbRef=r=>({id:r.id,draft:r.draft,signature:r.signature,basis:r.basis})
+async function refreshDraft(r,op,replace=false){
+ await flush()
+ const updated=await call(op,{...kbRef(r),replace})
+ current=null;await refresh(updated.id)
+ if(current?.id===updated.id)$('draft')?.scrollIntoView({block:'nearest'})
+ toast(op==='kb.generate'?'草稿已生成，待审核':'已审核，尚未发送')
+}
+function chooseKbFilter(key){
+ switchBook(false);reset();$('knowledge').value=key
+}
+$('bookMag').innerHTML=icon('search')
+$('bookQuery').oninput=drawBook
+for(const k of ['bookCat','bookWork','bookState'])$(k).onchange=drawBook
+
 function settings(){
  modal('数据与版本','<div class="line"><h3>阿木客服　v'+list.version+'</h3><p>数据仅保存在本机的「资料」文件夹中。更换电脑请生成迁移包，完整解压后启动。迁移包含客户资料，请妥善保管。</p><div class="row wrap">'+btn('backup','立即备份')+btn('migrate','生成迁移包','primary')+btn('shortcut','重建桌面快捷方式')+'</div></div><div class="line"><h3>GitHub 版本</h3><p>检查阿木客服独立目录。仅手动更新程序，保留本机客户资料。</p><div class="row">'+btn('check','检查更新')+btn('source','查看项目','link')+'</div><div id="upgrade"></div></div><div class="line"><h3>体验与授权</h3><p>示例使用临时数据，退出后清空。关闭软件会清除本次抖音授权。</p>'+btn(list.demo?'quitdemo':'demo',list.demo?'退出示例':'体验示例')+'　'+btn('disconnect','清除本次授权')+'</div>')
 }
@@ -293,7 +411,7 @@ function settings(){
 async function action(a,v){
  const r=current,data=()=>({id:r.id,signature:r.signature,draft:$('draft').value.trim()})
  switch(a){
- case 'web':webDialog();break
+ case 'web':switchBook(false);webDialog();break
  case 'webAdd':{
   const links=new Set($('webLinks').value.split('\n').filter(Boolean))
   links.add(v);$('webLinks').value=webDraft=[...links].join('\n')
@@ -316,7 +434,7 @@ async function action(a,v){
  }
  case 'webRetry':tasks=await call('web.retry',{key:v});showJobs();webSchedule();break
  case 'webStop':tasks=await call('web.stop',{key:v});showJobs();webSchedule();await refresh(current?.id);break
- case 'webResult':close();reset();await refresh();$('video').value=v;await refresh();break
+ case 'webResult':close();switchBook(false);reset();await refresh();$('video').value=v;await refresh();break
  case 'useLink':$('webLinks').value=webDraft=v;$('webLinks').focus();$('dlg').scrollTop=0;break
  case 'import':case 'paste':imp();break
  case 'file':imp('file');break
@@ -324,15 +442,14 @@ async function action(a,v){
  case 'browse':$('file').click();break
  case 'close':close();break
  case 'settings':settings();break
- case 'help':help();break
  case 'clear':$('q').value='';start=0;await refresh();break
  case 'next':case 'prev':start+=a==='next'?60:-60;await refresh();break
- case 'category':tag=v;start=0;await refresh();break
+ case 'category':if(inBook()){switchBook(false);reset()}tag=v;start=0;await refresh();break
  case 'reset':reset();await refresh();break
  case 'pick':await select(+v);break
  case 'jump':reset();$('q').value='A'+v.padStart(5,'0');await refresh(+v);break
  case 'demo':case 'quitdemo':
-  await flush();await call('demo',{on:a==='demo'});current=null;close();reset();await refresh();break
+  await flush();switchBook(false);library=null;await call('demo',{on:a==='demo'});current=null;close();reset();await refresh();break
  case 'template':case 'export':case 'backup':case 'migrate':
   await flush();toast('保存到 '+await call(a,params()));break
  case 'preview':{
@@ -347,7 +464,7 @@ async function action(a,v){
    const obj=a==='sync'?Object.assign(Object.fromEntries(['openid','item','token','title','url'].map(k=>[k,$(k).value])),{replies:$('replies').checked}):{}
    if(a==='sync')toast('正在分页同步，请勿关闭工作台…')
    const res=await call(a==='sync'?'sync':'import',obj)
-   close();reset();await refresh()
+   close();switchBook(false);reset();await refresh()
    toast((res.warning||'处理完成')+'　新增 '+res.added+' 条，重复 '+res.duplicate+' 条，跳过 '+res.skipped+' 条');break
  }
  case 'history':{
@@ -356,15 +473,69 @@ async function action(a,v){
  }
  case 'label':modal('调整分类','<p>支持多个分类，后续导入会参考你的判断。</p><div class="column gap">'+list.labels.slice(0,8).map((l,i)=>'<label><input type="checkbox" value="'+i+'" '+(r.tags.split(',').includes(String(i))?'checked':'')+'> '+l+'</label>').join('')+'</div>'+foot('retag','保存分类'));break
  case 'retag':await call('tag',{...data(),tags:[...$('dc').querySelectorAll('input:checked')].map(x=>x.value)});close();current=null;await refresh(r.id);break
- case 'suggest':
-  if(data().draft&&data().draft!==r.suggestion)modal('替换现有草稿？','<div class="bubble">'+esc(r.suggestion)+'</div>'+foot('replace','替换草稿'))
-  else $('draft').value=r.suggestion
-  break
- case 'replace':close();$('draft').value=r.suggestion;break
- case 'save':current=await call('save',data());toast('草稿已保存');break
- case 'copy':if(!data().draft)throw Error('请先填写回复。');await call('clipboard',{text:data().draft});await flush();toast('已复制，尚未发送');break
- case 'batch':modal('批量准备草稿','<p>仅为当前结果中待回复且没有草稿的评论生成本地模板。已有草稿会保留，不会对外发送。</p>'+foot('generate','确认生成'));break
- case 'generate':await flush();let n=await call('batch',params());close();await refresh(r?.id);toast('新建 '+n+' 份草稿，尚未发送');break
+ case 'kb':await openBook();break
+ case 'kReset':await openBook(true);break
+ case 'kMissing':chooseKbFilter('missing');$('state').value='待回复';await refresh();break
+ case 'kHits':{
+  const e=library.entries.find(x=>x.id===+v)
+  const o=new Option('知识 · '+e.title,'entry:'+v)
+  $('knowledge').querySelector('[value^="entry:"]')?.remove()
+  $('knowledge').add(o);chooseKbFilter(o.value);await refresh();break
+ }
+ case 'kNew':case 'kFrom':case 'kEdit':{
+  await flush();await bookLoad()
+  const e=a==='kEdit'?library.entries.find(x=>x.id===+v):null
+  if(a==='kEdit'&&!e)throw Error('找不到知识，请刷新。')
+  entryForm(e,a==='kFrom'?r:null);break
+ }
+ case 'kTest':{
+  const q=await call('kb.preview',kValues(true))
+  if(!$('kPreview'))return
+  $('kPreview').innerHTML='<b>启用后匹配 '+q.total+' 条 · 冲突 '+q.conflict+' 条</b>'+q.samples.map(t=>'<p>'+esc(t)+'</p>').join('')
+  $('kPreview').scrollIntoView({block:'nearest'});break
+ }
+ case 'kRemove':{
+  editing=library.entries.find(x=>x.id===+v)
+  modal('删除这条知识？','<h3>'+esc(editing.title)+'</h3><p>已生成的草稿会保留，相关草稿将提示复核。</p>'+foot('kDelete','确认删除'));break
+ }
+ case 'kEnable':case 'kPending':case 'kDelete':{
+  const del=a==='kDelete',prior=inBook()
+  await call(del?'kb.delete':'kb.put',del?{id:editing.id,revision:editing.revision}:kValues(a==='kEnable'))
+  close()
+  if($('knowledge').value==='entry:'+editing.id&&a!=='kEnable')$('knowledge').value=''
+  if(!prior&&a==='kEnable'&&['missing','conflict'].includes($('knowledge').value))$('knowledge').value=''
+  await refresh(r?.id);if(prior)await openBook(true)
+  toast(del?'已删除知识':a==='kEnable'?'知识已启用，现有草稿保持原样':'已存为待确认，暂不参与回复');break
+ }
+ case 'kGenerate':case 'kReplace':{
+  if(a==='kGenerate'&&data().draft&&data().draft!==r.suggestion){
+   modal('用知识库答案替换草稿？','<div class="bubble">'+esc(r.suggestion)+'</div>'+foot('kReplace','替换草稿'));break
+  }
+  close();await refreshDraft(r,'kb.generate',true);break
+ }
+ case 'kApprove':await refreshDraft(r,'kb.approve');break
+ case 'templateDraft':modal('通用话术','<p>仅用于礼貌回应或追问，不包含核实过的作品答案。使用后将替换当前草稿。</p><div class="bubble">'+esc(r.template)+'</div>'+foot('useTemplate','使用话术'));break
+ case 'useTemplate':close();$('draft').value=r.template;break
+ case 'batch':{
+  await flush()
+  const filter=params(),q=await call('kb.plan',filter)
+  plan={...filter,token:q.token}
+  modal('批量生成回复草稿','<h3>当前筛选 '+q.total+' 条，可生成 '+q.count+' 份草稿</h3><p>只处理有唯一答案、待回复且草稿为空的评论。保留已有草稿，生成后逐条审核。</p>'+
+    q.examples.map(x=>'<div class="line"><small>'+esc(x.work||'通用知识')+'</small><p>'+esc(x.question)+'</p><div class="kbox">'+esc(x.answer)+'</div></div>').join('')+
+    (q.count?foot('generate','生成 '+q.count+' 份草稿'):'<p>可以先从评论录入常见问法，核实标准回复并启用。</p><div class="row back">'+btn('close','取消')+btn('kOpen','打开知识库','primary')+'</div>'));break
+ }
+ case 'kOpen':close();await openBook();break
+ case 'generate':{
+  const n=await call('kb.batch',plan)
+  close();plan=null;await refresh(r?.id);toast('已生成 '+n+' 份草稿，可筛选「待审核」逐条处理');break
+ }
+ case 'save':await call('save',data());current=null;await refresh(r.id);toast('草稿已保存');break
+ case 'copy':{
+  if(!data().draft)throw Error('请先填写回复。')
+  await flush()
+  const text=await call('kb.copy',kbRef(r))
+  await call('clipboard',{text});toast('已复制，尚未发送');break
+ }
  case 'status':await call('state',{...data(),state:v});current=null;await refresh(r.id);toast('已更新本地状态');break
  case 'locate':modal('定位原评论','<p>请在原作品中按昵称和原文核对。同名时以原评论编号为准。</p><h3>'+esc(r.name)+'　'+r.code+'</h3><div class="bubble">'+esc(r.body)+'</div><p>'+esc(r.title)+'<br>原评论编号　'+esc(r.cid?.startsWith('web-')?'未提供，按昵称和正文核对':r.cid||'缺失，仅能人工核对')+'</p><div class="row wrap">'+btn('origin','复制原评论')+(r.url?btn('visit',icon('open')+'打开原作品','primary'):'<span class="small">无作品链接</span>')+'</div>');break
  case 'origin':await call('clipboard',{text:r.body});toast('原文已复制，可在评论区查找');break
@@ -392,11 +563,12 @@ document.addEventListener('click',async e=>{
 })
 $('dlg').addEventListener('cancel',e=>{e.preventDefault();close()})
 $('q').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>{start=0;refresh()},200)}
-for(let k of ['video','days','state','order'])$(k).onchange=()=>{start=0;refresh()}
+for(let k of ['video','days','state','order','knowledge'])$(k).onchange=()=>{start=0;refresh()}
 document.addEventListener('keydown',e=>{
  if($('dlg').open)return
- if(e.ctrlKey&&e.key.toLowerCase()==='b'){e.preventDefault();webDialog()}
- if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();$('q').focus();$('q').select()}
+ if(e.ctrlKey&&e.key.toLowerCase()==='b'){e.preventDefault();switchBook(false);webDialog()}
+ if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();const el=$(inBook()?'bookQuery':'q');el.focus();el.select()}
+ if(inBook())return
  if(e.ctrlKey&&e.key.toLowerCase()==='i'){e.preventDefault();imp()}
  if(e.ctrlKey&&e.key.toLowerCase()==='s'&&current){e.preventDefault();action('save')}
  if(e.key==='Enter'&&e.target===$('q')){clearTimeout(debounce);start=0;refresh()}

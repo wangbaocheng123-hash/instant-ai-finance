@@ -88,3 +88,57 @@ def query(q):
     if tags or price or done or period or repeat:
         sub('东西|帮我|请把|所有|一下|找出来|筛出来|列出来|给我|找出|只看|显示|筛选|查找|最近|的客户|的人|的用户|这些|的评论|评论|有没有|问过|关于|看[看]?|把|^请|还没|还|的|和|且|并')
     return tags,period,done,price,repeat,[s for s in q.split() if s]
+
+# Local question matching. Retain content-bearing modifiers (prices, parts,
+# dimensions and negations). Similarity alone never authorizes an answer.
+KB_CATEGORIES = ['木材知识','木工工艺','工具知识','作品知识','产品知识','评论回复']
+WOOD_KIND = 'topic:wood-kind'
+WOOD_NOUN = r'(?:木头|木材|木料|木种|树种|木质|木|树|材质|材料)'
+WOOD_ASK = re.compile(
+    r'(?:视频里|视频中|作品里|画面里)?(?:这|那)?(?:一)?(?:块|个|根|种|段|些)?(?:红色的?|红红的|红的)?'
+    r'(?:所?用的?|做的)?(?:是|叫|属于|用的是|用)?(?:什么|啥|哪一种|哪种|哪个|哪类|何种)(?:样的|的)?'
+    +WOOD_NOUN+r'(?:做的|制作的|做成的|制成的|名称|名字)?'
+    r'|(?:这|那)?(?:个|块|种|根|段)?(?:红色的?)?'+WOOD_NOUN+
+    r'(?:是|叫|叫什么|属于|用的|用的是)(?:什么|啥|哪种|哪一种|哪个)?(?:木头|木料|木材|木种|树种|树|木|材质|品种|材料|名字|名称|名)'
+    r'|(?:这|那)?(?:个|块|种|根)?(?:木头|木料|木材)(?:叫什么|叫啥|叫啥名|学名是什么)')
+ASK = re.compile(r'什么|哪[儿里种个]|怎么|如何|为啥|多久|多[长宽高大厚重少]|几[天米块斤年]|多少钱|吗|么|[?？]|请问|求[个发购教]|想[买要订]|有没|能否|可否|啥|能不能|是不是|是否|叫啥|咋[卖做]|求链接|有链接|价格|报价|求教|定制|有卖')
+
+@lru_cache(maxsize=20000)
+def question_key(text):
+    s=norm(re.sub(r'\[(?:赞|比心|玫瑰|微笑|抱拳|鼓掌|捂脸|呲牙|大笑|爱心|思考|疑问)\]','',text.strip()))
+    if not s or len(s)>300:return ''
+    s=re.sub(r'^(?:(?:阿木)?爷爷|师傅|老师傅|老师|您好|你好|麻烦|请教一下|请问一下|请问|请教|问一下|想问下|想问一下|请问下|请告诉我|请问您|您|你){1,5}','',s)
+    s=re.sub(r'(?:谢谢您|谢谢|感谢|呀|啊|呢|哇|哦|哈|嘞|呐|啦|嘛|吗|哟|吧|喔|了呀){1,5}$','',s)
+    wood=re.sub(r'(?:油性(?:这么|那么|真|特别|很)?好|(?:每次看(?:你)?都?是?这个颜色的?)?(?:而且)?看?质地(?:也)?(?:很|比较|真)?坚硬|纹理(?:这么|那么|真|特别|很)?漂亮)$','',s)
+    wood=re.sub(r'^视频上','视频里',wood)
+    if WOOD_ASK.fullmatch(wood):
+        return WOOD_KIND
+    # Only a small set of interchangeable phrases, without dropping the item.
+    s=re.sub('怎么样才能|要怎样|怎样|如何|咋样|咋','怎么',s)
+    s=re.sub('价钱是多少|价格是多少|什么价钱|什么价格|售价多少|卖多少钱|价格多少|多少块钱|多钱','多少钱',s)
+    s=re.sub('从哪里买|在哪儿买|在哪里买|哪里能买|哪里可以买|哪儿买','哪里买',s)
+    s=re.sub('定做|订做|订制','定制',s)
+    s=s.replace('榫卯结构','榫卯').replace('木料','木材').replace('木头','木材')
+    return 'q:'+s if s else ''
+
+def question_like(body,tags):
+    return bool(ASK.search(body) or question_key(body)==WOOD_KIND or set(tags.split(',')) & {'0','1','2','4','5'})
+
+class AnswerIndex:
+    """Index only confirmed questions, using a separate key space per work."""
+    def __init__(self, entries):
+        self.by_key={}
+        for e in entries:
+            if e['enabled']:
+                for k in set(map(question_key,e['questions'].splitlines())):
+                    if k:self.by_key.setdefault((e['scope'],k),[]).append(e)
+
+    def lookup(self,scope,body,tags):
+        if {'7','8'} & set(tags.split(',')):return 'skip',[]
+        key=question_key(body)
+        matches=self.by_key.get((scope,key),[]) if scope else []
+        if not matches and key!=WOOD_KIND:
+            matches=self.by_key.get(('*',key),[])
+        if not matches:
+            return ('missing' if question_like(body,tags) else 'none'),[]
+        return ('match' if len({e['answer'] for e in matches})==1 else 'conflict'),matches
