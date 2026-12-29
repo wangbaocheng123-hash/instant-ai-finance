@@ -242,7 +242,7 @@
 .robot-gpt-readout strong {color:var(--ink);font-size:24px;line-height:1.3;margin-left:3px}
 .robot-gpt-plot {display:block;width:100%;height:210px;touch-action:pan-y;overflow:visible}
 .robot-gpt-plot text {font:11px Arial,sans-serif;fill:#61738e}
-.robot-gpt-plot .robot-gpt-value {font-weight:600;paint-order:stroke;stroke:#fff;stroke-width:3px}
+.robot-gpt-plot .robot-gpt-value {fill:currentColor;font-weight:600;paint-order:stroke;stroke:#fff;stroke-width:3px}
 .robot-gpt-plot g {cursor:pointer}
 .robot-gpt-plot g:focus-visible {outline:2px solid #6098ec}
 .robot-gpt-crosshair {stroke:#6c8bba;stroke-dasharray:3 3;visibility:hidden}

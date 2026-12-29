@@ -100,6 +100,10 @@ async function checkGptTrend(page,width) {
   await series('event_count').first().waitFor({state:'attached'});
   assert.equal(await series('news_count').count(),5);
   assert.equal(await series('event_count').count(),5);
+  // Value labels must retain their series colors under the production style policy.
+  const inks = await point('2026-12-22').evaluate(node=>Array.from(node.querySelectorAll('.robot-gpt-value'),
+    label=>getComputedStyle(label).fill));
+  assert.deepEqual(inks,['rgb(36, 95, 213)','rgb(0, 131, 119)']);
   await point('2026-12-23').click();
   await page.waitForFunction(()=>document.querySelector('[aria-label="查看报告日期"]')?.value==='2026-12-23');
   await chart.getByRole('button',{name:'查看 12/23 日报与出处 →'}).click();

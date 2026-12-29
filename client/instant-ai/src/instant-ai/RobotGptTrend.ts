@@ -150,7 +150,7 @@ export function drawGptTrend(host: HTMLElement, data: RobotGptSnapshot, heat: bo
           const lower = key === 'event_count' ? p.event_count! <= (p.news_count ?? 0) : key === 'news_count' && p.news_count! < (p.event_count ?? 0);
           const dy = lower ? 18 : -11;
           group.append(svg('text', { x: px, y: y(p[key]!) + dy, 'text-anchor': 'middle',
-            style: 'fill:' + colors[key], class: 'robot-gpt-value' }, count(p[key])));
+            color: colors[key], class: 'robot-gpt-value' }, count(p[key])));
         }
       }
       group.onpointerenter = group.onfocus = () => highlight(i);
