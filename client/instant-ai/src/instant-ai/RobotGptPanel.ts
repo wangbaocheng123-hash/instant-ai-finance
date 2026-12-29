@@ -1,12 +1,11 @@
 import { instantApi } from './api.js';
+import { drawGptTrend, type DayPoint } from './RobotGptTrend.js';
 import type { RobotActivityPoint } from './RobotPanel.js';
 
 type Metric = { value: number | null; reason: string | null };
 type Link = { title: string; url: string };
 type Source = Link & { id: string; published_at: string | null; kind: string };
 type Job = { state: string; updated: string | null; message: string | null; attempts?: number };
-type DayPoint = { day: string; news_count: number | null; event_count?: number | null; heat: number | null;
-  heat_reason?: string | null; received?: string; revision?: number; state: string };
 
 export interface RobotGptSnapshot {
   day: string;
@@ -93,10 +92,14 @@ function disclosure(label: string, body: HTMLElement): HTMLDetailsElement {
 }
 
 export class RobotGptPanel {
+  readonly trend = el('section', undefined, 'ro-block robot-gpt-chart');
   readonly element = el('section', undefined, 'robot-section robot-gpt');
   private readonly content = el('div', undefined, 'robot-gpt-content');
   private readonly status = el('p', '正在读取 GPT 监测状态。');
   private readonly recent = el('div', undefined, 'robot-gpt-recent');
+  private readonly graph = el('div', undefined, 'robot-gpt-graph');
+  private readonly modes = el('div', undefined, 'robot-gpt-modes');
+  private readonly notice = el('span', undefined, 'robot-gpt-notice');
   private readonly detail = el('div');
   private readonly calendar = el('input');
   private readonly range = el('select');
@@ -104,11 +107,31 @@ export class RobotGptPanel {
   private active = false;
   private selectedDay?: string;
   private selectedVersion?: number;
-  private metric: 'heat' | 'news_count' = 'heat';
+  private heat = false;
+  private snapshot?: RobotGptSnapshot;
   private observer?: ResizeObserver;
   private activity = new Map<string, RobotActivityPoint>();
 
   constructor() {
+    this.element.tabIndex = -1;
+    const header = el('div', undefined, 'ro-top');
+    const title = el('div', undefined, 'robot-gpt-heading');
+    title.append(el('h3', 'GPT 调研趋势'), this.notice);
+    const options = el('div', undefined, 'robot-gpt-options');
+    for (const [index, label] of ['报道与事件', '相对热度'].entries()) {
+      const toggle = button(label, () => {
+        this.heat = index === 1;
+        this.drawChart();
+      });
+      toggle.setAttribute('aria-pressed', String(index === 0));
+      this.modes.append(toggle);
+    }
+    options.append(this.modes, this.range);
+    header.append(title, options);
+    const body = el('div', undefined, 'robot-gpt-columns');
+    body.append(this.graph, this.recent);
+    this.trend.append(header, body);
+    this.graph.textContent = '正在读取 GPT 日报…';
     this.calendar.type = 'date';
     this.calendar.setAttribute('aria-label', '查看报告日期');
     this.calendar.onchange = () => this.openDay(this.calendar.value || undefined);
@@ -122,15 +145,15 @@ export class RobotGptPanel {
     this.range.onchange = () => void this.refresh();
     this.status.setAttribute('role', 'status');
     const tools = el('div', undefined, 'robot-controls');
-    tools.append(this.calendar, this.range, button('刷新状态', () => void this.refresh()));
+    tools.append(this.calendar, button('刷新状态', () => void this.refresh()));
     const scheduled = el('a', '在 ChatGPT 查看定时和运行记录');
     scheduled.href = 'https://chatgpt.com/scheduled';
     scheduled.target = '_blank';
     scheduled.rel = 'noopener noreferrer';
     const schedule = el('p', 'GPT 全球机器人产业日更 · ');
     schedule.append(scheduled);
-    this.content.append(schedule, this.status, this.recent, tools, this.detail);
-    this.element.append(el('h3', 'GPT 全球产业信息监测'), this.content);
+    this.content.append(schedule, this.status, tools, this.detail);
+    this.element.append(el('h3', 'GPT 全球机器人产业日报'), this.content);
   }
 
   show(active: boolean): void {
@@ -142,6 +165,7 @@ export class RobotGptPanel {
   async refresh(): Promise<void> {
     if (!this.active) return;
     const request = ++this.request;
+    this.trend.setAttribute('aria-busy', 'true');
     try {
       const data = await instantApi.robotGpt(Number(this.range.value), this.selectedDay, this.selectedVersion);
       if (request !== this.request || !this.active) return;
@@ -149,7 +173,13 @@ export class RobotGptPanel {
     } catch {
       if (request === this.request && this.active) {
         this.status.textContent = '暂时无法读取 GPT 监测状态，可点击刷新重试。';
+        this.range.value = String(this.snapshot?.days ?? 30);
+        this.calendar.value = this.snapshot?.day ?? '';
+        this.notice.replaceChildren(this.snapshot ? '刷新失败，保留上次数据' : '暂时无法读取', button('重试', () => void this.refresh()));
+        if (!this.snapshot) this.graph.textContent = '';
       }
+    } finally {
+      if (request === this.request) this.trend.removeAttribute('aria-busy');
     }
   }
 
@@ -164,12 +194,15 @@ export class RobotGptPanel {
   }
 
   private render(data: RobotGptSnapshot): void {
-    this.observer?.disconnect();
+    this.snapshot = data;
+    this.range.value = String(data.days);
+    this.notice.textContent = `截至 ${data.target.slice(5).replace('-', '/')} · ${data.points.length} 天有日报`;
     this.calendar.max = data.target;
     this.calendar.value = data.day;
     const target = data.target_status;
     const last = data.latest ? `最近有效报告 ${data.latest.day}，收到于北京时间 ${timeLabel(data.latest.received)}。` : '正在等待首份有效报告。';
     this.status.textContent = `${data.target} 最近完整自然日 · ${states[target.state] ?? target.state}${target.message ? `（${target.message}）` : ''}。${last}`;
+    this.drawChart();
     this.recent.replaceChildren(this.recentDays(data));
     const controls = el('div', undefined, 'robot-controls');
     const submitted = button('请求更新所选日期', () => void this.queue(submitted, data.day));
@@ -198,15 +231,14 @@ export class RobotGptPanel {
     }
     if (data.selected && data.metrics) this.detail.append(this.report(data));
     else this.detail.append(el('p', '所选日期暂无可查看的报告。'));
-    this.detail.append(this.chart(data));
   }
 
   private recentDays(data: RobotGptSnapshot): HTMLElement {
     const block = el('section');
-    block.append(el('h4', '最近三个完整日'));
+    block.append(el('h4', '近三日对照'));
     const table = el('table', undefined, 'robot-gpt-daily-table');
     const head = table.createTHead().insertRow();
-    for (const label of ['日期', '即时 AI 总热度', 'GPT 报道／事件', 'GPT 相对热度']) {
+    for (const label of ['日期', '综合热度', '报道 / 事件', '相对热度']) {
       const cell = el('th', label);
       cell.scope = 'col';
       head.append(cell);
@@ -219,7 +251,8 @@ export class RobotGptPanel {
       const point = points.get(day);
       const own = this.activity.get(day);
       const row = body.insertRow();
-      const entry = button(day.slice(5), () => this.openDay(day));
+      if (day === data.day) row.className = 'is-selected';
+      const entry = button(day.slice(5).replace('-', '/'), () => this.openDay(day));
       entry.setAttribute('aria-label', `查看 ${day} 的 GPT 日报和出处`);
       entry.setAttribute('aria-pressed', String(day === data.day));
       row.insertCell().append(entry);
@@ -231,13 +264,22 @@ export class RobotGptPanel {
       const evidence = row.insertCell();
       if (point) {
         evidence.append(el('span', `${display(point.news_count)}／${display(point.event_count ?? null)}`));
-        if (point.revision) evidence.append(el('small', `第 ${point.revision} 版${point.received ? ` · ${timeLabel(point.received)}入库` : ''}`));
-      } else evidence.textContent = '暂无日报';
+        if (point.revision) evidence.title = `第 ${point.revision} 版${point.received ? ` · ${timeLabel(point.received)}入库` : ''}`;
+      } else evidence.textContent = '—';
       const heat = row.insertCell();
       heat.textContent = display(point?.heat ?? null);
       if (point?.heat_reason) heat.title = point.heat_reason;
     }
-    block.append(table, el('p', '即时 AI 总热度来自固定新闻和平台快照。GPT 报道与事件数用于补充线索，同一出处可在当日日报里比对。GPT 相对热度需要完整固定样本与历史基线，缺数用横线显示。'));
+    const jump = button(`查看 ${data.day.slice(5).replace('-', '/')} 日报与出处 →`, () => {
+      this.element.focus({ preventScroll: true });
+      this.element.scrollIntoView({ block: 'start' });
+    });
+    jump.className = 'robot-gpt-jump';
+    const point = points.get(data.day);
+    const note = point && point.revision && point.revision !== data.revision && data.revision
+      ? `曲线取有效版 v${point.revision}，正在查阅 v${data.revision}。`
+      : '综合热度来自即时 AI。GPT 的报道、事件和相对热度单独统计，缺数留空。';
+    block.append(table, el('p', note), jump);
     return block;
   }
 
@@ -325,78 +367,11 @@ export class RobotGptPanel {
     return panel;
   }
 
-  private chart(data: RobotGptSnapshot): HTMLElement {
-    const block = el('div', undefined, 'robot-gpt-chart');
-    const tools = el('div', undefined, 'robot-controls');
-    for (const [metric, label] of [['heat', 'GPT 独立热度'], ['news_count', 'GPT 样本报道数']] as const) {
-      const toggle = button(label, () => {
-        this.metric = metric;
-        this.render(data);
-      });
-      toggle.setAttribute('aria-pressed', String(this.metric === metric));
-      tools.append(toggle);
-    }
-    block.append(el('h4', 'GPT 历史趋势'), tools);
-    const metric = this.metric;
-    const canvas = el('canvas');
-    canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', metric === 'heat' ? 'GPT 独立热度历史曲线' : 'GPT 样本报道数量历史曲线');
-    const points = data.points.filter(point => point[metric] !== null);
-    if (!points.length) {
-      block.append(el('p', metric === 'heat' ? '累计 28 个连续同口径完整日后可计算热度。' : '所选范围暂无可追溯的新闻样本。'));
-      return block;
-    }
-    const recent = el('div', undefined, 'robot-controls');
-    const dateMs = (day: string) => Date.parse(`${day}T00:00:00Z`);
-    const end = dateMs(data.target);
-    const start = end - (data.days - 1) * 86_400_000;
-    const max = Math.max(metric === 'heat' ? 100 : 1, ...points.map(point => point[metric]!));
-    const y = (value: number) => 138 - 115 * value / max;
-    const draw = () => {
-      const width = canvas.clientWidth;
-      if (!width) return;
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(160 * dpr);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.scale(dpr, dpr);
-      ctx.strokeStyle = '#a8b7bf';
-      ctx.font = '11px sans-serif';
-      ctx.fillStyle = '#506476';
-      ctx.beginPath();
-      const reference = metric === 'heat' ? 100 : 0;
-      ctx.moveTo(40, y(reference));
-      ctx.lineTo(width - 14, y(reference));
-      ctx.stroke();
-      ctx.fillText(String(reference), 3, y(reference) + 4);
-      ctx.fillText(data.target, Math.max(40, width - 75), 156);
-      let previous: DayPoint | undefined;
-      let previousX = 0;
-      for (const point of points) {
-        const value = point[metric]!;
-        const x = 42 + (width - 58) * (dateMs(point.day) - start) / Math.max(86_400_000, end - start);
-        if (previous && dateMs(point.day) - dateMs(previous.day) === 86_400_000) {
-          ctx.strokeStyle = '#166c66';
-          ctx.beginPath();
-          ctx.moveTo(previousX, y(previous[metric]!));
-          ctx.lineTo(x, y(value));
-          ctx.stroke();
-        }
-        ctx.fillStyle = point.state === 'complete' ? '#166c66' : '#9e6207';
-        ctx.beginPath();
-        ctx.arc(x, y(value), 3.5, 0, Math.PI * 2);
-        ctx.fill();
-        previous = point;
-        previousX = x;
-      }
-    };
-    for (const point of points.slice(-7)) {
-      recent.append(button(`${point.day} · ${display(point[metric])}`, () => this.openDay(point.day)));
-    }
-    block.append(canvas, recent);
-    this.observer = new ResizeObserver(draw);
-    this.observer.observe(canvas);
-    return block;
+  private drawChart(): void {
+    Array.from(this.modes.children).forEach((button, i) => button.setAttribute('aria-pressed', String(this.heat === (i === 1))));
+    const data = this.snapshot;
+    if (!data) return;
+    this.observer?.disconnect();
+    this.observer = drawGptTrend(this.graph, data, this.heat, day => this.openDay(day));
   }
 }

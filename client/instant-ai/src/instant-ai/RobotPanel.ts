@@ -182,6 +182,7 @@ export class RobotPanel {
       topics.openWatch(id,job);
     });
     this.overview.element.querySelector('.ro-grid')!.append(this.watches.element);
+    this.overview.element.querySelector('.ro-grid')!.after(this.gpt.trend);
     topics.element.addEventListener('watch-changed',()=>this.watches.refresh());
     this.tools.hidden = true;
     this.tools.append(topics.element);
@@ -317,7 +318,7 @@ export class RobotPanel {
     }
     overview.append(cards, el('p', `固定新闻完整日增长率 · 昨日 ${format(data.growth?.['1'],'%')} · 7日 ${format(data.growth?.['7'],'%')} · 20日 ${format(data.growth?.['20'],'%')} · 30日 ${format(data.growth?.['30'],'%')}`),
       el('p','固定新闻样本以此前 28 个达标完整日为基准 100，可在历史趋势中查看。'));
-    this.analysis.append(history, this.gpt.element, overview, this.rankings(data), this.alerts(data), this.sources(data), this.rules(data));
+    this.analysis.append(this.gpt.element, history, overview, this.rankings(data), this.alerts(data), this.sources(data), this.rules(data));
     this.gpt.show(true);
   }
 

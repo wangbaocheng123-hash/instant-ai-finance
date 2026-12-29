@@ -4,6 +4,121 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { chromium } = require('playwright');
 
+function gptSnapshot(query) {
+  const days = Number(query.get('days'));
+  const target = '2026-12-25';
+  const day = query.get('day') || target;
+  const gap = '缺少完整、可比的固定样本';
+  const history = [5,4,6,7,4,3,5,6,5,7,9,8,6,4,5,4,6,8,7,5].map((news,index)=>{
+    const date = new Date(Date.parse('2026-11-26')+index*86400000).toISOString().slice(0,10);
+    return [date,news,Math.ceil(news/2),news*25];
+  });
+  // The last week includes a measured zero, a report without counts and a missing day.
+  const points = [
+    ...history,
+    ['2026-12-19',4,1,null], ['2026-12-20',0,0,null], ['2026-12-21',null,null,null],
+    ['2026-12-22',2,1,null], ['2026-12-23',1,1,null], ['2026-12-25',3,2,null],
+  ].filter(([date])=>Date.parse(target)-Date.parse(date)<days*86400000)
+    .map(([day,news_count,event_count,heat])=>({
+      day,news_count,event_count,heat,heat_reason:heat===null?gap:null,state:heat===null?'partial':'complete',
+      revision:1,received:new Date(Date.parse(day)+86400000+15*60000).toISOString(),
+    }));
+  const focus = points.find(point=>point.day===day);
+  const latest = points.at(-1);
+  const empty = {value:null,reason:gap};
+  const delivered = {state:'delivered',updated:latest.received,message:null};
+  const sources = Array.from({length:focus?.news_count||0},(_,i)=>({
+    id:'s'+i,title:`调研出处 ${day} · ${i+1}`,url:`https://example.com/gpt/${day}/${i+1}`,
+    published_at:day+'T01:00:00Z',kind:'news',
+  }));
+  return {
+    day,days,target,target_status:delivered,status:focus?{...delivered,updated:focus.received}:{state:'missing',updated:null,message:null},
+    schedule:{state:'managed_in_chatgpt',next:null},points,
+    latest:{day:latest.day,revision:latest.revision,received:latest.received},
+    revision:focus?.revision??null,current_revision:focus?.revision??0,
+    versions:focus?[{revision:focus.revision,received:focus.received,state:focus.state}]:[],
+    selected:focus?{
+      scope:{state:focus.state,sample:'测试样本',method:'逐条核对',regions:['全球'],languages:['中文'],confidence:'合成数据'},
+      gaps:[],sources,external_stats:[],
+      events:Array.from({length:focus.event_count||0},(_,i)=>({
+        id:'e'+i,title:'测试事件'+i,kind:'technology',status:'announced',summary:'测试摘要',source_ids:['s'+i],
+      })),
+    }:null,
+    metrics:focus?{
+      news_count:focus.news_count,event_count:focus.event_count,heat:{value:focus.heat,reason:focus.heat_reason},
+      observed_count:focus.news_count===null?null:10,sample_count:focus.heat===null?null:10,
+      share:focus.heat===null?null:focus.news_count*10,share_reason:focus.heat_reason,
+      count_reason:focus.news_count===null?'没有可追溯样本':null,day_change:empty,week_change:empty,
+      tones:null,categories:[],companies:[],
+    }:null,
+    cross:null,cross_unavailable:false,
+  };
+}
+
+async function checkGptTrend(page,width) {
+  const chart=page.locator('.robot-gpt-chart');
+  const plot=chart.locator('svg.robot-gpt-plot');
+  const counts=chart.getByRole('button',{name:'报道与事件',exact:true});
+  const heat=chart.getByRole('button',{name:'相对热度',exact:true});
+  const point=day=>plot.locator(`g[data-day="${day}"][role=button]`);
+  const series=key=>plot.locator(`circle[data-series="${key}"]`);
+  const range=page.getByLabel('GPT 历史范围');
+  const capture=async mode=>{
+    await page.mouse.move(0,0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+    assert.ok(await chart.evaluate(node=>node.scrollWidth<=node.clientWidth));
+    if(process.env.ROBOT_TREND_SHOTS) await chart.screenshot({
+      path:path.join(process.env.ROBOT_TREND_SHOTS,`robot-gpt-${width}-${mode}.png`),
+    });
+  };
+  await chart.getByRole('heading',{name:/^GPT 调研趋势/}).waitFor();
+  await plot.waitFor();
+  await series('event_count').first().waitFor({state:'attached'});
+  assert.equal(await counts.getAttribute('aria-pressed'),'true');
+  assert.equal(await range.inputValue(),'30');
+  for(const key of ['news_count','event_count']){
+    assert.equal(await series(key).count(),25);
+    assert.equal(await point('2026-12-20').locator(`circle[data-series="${key}"]`).count(),1);
+    assert.equal(await plot.locator(`path[data-series="${key}"]`).count(),3,'Missing days must break the line');
+  }
+  assert.match(await point('2026-12-20').getAttribute('aria-label'),/0篇.*0件/);
+  assert.match(await point('2026-12-21').getAttribute('aria-label'),/—篇.*—件/);
+  assert.equal(await point('2026-12-21').locator('circle[data-series]').count(),0);
+  assert.equal(await point('2026-12-24').count(),0);
+  await capture('counts');
+  await heat.click();
+  await series('heat').first().waitFor({state:'attached'});
+  assert.equal(await heat.getAttribute('aria-pressed'),'true');
+  assert.equal(await series('heat').count(),20);
+  assert.equal(await series('news_count').count(),0);
+  assert.equal(await series('event_count').count(),0);
+  await capture('heat');
+  await range.selectOption('7');
+  await series('heat').first().waitFor({state:'detached'});
+  assert.match(await chart.locator('.robot-gpt-empty').textContent(),/28/);
+  await counts.click();
+  await series('event_count').first().waitFor({state:'attached'});
+  assert.equal(await series('news_count').count(),5);
+  assert.equal(await series('event_count').count(),5);
+  await point('2026-12-23').click();
+  await page.waitForFunction(()=>document.querySelector('[aria-label="查看报告日期"]')?.value==='2026-12-23');
+  await chart.getByRole('button',{name:'查看 12/23 日报与出处 →'}).click();
+  assert.ok(await page.locator('.robot-gpt').evaluate(node=>node===document.activeElement));
+  const report=page.locator('.robot-gpt-report');
+  await report.getByText(/追溯报告来源/).click();
+  const source=report.getByRole('link',{name:'调研出处 2026-12-23 · 1'});
+  await source.waitFor();
+  assert.equal(await source.getAttribute('href'),'https://example.com/gpt/2026-12-23/1');
+  await point('2026-12-21').press('ArrowLeft');
+  assert.ok(await point('2026-12-20').evaluate(node=>node===document.activeElement));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('[aria-label="查看报告日期"]')?.value==='2026-12-20');
+  assert.equal(await report.locator('.robot-card strong').first().textContent(),'0');
+  await page.mouse.move(0,0);
+  assert.equal(await plot.locator('g.is-highlighted').count(),1);
+  assert.equal(await plot.locator('g.is-highlighted').getAttribute('data-day'),'2026-12-20');
+}
+
 async function main() {
   const dist = process.argv[2];
   const browser = await chromium.launch({headless:true});
@@ -80,13 +195,9 @@ async function main() {
               url:'https://www.example.com/index',channel:'database',cohort:'external',error:'HTTP 429',state:'error'}]}});
         }
         if (url.pathname === '/api/robots/gpt') {
+          assert.equal(route.request().method(),'GET');
           selectedReport = url.searchParams.get('day');
-          return route.fulfill({json:{
-            day:selectedReport || '2026-12-25',days:30,target:'2026-12-25',target_status:{state:'delivered'},status:{state:'delivered'},
-            schedule:{state:'managed_in_chatgpt',next:null},selected:null,latest:null,versions:[],
-            points:[{day:'2026-12-25',state:'partial',news_count:3,event_count:2,heat:null,heat_reason:'缺少完整固定样本',
-              revision:1,received:'2026-12-26T00:15:40+00:00'}],
-          }});
+          return route.fulfill({json:gptSnapshot(url.searchParams)});
         }
         if (url.pathname === '/api/robots/opinion/evidence') {
           if(opinionError)return route.fulfill({status:503,json:{error:'unavailable'}});
@@ -278,9 +389,12 @@ async function main() {
       await scheduled.waitFor();
       assert.equal(await scheduled.getAttribute('href'),'https://chatgpt.com/scheduled');
       assert.equal(await page.locator('.robot-gpt-daily-table tbody tr').count(),3);
+      await checkGptTrend(page,width);
+      assert.equal(selectedRange,'30');
       await page.getByRole('button',{name:'查看 2026-12-24 的 GPT 日报和出处'}).click();
       await page.waitForFunction(()=>document.querySelector('[aria-label="查看报告日期"]')?.value==='2026-12-24');
       assert.equal(selectedReport,'2026-12-24');
+      assert.equal(await page.locator('.robot-gpt-report').count(),0);
       await page.getByRole('button',{name:'7日',exact:true}).click();
       await page.getByRole('button',{name:'7日',exact:true,pressed:true}).waitFor();
       assert.equal(selectedRange,'7');
