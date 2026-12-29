@@ -1,0 +1,27 @@
+# Source only. 客户资料、品牌照片、构建产物和授权都在仓库外。
+/资料/
+/程序/
+/运行库/
+/界面组件/
+/导出/
+/备份/
+/迁移包/
+*.sqlite*
+*.db*
+*.tmp
+*.env
+*.ico
+*.png
+*.jpg
+*.webp
+*.dll
+*.exe
+*.csv
+*.xlsx
+*.zip
+*.json
+*.lnk
+*.log
+*.pyd
+*.pyc
+__pycache__/
