@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import json
 import html
 import mimetypes
@@ -760,14 +761,24 @@ small{{display:block;margin-top:14px;color:#64748b;line-height:1.5}}
 
     def _serve_static(self, path: str) -> None:
         relative = "index.html" if path in {"", "/"} else unquote(path.lstrip("/"))
-        target = (STATIC_ROOT / relative).resolve()
-        static_root = STATIC_ROOT.resolve()
-        if static_root != target and static_root not in target.parents:
+        encoded = relative.encode("utf-8")
+        if b"\x00" in encoded or len(encoded) >= 4096 or any(len(part) > 255 for part in encoded.split(b"/")):
             self._not_found()
             return
-        if not target.is_file():
-            target = STATIC_ROOT / "index.html"
-        content = target.read_bytes()
+        static_root = STATIC_ROOT.resolve()
+        try:
+            target = (STATIC_ROOT / relative).resolve()
+            if static_root != target and static_root not in target.parents:
+                self._not_found()
+                return
+            if not target.is_file():
+                target = STATIC_ROOT / "index.html"
+            content = target.read_bytes()
+        except OSError as error:
+            if error.errno != errno.ENAMETOOLONG:
+                raise
+            self._not_found()
+            return
         mime_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", f"{mime_type}; charset=utf-8" if mime_type.startswith("text/") else mime_type)

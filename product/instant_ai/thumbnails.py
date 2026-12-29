@@ -216,7 +216,7 @@ class _ArticleMetadataParser(HTMLParser):
             marker = (
                 attributes.get("property")
                 or attributes.get("name")
-                or attributes.get("itemprop")
+                or attributes.get("itemprop", "")
             ).lower()
             if marker in {
                 "og:image",
