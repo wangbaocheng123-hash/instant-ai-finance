@@ -56,21 +56,25 @@ async function collect(url,tabId) {
   }
   if ((await chrome.tabs.get(tabId)).url!==url) return
   await chrome.tabs.update(tabId,{url:target,muted:true})
-  let state={}
+  let state={skip:-1}
   for (;;) {
-    await new Promise(ok=>setTimeout(ok,780))
+    await new Promise(ok=>setTimeout(ok,state.delay || 450))
     let data
     try {
       const tab=await chrome.tabs.get(tabId)
-      if(tab.status==='loading' || tab.url===url) data={status:'loading'}
+      const win=await chrome.windows.get(tab.windowId)
+      if(win.state==='minimized') data={status:'minimized'}
+      else if(tab.status==='loading' || tab.url===url) data={status:'loading'}
       else if(!tab.url || new URL(tab.url).origin!==src.origin) data={status:'other'}
       else {
         const [reply]=await chrome.scripting.executeScript({target:{tabId},func:amuScan,args:[{item,platform},state]})
         data=reply.result || {status:'error'}
       }
     } catch {
-      data={status:'closed'}
+      try { await chrome.tabs.get(tabId); data={status:'retry'} }
+      catch { data={status:'closed'} }
     }
+    data.reader=2
     state=await post(data)
     if(state.done) break
   }

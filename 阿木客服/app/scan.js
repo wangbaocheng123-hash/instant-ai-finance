@@ -78,21 +78,58 @@ function amuScan(job, state) {
     const mine = all(info,'span, .tag, div').some(e=>e!==author && !e.children.length && txt(e)==='作者' && !e.closest('.meTuPoyz')) || /\s+作者$/.test(txt(author))
     rows.push({key,parent,name,uid,body,published:txt(date).split(/[·\n]/)[0],mine,likes:/^\d+$/.test(likes)?Number(likes):0})
   }
-  const tail = txt(root).slice(-90)
-  const more = all(root,dy ? 'button.comment-reply-expand-btn, .replyContainer button, .replyContainer [role="button"]' :
-    '.show-more, .more-replies, .reply-container .expand, .list-container .more')
-    .filter(e=>shown(e) && !e.closest('.content,.comment-item-info-wrap') && /^(?:展开|查看|加载|还有|更多).{0,16}(?:回复|条|更多)$/.test(txt(e).replace(/\s/g,'')))
+  const tail = txt(root).slice(-120)
   const ended = /(?:^|\n)(?:暂时没有更多|没有更多|到底了|暂时没有评论|暂无评论|还没有评论|[-—]\s*THE END\s*[-—])[^\n]{0,10}$/i.test(tail)
   const title = document.title.replace(/\s*[-_]\s*(抖音|小红书).*$/,'').slice(0,140)
-  const result = {status:'reading',rows,total,invalid,title,more:more.length,ended}
+  const selector = dy ? 'button.comment-reply-expand-btn, .replyContainer button, .replyContainer [role="button"]' :
+    '.show-more, .more-replies, .reply-container .expand, .list-container .more'
+  const label = e => txt(e).replace(/\s/g,'')
+  const expand = e => shown(e) && !e.closest('.content,.comment-item-info-wrap') &&
+    /^(?:展开|查看|加载|还有|更多).{0,16}(?:回复|条|更多)$/.test(label(e))
+  // A thread can change from "展开…条回复" to "展开更多" several times.
+  // Keep the stable parent key across button replacements and late arrivals.
+  const groups = [], buttons = [], known = new Set()
+  for(const button of all(root,selector).filter(expand)){
+    const parent = button.closest(sel) || (!dy && button.closest('.parent-comment')?.querySelector(sel))
+    const key = keys.get(parent)
+    if(!key){invalid++;continue}
+    if(known.has(key))continue
+    known.add(key)
+    groups.push(key)
+    buttons.push(button)
+  }
+  const result = {status:'reading',rows,total,invalid,title,more:groups.length,groups,ended}
   if (find(document,'#douyin_login_comp_flat_panel, [id^="login-full-panel-"]') ||
       /登录后可?查看更多评论|登录查看更多评论|登录后查看评论/.test(txt(around).slice(-120))) {
     result.status='login'; return result
   }
-  if (more.length) {
-    const button = more[Math.min(state.skip||0,more.length-1)]
-    button.scrollIntoView({block:'center',behavior:'instant'})
-    if (!state.cooldown && !button.disabled) { button.click();result.expanded=true }
+  // The desktop WebView also understands the numeric part of this protocol.
+  // -1 loads main comments, -2 observes only, -3 revisits the top of the list.
+  const index = state.skip ?? -1
+  if (index === -2) return result
+  if (index === -3) {
+    root.scrollIntoView({block:'start',behavior:'instant'})
+    return result
+  }
+  if (index >= 0) {
+    const i = state.target ? groups.indexOf(state.target) : index
+    const button = buttons[i]
+    if (!button || !button.isConnected || !expand(button)) return result
+    // The outer strip spans the whole row. The clickable label can be a
+    // descendant with its own handler. Never target a "回复" or "收起" action.
+    const inner = all(button,'span,div').filter(e=>shown(e) && label(e)===label(button))
+    const text = inner.at(-1) || button
+    text.scrollIntoView({block:'center',behavior:'instant'})
+    if (state.cooldown) return result
+    result.attempt = groups[i]
+    if (button.disabled || button.getAttribute('aria-disabled')==='true') return result
+    const rect = text.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)
+    if(!hit || !button.contains(hit) || !button.isConnected || !expand(button))return result
+    const target = state.variant===1 ? (inner[0]||text) : state.variant===2 ? hit : text
+    if (target.closest('button,[role=button]') && dy && target.closest('button,[role=button]')!==button) return result
+    target.click()
+    result.clicked = groups[i]
     return result
   }
   if (!ended) {

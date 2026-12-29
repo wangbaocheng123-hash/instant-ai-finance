@@ -34,11 +34,11 @@ class BrowserTests(unittest.TestCase):
         with self.assertRaises(ValueError):parse_works(D,['xhs'])
 
     def test_read_resume(self):
-        event=dict(status='reading',rows=[row(1),row(2,1,'好的',mine=True)],total=2)
+        event=dict(status='reading',groups=[],rows=[row(1),row(2,1,'好的',mine=True)],total=2)
         self.j.accept(self.desk,dict(event,status='login'))
         self.assertEqual(self.j.status,LOGIN)
         self.assertFalse(self.j.finished)
-        for _ in range(2):self.j.accept(self.desk,event)
+        for _ in range(4):self.j.accept(self.desk,event)
         self.assertEqual(self.j.status,DONE)
         self.assertEqual(self.j.stats['main'],1)
         self.assertEqual(self.j.stats['replies'],1)
@@ -62,8 +62,9 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn(b'hidden',self.desk.db.read_bytes())
 
     def test_partial_and_orphan(self):
-        for _ in range(3):
-            self.j.accept(self.desk,dict(status='reading',rows=[row(1),row(2,99)],total=2,ended=True))
+        for _ in range(15):
+            if self.j.finished:break
+            self.j.accept(self.desk,dict(status='reading',groups=[],rows=[row(1),row(2,99)],total=2,ended=True))
         self.assertEqual(self.j.status,PARTIAL)
         self.assertEqual(self.desk.listpage({})['all'],1)
         j=Job(work_url(D),'builtin')
@@ -71,10 +72,101 @@ class BrowserTests(unittest.TestCase):
         self.assertTrue(j.finished)
         self.assertEqual(self.desk.listpage({})['all'],1)
 
+    def test_all_groups_after_249(self):
+        # Only three replies are initially visible. The first three controls
+        # fail twice, and a large thread needs several "more" clicks.
+        rows=[row(i) for i in range(1,247)]+[row(247+i,4+i) for i in range(3)]
+        size=[32,12]+[3]*15+[2]*3
+        remaining={'id:'+str(i):n for i,n in enumerate(size,1)}
+        tries={}
+        with patch('browser.time.monotonic') as clock:
+            for tick in range(160):
+                clock.return_value=tick
+                groups=list(remaining)
+                if tick%2:groups.reverse()
+                target=self.j.state()['target']
+                event=dict(status='reading',rows=rows,groups=groups,more=len(groups),total=344,ended=True)
+                if target in groups:
+                    event['attempt']=target
+                self.j.accept(self.desk,event)
+                if tick==0:
+                    self.assertEqual(len(self.j.seen),249)
+                    self.assertFalse(self.j.finished)
+                if self.j.finished:break
+                if target not in groups:continue
+                tries[target]=tries.get(target,0)+1
+                parent=int(target[3:])
+                if parent<=3 and tries[target]<=2:continue
+                for _ in range(min(2 if tries[target]==1 else 5,remaining[target])):
+                    rows.append(row(len(rows)+1,parent))
+                    remaining[target]-=1
+                if not remaining[target]:del remaining[target]
+        self.assertEqual(remaining,{})
+        self.assertEqual(len(tries),20)
+        self.assertGreater(tries['id:1'],6)
+        self.assertEqual(self.j.status,DONE)
+        self.assertEqual((self.j.stats['main'],self.j.stats['replies']),(246,98))
+        self.assertEqual(self.j.turn.left,0)
+        again=Job(work_url(D),'chrome')
+        again.accept(self.desk,dict(status='reading',rows=rows[:249],total=344,groups=['id:1']))
+        self.assertEqual(again.stats['duplicate'],249)
+        self.assertEqual(again.stats['replies'],3)
+        self.assertFalse(again.finished)
+
+    def test_wait_for_missing_button_and_pause(self):
+        event=dict(status='reading',rows=[row(1)],total=2,groups=['id:1'],ended=True)
+        with patch('browser.time.monotonic') as clock:
+            clock.return_value=1
+            self.j.accept(self.desk,event)
+            self.j.accept(self.desk,dict(event,attempt='id:1'))
+            event['groups']=[]
+            self.j.accept(self.desk,dict(status='minimized'))
+            self.assertEqual(self.j.status,'浏览器已最小化')
+            clock.return_value=10
+            self.j.accept(self.desk,dict(status='retry'))
+            self.assertIsNone(self.j.paused_at)
+            self.j.accept(self.desk,event)
+            self.assertEqual(self.j.turn.left,1)
+            event['rows'].append(row(2,1))
+            for _ in range(4):self.j.accept(self.desk,event)
+        self.assertEqual(self.j.turn.confirmed,1)
+        self.assertEqual(self.j.status,DONE)
+
     def test_no_false_complete(self):
-        for _ in range(16):
+        event=dict(status='reading',rows=[row(1)],total=1,groups=['id:1'],ended=True)
+        self.j.started=True
+        self.desk.web.jobs=[self.j]
+        with patch('browser.time.monotonic') as clock:
+            for n in range(25):
+                clock.return_value=n
+                state=self.j.state()
+                packet=dict(event)
+                if state['target'] and not state['cooldown']:packet['attempt']='id:1'
+                self.j.accept(self.desk,packet)
+        self.assertFalse(self.j.finished)
+        self.assertTrue(self.j.view()['retry'])
+        self.assertEqual(self.j.turn.attempts['id:1'],3)
+        self.desk.call('web.retry',dict(key=self.j.key))
+        self.j.accept(self.desk,event)
+        self.assertEqual(self.j.state()['target'],'id:1')
+        self.j.accept(self.desk,dict(event,attempt='id:1'))
+        for _ in range(4):
+            self.j.accept(self.desk,dict(event,rows=[row(1),row(2,1)],groups=[],total=2))
+        self.assertEqual(self.j.status,DONE)
+
+    def test_legacy_worker(self):
+        for packet in (dict(status='loading'),dict(status='reading',rows=[row(1)])):
+            j=Job(work_url(D),'chrome')
+            j.accept(self.desk,packet)
+            self.assertEqual(j.status,PARTIAL)
+            self.assertIn('重新加载',j.reason)
+            self.assertFalse(j.seen)
+
+    def test_total_gap(self):
+        for _ in range(25):
+            self.j.accept(self.desk,dict(status='reading',rows=[row(1)],total=2,groups=[],ended=True))
             if self.j.finished:break
-            self.j.accept(self.desk,dict(status='reading',rows=[row(1)],total=1,more=1))
+        self.assertEqual(self.j.turn.rechecks,2)
         self.assertEqual(self.j.status,PARTIAL)
 
     def test_parallel(self):
@@ -96,8 +188,8 @@ class BrowserTests(unittest.TestCase):
 
     def test_bulk(self):
         events=[row(i) for i in range(1,245)]+[row(245+i,1+i) for i in range(98)]
-        for n in [20,150,342,342,342]:
-            self.j.accept(self.desk,dict(status='reading',rows=events[:n],total=342))
+        for n in [20,150,342,342,342,342]:
+            self.j.accept(self.desk,dict(status='reading',groups=[],rows=events[:n],total=342))
         self.assertEqual(self.j.status,DONE)
         self.assertEqual(self.j.stats['added'],342)
         self.assertEqual(self.j.stats['replies'],98)
@@ -137,7 +229,7 @@ class BrowserTests(unittest.TestCase):
             self.assertEqual(send({},'wrong')[0],403)
             session=json.loads(hello['info'])['session']
             ret=[]
-            thread=threading.Thread(target=lambda:ret.append(send(dict(status='reading',rows=[row(1)],total=2),session)))
+            thread=threading.Thread(target=lambda:ret.append(send(dict(status='reading',groups=[],rows=[row(1)],total=2),session)))
             thread.start()
             packet=self.j.inbox.get(timeout=3);self.j.inbox.put(packet)
             self.j.tick(self.desk)

@@ -37,3 +37,5 @@ node --check app/scan.js
 node --check app/worker.js
 node --check app/launch.js
 ~~~
+
+可选的模拟网页测试需要 Node.js 和 jsdom，仅开发时使用。在仓库外安装 jsdom 26.1.0，将 NODE_PATH 指向该测试环境的 node_modules 后运行 `node tests/test_scan.cjs`。此测试使用构造的网页结构，不连接真实平台。

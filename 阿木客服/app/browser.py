@@ -18,7 +18,6 @@ PLATFORMS = {'dy': '抖音', 'xhs': '小红书', 'tabs':'已打开的作品'}
 BROWSERS = {'chrome': ('Google/Chrome/Application/chrome.exe', 'chrome://extensions/'),
             'edge': ('Microsoft/Edge/Application/msedge.exe', 'edge://extensions/')}
 WAIT = '等待浏览器'
-WORKING = '正在读取'
 LOGIN = '请在浏览器登录或验证'
 DONE = '数量相符'
 PARTIAL = '需核对'
@@ -114,6 +113,113 @@ def local_key(raw):
     return 'web-'+hashlib.sha256(raw.encode('utf-8')).hexdigest()[:32]
 
 
+class ReplyPass:
+    """One pass over main comments followed by per-thread, acknowledged reads."""
+    MAX_TRIES = 3
+    SETTLE = 3.5
+
+    def __init__(self):
+        self.phase = 'main'
+        self.index = -1
+        self.target = ''
+        self.variant = 0
+        self.quiet = self.rechecks = 0
+        self.counts = {}
+        self.attempts = {}
+        self.pending = {}
+        self.left = self.confirmed = 0
+        self.help_shown = False
+
+    def retry(self):
+        self.attempts.clear()
+        self.help_shown = False
+        self.target = ''
+        self.index = -2
+        self.quiet = 0
+        self.phase = 'replies'
+
+    def update(self, job, packet, fresh):
+        now = time.monotonic()
+        groups = list(dict.fromkeys(packet['groups']))
+        count = len(job.seen)
+        matches = job.total is not None and count == job.total
+        self.target = ''
+        self.index = -2
+        self.variant = 0
+        self.quiet = 0 if fresh else self.quiet + 1
+        job.reason = ''
+        # A click request or a temporary disappearance of the button is not
+        # success. Only new unique child IDs under this particular parent count.
+        for key, (previous, _) in list(self.pending.items()):
+            if self.counts.get(local_key(key), 0) > previous:
+                self.confirmed += 1
+                self.pending.pop(key)
+                self.attempts.pop(key, None)
+                self.help_shown = False
+        attempted = packet.get('attempt')
+        if attempted and attempted in groups:
+            self.attempts[attempted] = self.attempts.get(attempted, 0)+1
+            self.pending[attempted] = (self.counts.get(local_key(attempted), 0), now)
+        self.left = len(set(groups) | set(self.pending))
+        # A page can expose the end marker before all threads are expanded.
+        if self.phase == 'main':
+            if not (packet.get('ended') or matches or self.quiet >= 8):
+                self.index = -1
+                job.status = '读取主评论'
+                return
+            self.phase = 'replies'
+            self.quiet = 0
+
+        def waiting(k):
+            return k in self.pending and now-self.pending[k][1] < self.SETTLE
+
+        if groups:
+            job.status = '展开回复'
+            self.quiet = 0
+            # Let other threads make progress while a slow thread loads. New
+            # buttons take priority over retries, even as the list is reordered.
+            choices = [(self.attempts.get(k,0),i,k) for i,k in enumerate(groups)
+                       if not waiting(k) and self.attempts.get(k,0)<self.MAX_TRIES]
+            if choices:
+                self.variant, self.index, self.target = min(choices)
+                self.phase = 'replies'
+                return
+            if any(waiting(k) for k in self.pending):
+                job.status = '等待回复加载'
+                return
+            # Keep the tab attached so a manually expanded thread can still
+            # be read without starting over. This is not a successful finish.
+            self.phase = 'assist'
+            job.status = '等待展开'
+            job.reason = '仍有 %d 组未确认。可点「重试展开」，也可在作品页展开，程序会继续读取。'%self.left
+            if not self.help_shown:
+                self.index, self.target = 0, groups[0]
+                self.help_shown = True
+            return
+
+        job.status = '核对数量'
+        if self.quiet < 3 or any(waiting(k) for k in self.pending):
+            return
+        if matches and not self.pending and not job.invalid and not job.invalid_seen and not job.stats['skipped']:
+            job.finish(DONE,'本次主评论和回复合计与页面数相符。')
+            return
+        if self.rechecks < 2:
+            self.rechecks += 1
+            self.phase = 'main'
+            self.quiet = 0
+            self.index = -3
+            job.status = '复查评论区'
+            return
+        if self.pending:
+            job.finish(PARTIAL,'仍有 %d 组未确认加载，已保留本次结果。'%len(self.pending))
+        elif job.total is None:
+            job.finish(PARTIAL,'未识别到页面总数，无法确认是否读全。')
+        elif not matches:
+            job.finish(PARTIAL,'已重复检查评论区，仍与页面显示数不一致。')
+        else:
+            job.finish(PARTIAL,'存在缺失字段或重复冲突，请核对原评论。')
+
+
 class Job:
     def __init__(self, spec, engine):
         self.spec, self.engine = spec, engine
@@ -128,8 +234,11 @@ class Job:
         self.status = '排队中'
         self.reason = ''
         self.started = self.finished = self.opened = False
-        self.recent = self.idle = self.expands = self.invalid = 0
+        self.idle = self.invalid = 0
         self.invalid_seen = 0
+        self.turn = ReplyPass()
+        self.paused_at = None
+        self.wire_errors = 0
         self.pipe = self.server = None
         self.inbox = Queue(maxsize=4)
         self.last = self.begun = time.monotonic()
@@ -137,13 +246,18 @@ class Job:
     def view(self):
         return dict(key=self.key, name=PLATFORMS[self.platform], item=self.item, title=self.title,
                     url=self.spec['canonical'], total=self.total, status=self.status, reason=self.reason,
-                    finished=self.finished, works=self.discovered, **self.stats)
+                    finished=self.finished, works=self.discovered, groups=self.turn.left,
+                    confirmed=self.turn.confirmed, retry=self.turn.phase=='assist' and not self.finished,
+                    **self.stats)
 
     def state(self):
         msg = self.status+'    已读 '+str(len(self.seen))+' 条'
         if self.total is not None:
             msg += ' / 页面 '+str(self.total)+' 条'
-        return dict(opened=self.opened, cooldown=self.recent>0, skip=self.idle//5, message=msg)
+        t=self.turn
+        return dict(opened=self.opened, cooldown=t.phase=='assist', skip=t.index,
+                    target=t.target, variant=t.variant, message=msg,
+                    delay=1300 if self.status in (LOGIN,'等待展开','浏览器已最小化') else 420)
 
     def start(self, desk):
         self.last = self.begun = time.monotonic()
@@ -223,6 +337,9 @@ class Job:
         for k in ('added','duplicate','skipped'):
             self.stats[k] += res[k]
         self.seen.update(pending)
+        for parent,_,_ in pending.values():
+            if parent:
+                self.turn.counts[parent] = self.turn.counts.get(parent,0)+1
         self.stats['main'] += sum(not x['parent'] for x in batch)
         self.stats['replies'] += sum(bool(x['parent']) for x in batch)
         self.stats['approximate'] += sum(x['cid'].startswith('web-') for x in batch)
@@ -231,6 +348,27 @@ class Job:
     def accept(self, desk, packet):
         self.last = time.monotonic()
         phase = packet.get('status')
+        if phase=='minimized':
+            if self.paused_at is None:
+                self.paused_at=self.last
+            self.status='浏览器已最小化'
+            self.reason='恢复浏览器窗口后会自动继续。'
+            return
+        if self.paused_at is not None:
+            elapsed = self.last-self.paused_at
+            self.begun += elapsed
+            self.turn.pending = {k:(n,at+elapsed) for k,(n,at) in self.turn.pending.items()}
+            self.paused_at=None
+            self.reason=''
+        if phase=='loading' and packet.get('reader')!=2 and self.engine in BROWSERS:
+            self.finish(PARTIAL,'请在扩展管理页重新加载「阿木客服 · 浏览器助手」以启用新版，再获取一次。')
+            return
+        if phase=='retry':
+            self.wire_errors+=1
+            if self.wire_errors>=8:
+                self.finish(PARTIAL,'多次读取网页失败，请检查作品页。')
+            return
+        self.wire_errors=0
         if phase == 'tabs' and self.platform=='tabs':
             found={}
             for tab in packet.get('works',[])[:100]:
@@ -254,6 +392,9 @@ class Job:
             self.status = LOGIN
             self.idle = 0
         if phase in ('login','reading'):
+            if phase=='reading' and not isinstance(packet.get('groups'),list):
+                self.finish(PARTIAL,'仍在使用旧版助手。请在扩展管理页重新加载「阿木客服 · 浏览器助手」，再获取一次。')
+                return
             if packet.get('title'):
                 self.title = packet['title'][:140]
             if type(packet.get('total')) is int and 0<=packet['total']<=100000000:
@@ -262,25 +403,13 @@ class Job:
             fresh = self.ingest(desk,packet.get('rows',[]))
             if phase=='login':
                 return
-            self.status = WORKING
-            self.recent = 0 if fresh else max(0,self.recent-1)
-            if packet.get('expanded'):
-                self.recent = 2
-                self.expands += 1
-            self.idle = 0 if fresh else self.idle+1
-            count = len(self.seen)
-            if count >= MAX_ROWS:
+            self.idle=0
+            if len(self.seen)>=MAX_ROWS:
                 self.finish(PARTIAL,'达到单次读取上限。')
-            elif not packet.get('more') and self.idle>=2 and (packet.get('ended') or (count==self.total and self.total is not None)):
-                if count == self.total and not self.invalid and not self.invalid_seen and not self.stats['skipped']:
-                    self.finish(DONE,'已读数量与页面数字相符，仍可能有折叠或不可见内容。')
-                else:
-                    self.finish(PARTIAL,'页面数量、缺失字段或重复冲突需要核对。')
-            elif self.idle>=14:
-                reason = '仍有未展开的回复。' if packet.get('more') else '网页未继续加载。'
-                if not count:
-                    reason = '未识别到评论，请检查登录、链接和页面布局。'
-                self.finish(PARTIAL,reason)
+            elif packet.get('more',len(packet['groups'])) != len(packet['groups']):
+                self.finish(PARTIAL,'展开按钮与回复组数不一致，请核对页面。')
+            else:
+                self.turn.update(self,packet,fresh)
         else:
             self.idle += 1
             if self.idle>=32:
@@ -289,7 +418,7 @@ class Job:
     def tick(self, desk):
         if self.finished or not self.started:
             return
-        if time.monotonic()-self.begun>1800:
+        if self.paused_at is None and time.monotonic()-self.begun>1800:
             self.finish(PARTIAL,'单次任务已运行 30 分钟，可重新获取并去重。')
             return
         try:
@@ -427,6 +556,12 @@ class Tasks:
             if len(existing)+len(jobs)>30:
                 raise ValueError('同时排队的作品不能超过 30 条。')
             self.jobs=[j for j in self.jobs if not j.finished]+jobs
+        elif op=='web.retry':
+            for job in self.jobs:
+                if job.key==p.get('key') and not job.finished and job.turn.phase=='assist':
+                    job.turn.retry()
+                    job.status='重新展开回复'
+                    job.reason=''
         elif op=='web.stop':
             for job in self.jobs:
                 if not job.finished and job.key==p.get('key'):

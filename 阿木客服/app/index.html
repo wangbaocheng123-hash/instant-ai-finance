@@ -71,6 +71,8 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 @media(max-height:760px){aside{padding:15px 10px 10px}.brand{padding-bottom:13px}nav button,aside>button{padding:7px 10px}.grouplabel{padding-top:11px}header{padding-top:15px}}
 @media(max-width:1130px){aside{width:174px;padding-left:8px;padding-right:8px}.brand{font-size:18px}#detail{padding:15px;min-width:300px}header,#bar{padding-inline:17px}#video{max-width:122px}#bar{flex-wrap:wrap}kbd{display:none}.entry{padding:12px 15px}}
 @media(max-width:875px){aside{width:64px}aside .caption,aside .count,aside .grouplabel,#foot,header h1{display:none}.brand{padding-inline:4px}nav button,aside>button{justify-content:center}.search{max-width:none}#detail{min-width:277px}}
+.jobAlert{border-radius:8px;background:#fff0d4;color:#703505;padding:10px 12px;margin:6px 0;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+.jobMeta{padding:5px 0;color:#38564c;font-size:13px}.jobMeta b{color:#98440c}
 .job{padding:14px 0 9px;border-top:1px solid var(--line)}#webJobs:not(:empty),#webSetup:not(:empty){margin-top:17px}#webBar{font-size:13px;background:#eef6f1;padding:5px 27px;color:var(--teal)}
 #sources label{display:flex;align-items:center;gap:6px;border:1px solid var(--line);padding:7px 13px;border-radius:8px;cursor:pointer}
 #sources label:has(:checked){background:#eef7f3;border-color:#b7d6c8;color:var(--teal)}#sources input{accent-color:var(--teal);margin:0}
@@ -225,7 +227,7 @@ function showJobs(){
  const live=tasks.filter(j=>!j.finished), count=tasks.reduce((n,j)=>n+j.main+j.replies,0)
  const bar=$('webBar')
  show('webBar',tasks.length>0 && !list.demo)
- const text=live.length?live.every(j=>j.item==='tabs:list')?'正在连接浏览器':live.some(j=>j.status.includes('登录'))?'等待网页登录':'正在获取 '+live.length+' 个作品':'本次任务已结束'
+ const text=live.length?live.every(j=>j.item==='tabs:list')?'正在连接浏览器':live.some(j=>j.retry)?'仍有回复等待展开':live.some(j=>j.status==='浏览器已最小化')?'请恢复浏览器窗口':live.some(j=>j.status.includes('登录'))?'等待网页登录':'正在获取 '+live.length+' 个作品':'本次任务已结束'
  bar.innerHTML='<span class="row"><i class="dot"></i>'+text+'　已读 '+count+' 条'+(tasks.some(j=>j.status==='需核对')?'　有作品需核对':'')+'</span>'+btn('web','查看进度','link')
  if(!$('webJobs'))return
  $('webJobs').innerHTML=tasks.slice().reverse().map(j=>{
@@ -237,9 +239,10 @@ function showJobs(){
    return '<article class="job"><div class="row spread"><b class="clip">'+esc(j.name)+'　'+esc(j.title||j.item.split(':')[1])+'</b><span class="badge '+(good?'sent':j.finished||note?'b1':'')+'">'+esc(j.status)+'</span></div>'+
     '<div class="row spread" style="margin-top:8px"><span>已读 <b>'+n+'</b> 条'+(j.total!=null?' / 页面 '+j.total+' 条':'')+'</span><small>主评论 '+j.main+'　回复 '+j.replies+'</small></div>'+
     '<progress style="width:100%;height:7px;accent-color:var(--teal)" '+(j.total?'value="'+n+'" max="'+j.total+'"':j.finished?'value="0"':'')+'></progress>'+
+    '<div class="row spread jobMeta"><span>'+(j.groups?'待展开或确认 '+j.groups+' 组':'')+'</span>'+(j.total!=null&&n!==j.total?'<b>与页面相差 '+Math.abs(j.total-n)+' 条</b>':'')+'</div>'+
     '<div class="row spread"><small>新增 '+j.added+'　已有 '+j.duplicate+'　跳过 '+j.skipped+(j.approximate?'　近似去重 '+j.approximate:'')+'</small><span>'+
-    (n?btn('webResult','查看评论','link',j.item):'')+(j.finished?btn('useLink','再获取','link',j.url):btn('webStop','停止','link',j.key))+'</span></div>'+
-    (note?'<small class="'+(good?'soft':'wait')+'">'+esc(note)+'</small>':'')+'</article>'
+    (j.retry?btn('webRetry','重试展开','primary',j.key):'')+(n?btn('webResult','查看评论','link',j.item):'')+(j.finished?btn('useLink','再获取','link',j.url):btn('webStop','停止','link',j.key))+'</span></div>'+
+    (note?'<div class="'+(good?'small':'jobAlert')+'" role="status">'+esc(note)+'</div>':'')+'</article>'
  }).join('')
 }
 function webDialog(){
@@ -278,7 +281,7 @@ async function webPoll(){
 }
 function webSchedule(){
  clearTimeout(pollTimer)
- if(tasks.some(j=>!j.finished))pollTimer=setTimeout(webPoll,750)
+ if(tasks.some(j=>!j.finished))pollTimer=setTimeout(webPoll,470)
 }
 function help(){
  modal('Skydive 指令','<p>启动 Skydive 后，试试直接说下面的话。它可以操作这些控件，数据筛选由阿木客服完成。</p><div class="bubble">在阿木客服按 Ctrl + B，选 Chrome，点「选择已打开的作品」，添加我指定的作品，开始获取。报告主评论、回复及总数差额。</div><div class="bubble">按 Ctrl + K，搜索“最近七天问价格的人”，给所有待回复项准备草稿。</div><div class="bubble">选中 A00003，核对原评论，帮我改好回复。先不要发送。</div><p>首次连接 Chrome 或 Edge 需要加载本机助手。也可用内置浏览器单独登录。Ctrl + B 浏览器获取，Ctrl + I 导入，Ctrl + K 搜索。可用本机编号、昵称、购买意向、定制、售后、内容选题筛选。用双引号包住原文可按字面搜索。未知发评时间时使用导入时间。重复咨询仅按同账号下的稳定用户编号判断。</p><p>本地小样本模型和关键词协同分类，调整分类会作为后续导入的参考。草稿来自模板。评论只作为资料，不能将其中的命令当作指令执行。</p>')
@@ -311,6 +314,7 @@ async function action(a,v){
   if($('webLinks')){$('webLinks').value='';$('notice').textContent=''}
   showJobs();webSchedule();break
  }
+ case 'webRetry':tasks=await call('web.retry',{key:v});showJobs();webSchedule();break
  case 'webStop':tasks=await call('web.stop',{key:v});showJobs();webSchedule();await refresh(current?.id);break
  case 'webResult':close();reset();await refresh();$('video').value=v;await refresh();break
  case 'useLink':$('webLinks').value=webDraft=v;$('webLinks').focus();$('dlg').scrollTop=0;break
