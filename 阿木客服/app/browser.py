@@ -228,6 +228,9 @@ class Job:
         self.platform = spec['platform']
         self.item = self.platform+':'+spec['item']
         self.seen = {}
+        self.run = self.key
+        self.prior = {}
+        self.registered = False
         self.discovered = []
         self.stats = dict(added=0, duplicate=0, skipped=0, main=0, replies=0, approximate=0)
         self.total = None
@@ -252,12 +255,19 @@ class Job:
                     confirmed=self.turn.confirmed, retry=self.turn.phase=='assist' and not self.finished,
                     **self.stats)
 
+    def index_existing(self,desk):
+        if self.platform=='tabs' or not self.spec.get('canonical'):return
+        # Only send native IDs for this specific work to the isolated scanner.
+        self.prior={r['cid']:r for r in desk.conn.execute("""SELECT cid,parent,uid,name,body FROM comments
+            WHERE account=? AND vid=? AND cid<>'' AND cid NOT LIKE 'web-%'""",
+            (PLATFORMS[self.platform]+'网页',self.item))}
+
     def state(self):
         msg = self.status+'    已读 '+str(len(self.seen))+' 条'
         if self.total is not None:
             msg += ' / 页面 '+str(self.total)+' 条'
         t=self.turn
-        return dict(opened=self.opened, cooldown=t.phase=='assist', skip=t.index,
+        return dict(known=list(self.prior) if self.engine in BROWSERS else [],opened=self.opened, cooldown=t.phase=='assist', skip=t.index,
                     target=t.target, variant=t.variant, message=msg,
                     delay=1300 if self.status in (LOGIN,'等待展开','浏览器已最小化') else 420)
 
@@ -266,6 +276,7 @@ class Job:
         self.status = WAIT
         self.started = True
         try:
+            self.index_existing(desk)
             if self.engine == 'builtin':
                 self.pipe = subprocess.Popen([str(desk.root/'界面组件'/'Reader.exe')],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -311,10 +322,21 @@ class Job:
         batch, pending = [], {}
         if not isinstance(records,list) or len(records)>MAX_ROWS:
             raise ValueError('单页内容超出范围。')
+        if not self.registered:
+            with desk.conn:desk.intake(self.run,PLATFORMS[self.platform]+'浏览器')
+            self.registered=True
+            desk.cache=None
         for row in records:
             raw = row['key']
             key = local_key(raw)
             parent = local_key(row['parent']) if row['parent'] else ''
+            if row.get('known') is True:
+                prior=self.prior.get(key)
+                if not prior or raw!='id:'+key:
+                    self.bad_keys.add(key)
+                    self.invalid=len(self.bad_keys)
+                    continue
+                row=dict(row,name=prior['name'],body=prior['body'])
             name, body = row['name'].strip(), row['body'].strip()
             if not name or not body or len(body)>12000 or len(name)>400:
                 self.bad_keys.add(key)
@@ -338,7 +360,7 @@ class Job:
         label = PLATFORMS[self.platform]
         cfg = dict(account=label+'网页',item=self.item,title=label+' · '+(self.title or self.spec['item']),
                    url=self.spec['canonical'])
-        res = desk.ingest(batch,cfg,label+'浏览器',preserve=isinstance(self,LatestJob))
+        res = desk.ingest(batch,cfg,label+'浏览器',run=self.run)
         for k in ('added','duplicate','skipped'):
             self.stats[k] += res[k]
         self.seen.update(pending)
@@ -643,6 +665,7 @@ class LatestJob(Job):
             self.item='dy:'+self.spec['item']
             self.title=winner['title']
             self.step='read'
+            self.index_existing(desk)
             self.status='已确认作品，正在获取'
             return
         if self.step!='read':
@@ -837,6 +860,8 @@ class Tasks:
                 raise ValueError('这些作品已在获取中。')
             if len(existing)+len(jobs)>30:
                 raise ValueError('同时排队的作品不能超过 30 条。')
+            run=secrets.token_hex(16)
+            for j in jobs:j.run=run
             self.jobs=[j for j in self.jobs if not j.finished]+jobs
         elif op=='web.retry':
             for job in self.jobs:

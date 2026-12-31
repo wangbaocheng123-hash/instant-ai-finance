@@ -113,7 +113,8 @@ class DeskTests(unittest.TestCase):
         with patch.object(connect,'request',side_effect=data):
             res=self.d.sync(dict(openid='one',token='temp',item='item',replies=True))
         self.assertEqual(res['added'],3)
-        a=self.d.detail(1)
+        a=self.d.call('save',dict(self.d.detail(1),draft='您好'))
+        a=self.d.call('kb.approve',a)
         self.assertTrue(a['ready']);self.assertEqual(a['thread'][0]['id'],3)
         with self.assertRaises(ValueError):self.d.call('send',dict(a,draft='您好',confirm='r'))
         with patch.object(connect,'reply',return_value='ok') as send:
@@ -125,8 +126,11 @@ class DeskTests(unittest.TestCase):
     def test_receipt_uncertain(self):
         self.d.ingest([dict(body='求链接',cid='t')],dict(account='a',item='b'),'抖音授权',True)
         self.d.session=('a','temp')
+        a=self.d.call('save',dict(self.d.detail(1),draft='您好'))
+        with self.assertRaises(ValueError):self.d.call('send',dict(a,confirm='t'))
+        a=self.d.call('kb.approve',a)
         with patch.object(connect,'reply',side_effect=TimeoutError()):
-            with self.assertRaises(ValueError):self.d.call('send',dict(self.d.detail(1),draft='您好',confirm='t'))
+            with self.assertRaises(ValueError):self.d.call('send',dict(a,confirm='t'))
         self.assertEqual(self.d.detail(1)['state'],'待核对')
         self.assertFalse(self.d.detail(1)['ready'])
     def test_ocr(self):
@@ -135,7 +139,7 @@ class DeskTests(unittest.TestCase):
         self.d.ingest([dict(body='=1+1',name='@名字')],{})
         self.assertIn("'=1+1",self.d.export({}).read_text(encoding='utf-8-sig'))
     def test_backup(self):
-        self.d.ingest([dict(name='小木',body='怎么买')],{})
+        self.d.ingest([dict(name='小木',body='怎么买',cid='backup-1')],{})
         self.d.call('save',dict(self.d.detail(1),draft='草稿'))
         restore=self.dir/'另一个位置';restore.mkdir()
         with zipfile.ZipFile(self.d.backup()) as z:

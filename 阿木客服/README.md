@@ -59,3 +59,14 @@ python -B -X utf8 tests/test_latest.py
 node tests/test_latest.cjs
 python -B -X utf8 tests/latest_transport.py
 ~~~
+
+## 咨询与逐条回复
+
+点「待处理咨询」查看所有批次中仍需处理的咨询。点「新增咨询」仅看最近一次读取的新问题。审核通过后用「开始回复」锁定并复制。回原作品核对并处理，确认结果后登记。疑似已回复、无法确认身份或回执不明时先核对。旧助手仍由工作台去重，重新加载 0.5.0 助手后可跳过旧正文。详见[增量和回复设计](docs/ADR-0004.md)。
+
+下列界面测试使用临时目录、模拟剪贴板和本机 Python，依赖上述 jsdom 测试环境，不连接平台。
+
+~~~powershell
+python -B -X utf8 -m unittest discover -s tests -p "test_*.py"
+node tests/test_flow.cjs
+~~~

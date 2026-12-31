@@ -7,7 +7,7 @@ sys.path.insert(0,str(HERE))
 from formats import normal, parse, safeurl, date_text, ocrlines
 from intent import LABELS, classify, draft, norm, query
 from intent import KB_CATEGORIES, AnswerIndex, WOOD_KIND, question_key
-import connect, browser
+import connect, browser, secrets
 from collections import Counter
 VER=browser.version()
 def now():return datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -44,8 +44,43 @@ def work_key(row):
     return digest([row['account'],vid])
 
 
+def demands(r):
+    tags=set(r['tags'].split(','))
+    if tags & {'7','8'}:return False,False,False
+    if r.get('modified'):
+        return bool(tags & {'0','1','2','3','4'}),'0' in tags,'1' in tags
+    # A single particle in 这么/那么 and rhetorical comments about the
+    # technique are weak evidence. Count requests separately from topic tags.
+    s=re.sub(r'\[[^\]]{1,12}\]|\s','',r['body'])
+    has=lambda p:bool(re.search(p,s))
+    buy='0' in tags and has(r'买|卖|价格|钱|报价|什么价|价位|运费|包邮|店铺|有货|现货|购物车|小黄车|下单|入手|出售|购买|能寄|订购|求购|想要|多少米|求.{0,4}链接|链接[吗呢]|[给发上挂].{0,4}链接|^(给我|帮我|我要|我想|请给我)?[要来留订][一二两三\d]+[个件套张把对]')
+    custom='1' in tags
+    service='2' in tags and has('买|拍[了的]|下单|裂开了|寄|退|换货|漏发|补发|售后|发货|快递|物流|维修|订单|收到')
+    if buy or custom or service or '4' in tags or r['kb'] in ('match','conflict') or question_key(s)==WOOD_KIND:
+        return True,buy,custom
+    if has('请问|请教|想问|求教|求个|求一个|求图纸|能不能教|想学|想知道|能否|可否|没看懂|能讲|可以.{0,8}[吗嘛]|能做.{0,6}[吗嘛]'):
+        return True,False,False
+    if has('没什么|没有什么|啥也|怎么会|怎么可能|干嘛|多此一举|不就|用得着|何必|何苦|谁还|你见过|你用过|跟我一样|我不知道|不知道为什么|用不多长|什么关系|有什么用|啥意思|啥玩意|有什么必要|不行吗|不是.{0,8}吗|吗[，,。！].{5}'):
+        return False,False,False
+    ask=has('什么[木树材料工具]|啥[木树材料工具]|哪[儿里种个]|如何|怎么[装拆开用做卸锁保换固打取学操]|怎样|多久|多[长宽高大厚重少]|几[天米块斤年度]|能不能|是否|有没有|叫[啥什]|是[啥什]|[吗么][？?！!。]*$')
+    if has('[?？]') and has('材|角度|尺寸|木种|规格|拆|安装|工具|榫卯|承重|图纸|教程|用法|型号|哪里|保养'):ask=True
+    return ask,False,False
+
+def lanes(r):
+    if r['phase']=='已回复':yield 'done'
+    if r['phase']=='待核对':yield 'verify'
+    if r['phase']=='回复中':yield 'busy'
+    if r['canReply'] and r['inquiry']:yield 'todo'
+    if not r['fresh']:return
+    yield 'fresh'
+    if r['inquiry']:
+        yield 'ask'
+        if r['buy']:yield 'buy'
+        if r['custom']:yield 'custom'
+    elif r['tags'] not in ('7','8'):yield 'chat'
+
 def kb_filter(r,choice):
-    pending=r['state']=='待回复'
+    pending=r['canReply']
     if not choice:return True
     if choice=='review':return pending and r['hasDraft'] and not r['approved']
     if choice=='approved':return pending and r['approved']
@@ -82,6 +117,13 @@ class Desk:
           revision INTEGER NOT NULL DEFAULT 1,updated TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS draft_review(
           ref INTEGER PRIMARY KEY REFERENCES comments(id),basis TEXT NOT NULL,checked TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS intake(token TEXT UNIQUE NOT NULL,ts TEXT NOT NULL,source TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS arrivals(ref INTEGER PRIMARY KEY REFERENCES comments(id),token TEXT REFERENCES intake(token));
+        CREATE INDEX IF NOT EXISTS by_intake ON arrivals(token);
+        CREATE TABLE IF NOT EXISTS reply_log(
+          id INTEGER PRIMARY KEY,ref INTEGER NOT NULL REFERENCES comments(id),ts TEXT NOT NULL,
+          phase TEXT NOT NULL,operator TEXT NOT NULL,note TEXT NOT NULL,content TEXT NOT NULL,evidence INTEGER);
+        CREATE INDEX IF NOT EXISTS by_reply ON reply_log(ref,id);
         CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, ts TEXT,label TEXT,added INT,duplicate INT,skipped INT);
         """)
         self.books=None
@@ -116,12 +158,140 @@ class Desk:
         return file
     def event(self,key,action,detail=''):
         self.conn.execute('INSERT INTO history(ref,ts,event,detail) VALUES (?,?,?,?)',(key,now(),action,detail))
-    def ingest(self,raw,defaults,source='文件',official=False,preserve=False):
+    def intake(self,token,source):
+        """One acquisition can span many pages, works, and SQL batches."""
+        self.conn.execute('INSERT OR IGNORE INTO intake(token,ts,source) VALUES(?,?,?)',(token,now(),source))
+
+    def last_intake(self):
+        db=self.conn
+        run=db.execute('SELECT token,ts,source FROM intake ORDER BY rowid DESC LIMIT 1').fetchone()
+        if run:
+            return dict(run),{r[0] for r in db.execute('SELECT ref FROM arrivals WHERE token=?',(run['token'],))}
+        # 0.4 had no row/run join. Only show a legacy run when its boundaries
+        # and new-row count can be reconciled without updating old comments.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='latest_runs'").fetchone():
+            last=db.execute('SELECT report FROM latest_runs ORDER BY rowid DESC LIMIT 1').fetchone()
+            if last:
+                j=json.loads(last[0])
+                if j.get('finishedAt') and j.get('published') and j.get('item'):
+                    ids={x[0] for x in db.execute("""SELECT id FROM comments WHERE account='抖音网页'
+                        AND vid=? AND source='抖音浏览器' AND received BETWEEN ? AND ?""",
+                        (j['item'],j['startedAt'],j['finishedAt']))}
+                    if len(ids)==j.get('added'):
+                        return dict(ts=j['startedAt'],source='旧版抖音记录',token='legacy'),ids
+        return {},set()
+
+    def record_reply(self,idx,phase,operator,note='',content='',evidence=None):
+        self.conn.execute("""INSERT INTO reply_log(ref,ts,phase,operator,note,content,evidence)
+            VALUES(?,?,?,?,?,?,?)""",(idx,now(),phase,operator,note,content,evidence))
+        self.cache=None
+
+    def last_action(self,idx):
+        row=self.conn.execute("SELECT * FROM reply_log WHERE ref=? ORDER BY id DESC LIMIT 1",(idx,)).fetchone()
+        return dict(row) if row else {}
+
+    def guard_review(self,idx,reason,evidence=None):
+        action=self.last_action(idx)
+        if self.get(idx)['state']!='待回复' or action.get('phase') in ('已回复','无需回复','待核对'):return
+        self.record_reply(idx,'待核对','系统',reason,evidence=evidence)
+
+    def author_signal(self,ref,floor):
+        """A thread can contain several customers. Never infer a target from a nickname."""
+        author=self.get(ref)
+        group=rows(self.conn,"""SELECT id,cid,parent,body,uid,state,tags FROM comments
+            WHERE account=? AND vid=? AND (cid=? OR parent=?) AND tags!='8'""",
+            author['account'],author['vid'],author['parent'],author['parent'])
+        if not group:return
+        only=group[0]
+        if (len(group)!=1 or only['parent'] or not author['cid'] or
+                any(k.startswith('web-') for k in (author['cid'],author['parent'])) or
+                re.match(r'^\s*(?:回复\s*)?@',author['body'])):
+            for r in group:
+                self.guard_review(r['id'],'同楼已有作者回复，需核实回复对象。',ref)
+            return
+        idx=only['id']
+        if only['state'] not in ('待回复','回复中','待核对') or self.last_action(idx).get('phase')=='已回复':return
+        if self.last_action(idx).get('phase')=='待核对' and only['state']=='待回复':return
+        self.record_reply(idx,'已回复','作品作者','已识别作者回复 · A%05d'%ref,author['body'],ref)
+        # Only initialise the original state on a newly inserted parent.
+        # For prior rows the log supplies the effective state without rewriting them.
+        if idx>floor:
+            self.conn.execute("UPDATE comments SET state='已回复' WHERE id=?",(idx,))
+
+    def flow(self,r,record,legacy=False):
+        phase=record.get('phase') or r['state']
+        if r['receipt'] or r['state']=='已回复':phase='已回复'
+        elif r['tags']=='8':phase='作者回复'
+        elif r['state']=='已归档' or phase=='已归档':phase='无需回复'
+        elif legacy and not record and phase=='待回复':phase='待核对'
+        if phase=='待回复' and r['draft']:phase='已生成草稿'
+        r['phase']=phase
+        r['canReply']=phase in ('待回复','已生成草稿') and r['kb']!='skip'
+        r['revision']=record.get('id',0)
+        r['inquiry'],r['buy'],r['custom']=demands(r)
+        r['note']=record.get('note','') or ('旧记录中有作者回复，需核实对象。' if legacy and not record and phase=='待核对' else '')
+
+    def legacy_authors(self):
+        return {x[0] for x in self.conn.execute("""SELECT c.id FROM comments c JOIN comments r
+            ON c.account=r.account AND c.vid=r.vid AND r.parent=c.cid
+            WHERE c.cid<>'' AND c.state='待回复' AND r.tags='8'""")}
+
+    def handle_reply(self,p):
+        idx=int(p['id'])
+        action=p.get('action')
+        operator=clean(p.get('operator'))
+        note=clean(p.get('note'))
+        content=clean(p.get('content'))
+        must(0<len(operator)<=60 and len(note)<=600 and len(content)<=3000,'请填写处理人，备注最多 600 字，正文最多 3000 字。')
+        with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            r=self.detail(idx)
+            must(p.get('signature')==r['signature'] and p.get('revision')==r['revision'] and
+                 p.get('phase')==r['phase'] and p.get('draft')==r['draft'],'状态或草稿已变，请刷新核对。')
+            must(r['tags']!='8','作者回复仅用于上下文。')
+            pending=r['phase'] in ('待回复','已生成草稿')
+            checking=r['phase'] in ('回复中','待核对')
+            if action=='claim':
+                must(r['canReply'] and r['approved'] and r['basis']==p.get('basis'),'请先审核草稿，并检查是否已处理。')
+                phase='回复中'
+                content=r['draft']
+            elif action=='done':
+                must((pending or checking) and content and p.get('confirmed') is True,'请核实平台已回复并填写实际回复内容。')
+                phase='已回复'
+            elif action=='uncertain':
+                must(r['phase']=='回复中','只有已开始回复的评论能转为待核对。')
+                phase='待核对'
+                content=r['draft']
+            elif action=='release':
+                must((checking or r['phase']=='无需回复') and not r['receipt'] and note and
+                     p.get('confirmed') is True,'请确认平台没有回复，并填写解除原因。')
+                phase='待回复'
+                content=''
+            elif action=='skip':
+                must(pending,'已处理或需核对的评论不能直接跳过。')
+                phase='无需回复'
+                content=''
+            elif action=='note':
+                must(note,'请填写备注。')
+                phase=r['phase'] if r['phase']!='已生成草稿' else '待回复'
+                content=''
+            else:raise ValueError('未知回复操作。')
+            if action!='note':
+                self.conn.execute('UPDATE comments SET state=?,edited=? WHERE id=?',
+                    ('已归档' if phase=='无需回复' else phase,now(),idx))
+            self.record_reply(idx,phase,operator,note,content)
+            self.event(idx,'添加备注' if action=='note' else phase,operator+' · '+(note or content))
+        return self.detail(idx)
+
+    def ingest(self,raw,defaults,source='文件',official=False,run=None):
         db=self.conn;added=dups=bad=0
         samples=[(x[0],int(x[1].split(',')[0])) for x in db.execute('SELECT body,tags FROM comments WHERE modified=1 ORDER BY edited DESC LIMIT 150') if not x[1].startswith('8')]
         moment=now()
-        floor=db.execute('SELECT coalesce(max(id),0) FROM comments').fetchone()[0] if preserve else 0
+        run=run or secrets.token_hex(16)
+        evidence=[]
         with db:
+            self.intake(run,source)
+            floor=db.execute('SELECT coalesce(max(id),0) FROM comments').fetchone()[0]
             for x in raw:
                 x={k:clean(v) for k,v in x.items()}
                 body=x.get('body','')
@@ -139,19 +309,23 @@ class Desk:
                 sig=digest([bool(official),account,vid,cid] if cid else [False,account,vid,parent,uid or name,body,pub])
                 try:likes=int(float(x.get('likes',0)))
                 except (ValueError,OverflowError):likes=0
-                old=db.execute('SELECT id,body,uid FROM comments WHERE signature=?',(sig,)).fetchone()
+                old=db.execute('SELECT id,body,uid,parent FROM comments WHERE signature=?',(sig,)).fetchone()
                 if old:
-                    if old['body']!=body or (uid and old['uid'] and old['uid']!=uid):bad+=1;continue
-                    db.execute("UPDATE comments SET likes=max(likes,?),url=coalesce(nullif(url,''),?),title=coalesce(nullif(title,''),?) WHERE id=?",(likes,url,title,old['id']))
+                    if old['body']!=body or old['parent']!=parent or (uid and old['uid'] and old['uid']!=uid):
+                        self.guard_review(old['id'],'评论标识相同，但作者、正文或回复归属冲突。')
+                        bad+=1;continue
+                    # Duplicates are read-only, including title, URL and like count.
                     dups+=1;continue
                 mine=x.get('mine','').lower() in ('1','是','true') or (official and account==uid)
                 tags,score,reason=classify(body,samples,mine)
-                db.execute('''INSERT INTO comments(signature,source,account,vid,title,url,cid,parent,uid,name,body,likes,published,received,tags,score,reason,state)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(sig,source,account,vid,title,url,cid,parent,uid,name,body,likes,pub,moment,','.join(map(str,tags)),score,reason,'已归档' if mine or 7 in tags else '待回复'))
+                idx=db.execute('''INSERT INTO comments(signature,source,account,vid,title,url,cid,parent,uid,name,body,likes,published,received,tags,score,reason,state)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(sig,source,account,vid,title,url,cid,parent,uid,name,body,likes,pub,moment,','.join(map(str,tags)),score,reason,'已归档' if mine or 7 in tags else '待回复')).lastrowid
+                db.execute('INSERT INTO arrivals VALUES(?,?)',(idx,run))
+                if mine and parent:evidence.append(idx)
+                elif not mine and (cid.startswith('web-') or (not cid and not self.demo)):
+                    self.guard_review(idx,'缺少稳定评论编号，按内容近似去重，请核对身份。')
                 added+=1
-            if added:
-                db.execute("""UPDATE comments AS c SET state='已回复',edited=? WHERE c.id>? AND state='待回复' AND cid<>'' AND
-                 EXISTS (SELECT 1 FROM comments r WHERE r.account=c.account AND r.vid=c.vid AND r.parent=c.cid AND r.tags='8')""",(moment,floor))
+            for ref in evidence:self.author_signal(ref,floor)
             db.execute('INSERT INTO batches(ts,label,added,duplicate,skipped) VALUES(?,?,?,?,?)',(moment,source,added,dups,bad))
         self.cache=None
         return dict(added=added,duplicate=dups,skipped=bad)
@@ -239,7 +413,7 @@ class Desk:
             return idx
         if op in ('kb.plan','kb.batch'):
             found=self.filtered(p)[0]
-            targets=[r for r in found if r['state']=='待回复' and r['kb']=='match' and not r['hasDraft']]
+            targets=[r for r in found if r['canReply'] and r['kb']=='match' and not r['hasDraft']]
             token=digest([(r['id'],r['basis']) for r in targets])
             by_id={e['id']:e for e in entries}
             if op=='kb.plan':
@@ -256,10 +430,9 @@ class Desk:
         row=self.detail(idx)
         must(p.get('signature')==row['signature'] and p.get('draft')==row['draft'] and p.get('basis')==row['basis'],
              '评论、草稿或知识已变化，请刷新后核对。')
+        must(row['canReply'] and row['revision']==p.get('revision',0),'当前评论已处理、锁定或需要核对，不可重复回复。')
         if op=='kb.copy':
-            must(row['draft'] and not row['stale'],'原知识已更改，请重新生成或核对后审核通过。')
-            return row['draft']
-        must(row['state']=='待回复' and row['kb']!='skip','只能为待回复的用户评论准备回复。')
+            return self.handle_reply(dict(p,action='claim',operator=p.get('operator') or '人工'))['draft']
         with self.conn:
             if op=='kb.generate':
                 must(row['kb']=='match','没有唯一可用的答案，请先核实知识。')
@@ -290,11 +463,15 @@ class Desk:
         row['history']=rows(self.conn,'SELECT ts,event,detail FROM history WHERE ref=? ORDER BY id DESC LIMIT 10',row['id'])
         mark=self.conn.execute('SELECT basis,checked FROM draft_review WHERE ref=?',(row['id'],)).fetchone()
         row.update(self.annotated(row,dict(mark) if mark else None))
+        row['log']=rows(self.conn,'SELECT * FROM reply_log WHERE ref=? ORDER BY id DESC',row['id'])
+        legacy=row['cid'] and self.conn.execute("SELECT 1 FROM comments WHERE account=? AND vid=? AND parent=? AND tags='8' LIMIT 1",
+              (row['account'],row['vid'],row['cid'])).fetchone()
+        self.flow(row,row['log'][0] if row['log'] else {},legacy)
         row['scope']=work_key(row)
         row['choices']=self.match(row)[1]
         row['suggestion']=row['choices'][0]['answer'] if row['kb']=='match' else ''
         row['template']=draft(list(map(int,row['tags'].split(','))),row['body'])
-        row['ready']=bool(self.session and row['source']=='抖音授权' and row['account']==self.session[0] and row['cid'] and not row['receipt'] and row['state']=='待回复' and row['tags']!='8')
+        row['ready']=bool(self.session and row['source']=='抖音授权' and row['account']==self.session[0] and row['cid'] and not row['receipt'] and row['canReply'])
         row['related']=[]
         if row['uid']:
             row['related']=rows(self.conn,'SELECT id,body,state FROM comments WHERE uid=? AND account=? AND id<>? ORDER BY id DESC LIMIT 8',row['uid'],row['account'],row['id'])
@@ -304,12 +481,23 @@ class Desk:
             row['thread']=rows(self.conn,'SELECT id,name,body FROM comments WHERE account=? AND vid=? AND id<>? AND (cid=? OR parent=?) ORDER BY id LIMIT 25',row['account'],row['vid'],row['id'],pid,pid)
         return row
     def filtered(self,p):
+        if self.cache is not None and self.read_version!=self.conn.execute('PRAGMA data_version').fetchone()[0]:
+            self.cache=self.books=None
         if self.cache is None:
-            self.cache=rows(self.conn,'SELECT id,name,body,tags,state,title,vid,cid,published,received,score,likes,uid,account,edited,reason,url,draft FROM comments')
+            self.read_version=self.conn.execute('PRAGMA data_version').fetchone()[0]
+            self.cache=rows(self.conn,'SELECT id,name,body,tags,state,title,vid,cid,published,received,score,likes,uid,account,edited,reason,url,draft,modified,receipt FROM comments')
             count=Counter((r['account'],r['uid']) for r in self.cache if r['uid'])
             marks={m['ref']:m for m in rows(self.conn,'SELECT * FROM draft_review')}
+            self.recent,fresh=self.last_intake()
+            actions={m['ref']:m for m in rows(self.conn,'SELECT id,ref,phase,note FROM reply_log WHERE id IN (SELECT max(id) FROM reply_log GROUP BY ref)')}
+            legacy=self.legacy_authors()
+            self.totals=Counter()
             for r in self.cache:
                 r.update(self.annotated(r,marks.get(r['id'])))
+                self.flow(r,actions.get(r['id'],{}),r['id'] in legacy)
+                r['fresh']=r['id'] in fresh
+                r['lanes']=list(lanes(r))
+                self.totals.update(r['lanes'])
                 r['code']='A%05d'%r['id']
                 r['multi']=count[(r['account'],r['uid'])]>1 if r['uid'] else False
                 r['text']=norm(' '.join([r['name'],r['title'],r['body'],r['code'],r['cid']]))
@@ -327,7 +515,9 @@ class Desk:
         for r in self.cache:
             if not kb_filter(r,p.get('knowledge','')):continue
             if exact_code and r['id']!=int(exact_code[1]):continue
-            if state and r['state']!=state:continue
+            if p.get('lane') and p['lane'] not in r['lanes']:continue
+            if state and r['phase']!={'已归档':'无需回复'}.get(state,state):
+                if not (status=='待回复' and not p.get('state') and r['canReply']):continue
             if p.get('video') and p['video']!=r['vid']:continue
             if days and (r['published'] or r['received'])[:10]<limit:continue
             if repeat and not r['multi']:continue
@@ -338,16 +528,16 @@ class Desk:
             for t in group:bucket[t]+=1
             if tag!='' and int(tag) not in group:continue
             out.append(r)
-            if r['state']=='待回复':pending+=1
+            if r['canReply']:pending+=1
         order=p.get('order')
         out.sort(key=lambda r:(r['score'] if order=='score' else r['likes'] if order=='likes' else 0,r['published'] or r['received'],r['id']),reverse=True)
         return out,bucket,pending,filtered
     def listpage(self,p):
         out,bucket,pending,filtered=self.filtered(p)
         start=max(0,min(int(p.get('start',0)),max(0,(len(out)-1)//60*60)))
-        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated')} for r in out[start:start+60]]
+        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply')} for r in out[start:start+60]]
         vids={r['vid']:r['title'] or r['vid'] for r in self.cache if r['vid']}
-        return dict(knowledgeCount=len(self.knowledge()),items=items,total=len(out),filtered=filtered,all=len(self.cache),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
+        return dict(totals=dict(self.totals),intake=self.recent,knowledgeCount=len(self.knowledge()),items=items,total=len(out),filtered=filtered,all=len(self.cache),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
     def export(self,p,template=False):
         dest=self.root/'导出';dest.mkdir(exist_ok=True)
         fp=dest/(('评论导入模板' if template else '筛选结果')+'-'+stamp()+'.csv')
@@ -362,15 +552,20 @@ class Desk:
                 a=self.filtered(p)[0]
                 for s in a:
                     r=self.get(s['id']);vals=[r[k] for k in ['name','body','published','cid','title','url','vid','uid','parent','likes','account']]
-                    w.writerow(list(map(safe,vals+['、'.join(LABELS[int(t)] for t in r['tags'].split(',')),r['state'],r['draft'],s['code']])))
+                    w.writerow(list(map(safe,vals+['、'.join(LABELS[int(t)] for t in r['tags'].split(',')),s['phase'],r['draft'],s['code']])))
         return fp
 
     def change(self,op,p):
-        idx=p['id'];row=self.get(idx);db=self.conn
+        idx=p['id'];row=self.detail(idx);db=self.conn
         must(row['signature']==p['signature'],'当前选择已变化。')
         text=clean(p.get('draft'))
         must(len(text)<=3000,'草稿不能超过 3000 字。')
         with db:
+            if op in ('state','send','save','tag'):
+                db.execute('BEGIN IMMEDIATE')
+                row=self.detail(idx)
+                must(row['signature']==p['signature'] and row['revision']==p.get('revision',0),'处理记录已变化，请刷新。')
+                if op!='tag':must(row['canReply'],'已处理、锁定或待核对的评论不能再次操作。')
             if op=='tag':
                 tags=sorted(set(int(t) for t in p['tags']))
                 must(tags and all(0<=v<8 for v in tags) and row['tags']!='8','请选择分类。')
@@ -378,10 +573,11 @@ class Desk:
                 self.event(idx,'调整分类','、'.join(LABELS[t] for t in tags))
             if op=='state':
                 must(row['tags']!='8','作者回复仅用于上下文。')
-                state=p['state'];must(state in ('待回复','已回复','已归档'),'未知状态。')
+                state=p['state'];must(state in ('已回复','已归档'),'请先核实回复结果。')
+                self.record_reply(idx,'已回复' if state=='已回复' else '无需回复','人工','手动标记',text if state=='已回复' else '')
                 db.execute('UPDATE comments SET state=?,edited=? WHERE id=?',(state,now(),idx))
                 self.event(idx,'手动标记'+state,text if state=='已回复' else '')
-            if op in ('save','state','tag','send'):
+            if op in ('save','state','send') or (op=='tag' and row['canReply']):
                 if row['draft']!=text:
                     if not text:db.execute('DELETE FROM draft_review WHERE ref=?',(idx,))
                     else:db.execute("UPDATE draft_review SET checked='' WHERE ref=?",(idx,))
@@ -390,8 +586,10 @@ class Desk:
             if op=='send':
                 checked=self.detail(idx)
                 must(not checked['stale'],'原知识已变化，需重新审核。')
-                must(checked['ready'] and text and p.get('confirm')==row['cid'],'无法发送，需有效授权、可定位的原评论和逐条确认。')
+                must(checked['ready'] and text and p.get('confirm')==row['cid'] and checked['approved'] and
+                     checked['basis']==p.get('basis'),'无法发送，需有效授权、可定位的原评论和逐条确认。')
                 db.execute("UPDATE comments SET state='待核对',edited=? WHERE id=?",(now(),idx))
+                self.record_reply(idx,'待核对',clean(p.get('operator'))[:60] or '人工','已请求发送，需核对平台回执',text)
                 self.event(idx,'已请求发送，需核对平台回执',text)
         self.cache=None
         if op=='send':
@@ -399,6 +597,7 @@ class Desk:
             except Exception:raise ValueError('未能确认发送结果。请先在抖音核实，系统不会自动重发。') from None
             with db:
                 db.execute("UPDATE comments SET state='已回复',receipt=?,edited=? WHERE id=?",(receipt,now(),idx))
+                self.record_reply(idx,'已回复',clean(p.get('operator'))[:60] or '人工','平台回执 '+str(receipt),text)
                 self.event(idx,'平台已受理',text)
         return self.detail(idx)
     def sync(self,p):
@@ -406,10 +605,10 @@ class Desk:
         info=[clean(p.get(k)) for k in ('openid','item','token')]
         account,item,token=info
         if not token and self.session and self.session[0]==account:token=self.session[1]
-        totals=Counter();self.session=None
+        totals=Counter();self.session=None;run=secrets.token_hex(16)
         def put(batch,pid):
             vals=[dict(normal(x),parent=pid) for x in batch]
-            totals.update(self.ingest(vals,dict(account=account,item=item,title=p.get('title'),url=p.get('url')),'抖音授权',True))
+            totals.update(self.ingest(vals,dict(account=account,item=item,title=p.get('title'),url=p.get('url')),'抖音授权',True,run=run))
         try:
             connect.fetch(account,item,token,p.get('replies'),put)
             self.session=(account,token)
@@ -421,6 +620,7 @@ class Desk:
         if op.startswith('kb.'):return self.kb_call(op,p)
         if op.startswith(('web.','latest.')):return self.web.call(self,op,p)
         if op in ('sync','upgrade') and self.web.busy():raise ValueError('请先结束浏览器任务。')
+        if op=='reply.record':return self.handle_reply(p)
         if op=='list':return self.listpage(p)
         if op=='detail':return self.detail(p['id'])
         if op=='sync':return self.sync(p)
@@ -449,7 +649,7 @@ class Desk:
                 for x in found:
                     tags=list(map(int,x['tags'].split(',')))
                     val=draft(tags,x['body'])
-                    if val and x['state']=='待回复':
+                    if val and x['canReply']:
                         total+=self.conn.execute("UPDATE comments SET draft=? WHERE id=? AND draft=''",(val,x['id'])).rowcount
             self.cache=None
             return total

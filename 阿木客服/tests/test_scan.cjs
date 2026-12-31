@@ -53,6 +53,10 @@ assert.equal(t.total,6)
 assert.equal(t.invalid,0)
 assert.deepEqual(t.groups,[key(1),key(2)])
 assert.deepEqual(clicks,[])
+const cached=scan({known:[key(1).slice(3)]})
+assert.deepEqual(cached.rows[0],{key:key(1),parent:'',uid:'u',known:true})
+assert.equal(cached.rows[1].body,'模拟评论2')
+assert.deepEqual(cached.groups,[key(1),key(2)])
 const target={skip:0,target:key(2)}
 assert.equal(scan({...target,cooldown:true}).attempt,undefined)
 blocked=true

@@ -45,11 +45,14 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(self.desk.detail(1)['thread'][0]['body'],'好的')
         self.assertEqual(self.desk.detail(1)['state'],'已回复')
         self.assertFalse(self.desk.detail(1)['ready'])
-        self.desk.call('save',dict(self.desk.detail(1),draft='保留'))
+        with self.assertRaises(ValueError):
+            self.desk.call('save',dict(self.desk.detail(1),draft='不能改已回复草稿'))
         new=Job(work_url(D),'builtin')
         new.accept(self.desk,event)
         self.assertEqual(new.stats['duplicate'],2)
-        self.assertEqual(self.desk.detail(1)['draft'],'保留')
+        self.assertEqual(self.desk.detail(1)['draft'],'')
+        self.assertEqual(self.desk.detail(1)['phase'],'已回复')
+        self.assertEqual(len(self.desk.detail(1)['log']),1)
 
     def test_other_site(self):
         self.j.ingest(self.desk,[row(1)])

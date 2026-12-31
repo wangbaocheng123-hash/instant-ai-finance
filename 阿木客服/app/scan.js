@@ -50,6 +50,7 @@ function amuScan(job, state) {
   const sel = dy ? '[data-e2e="comment-item"]' : '.comment-item'
   const nodes = all(root,sel).filter(shown)
   const keys = new Map(), rows = [], counts = new Map()
+  const knownIds = new Set(state.known || [])
   let invalid = 0
   function content(el) {
     if (!el) return ''
@@ -63,13 +64,6 @@ function amuScan(job, state) {
   for (const el of nodes) {
     const info = at(el,dy ? '.comment-item-info-wrap' : '.author-wrapper, .author')
     const author = info?.querySelector(dy ? 'a[href*="/user/"]' : 'a[href*="/user/profile/"], .name')
-    const name = (txt(author) || content(author)).replace(/\s+作者$/,'') || (author?.getAttribute('href')?'昵称未显示':'')
-    const cell = dy ? info?.nextElementSibling : at(el,'.content')
-    const stats = at(el,dy ? '.comment-item-stats-container' : '.interactions, .info')
-    if (!name || !cell || cell.contains(stats) || cell.matches('button,[role="button"]') ||
-        (dy && (!stats || !cell.nextElementSibling || cell.nextElementSibling.contains(stats)))) {invalid++;continue}
-    const body = content(cell)
-    if (!body || body.length>12000) {invalid++;continue}
     const uid = author?.getAttribute('href')?.split('/user/').pop()?.replace(/^profile\//,'').split(/[/?#]/)[0] || ''
     const nativeId = (el.getAttribute('data-comment-id') || el.getAttribute('data-cid') ||
       (dy && info.querySelector('[data-e2e="video-comment-more"] [id^="tooltip_"]')?.id.match(/^tooltip_(\d{15,24})$/)?.[1]) ||
@@ -81,6 +75,21 @@ function amuScan(job, state) {
     }
     if (parentNode && !keys.has(parentNode)) {invalid++;continue}
     const parent = keys.get(parentNode) || ''
+    // Keep the thread anchor for newly added children. On a recognised ID
+    // do not extract or transmit its comment body, timestamp or like count.
+    if(nativeId && knownIds.has(nativeId)){
+      const key='id:'+nativeId
+      keys.set(el,key)
+      rows.push({key,parent,uid,known:true})
+      continue
+    }
+    const name = (txt(author) || content(author)).replace(/\s+作者$/,'') || (author?.getAttribute('href')?'昵称未显示':'')
+    const cell = dy ? info?.nextElementSibling : at(el,'.content')
+    const stats = at(el,dy ? '.comment-item-stats-container' : '.interactions, .info')
+    if (!name || !cell || cell.contains(stats) || cell.matches('button,[role="button"]') ||
+        (dy && (!stats || !cell.nextElementSibling || cell.nextElementSibling.contains(stats)))) {invalid++;continue}
+    const body = content(cell)
+    if (!body || body.length>12000) {invalid++;continue}
     // Relative timestamps and likes change between two runs. Keep only the
     // identity, content and occurrence within this thread in the fallback key.
     const base = JSON.stringify([parent,uid||name,body])
