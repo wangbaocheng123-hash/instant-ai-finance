@@ -54,6 +54,8 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.d.ingest(r,{'account':'a'})['duplicate'],1)
         self.assertEqual(self.d.get(1)['draft'],'留下草稿')
         self.assertEqual(self.d.get(1)['state'],'已回复')
+        self.assertEqual(self.d.detail(1)['proof'],'人工确认')
+        self.assertEqual(self.d.listpage({'lane':'done'})['total'],1)
         self.assertEqual(self.d.listpage({'state':'待回复'})['total'],2)
         self.assertEqual(self.d.call('batch',{}),2)
         self.assertEqual(self.d.call('batch',{}),0)
@@ -73,7 +75,11 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(safeurl('分享 https://www.douyin.com/video/12345?test=1'),'https://www.douyin.com/video/12345')
     def test_threads(self):
         self.d.ingest([dict(cid='a',body='怎么买？'),dict(cid='b',parent='a',body='请看下方',mine='是')],{'title':'视频'})
-        self.assertEqual(self.d.detail(1)['state'],'已回复')
+        review=self.d.detail(1)
+        self.assertEqual((review['phase'],review['proof']),('待核对','检测到作者回复'))
+        self.assertFalse(review['canReply'])
+        self.assertEqual(self.d.listpage({'lane':'done'})['total'],0)
+        self.assertEqual(self.d.listpage({'lane':'verify'})['total'],1)
         self.assertEqual(self.d.detail(1)['thread'][0]['id'],2)
     def test_official_envelope(self):
         from unittest.mock import MagicMock
@@ -120,6 +126,8 @@ class DeskTests(unittest.TestCase):
         with patch.object(connect,'reply',return_value='ok') as send:
             self.d.call('send',dict(a,draft='您好',confirm='q'))
             self.assertFalse(self.d.detail(1)['ready'])
+            self.assertEqual(self.d.detail(1)['proof'],'平台回执')
+            self.assertEqual(self.d.listpage({'lane':'done'})['total'],1)
             with self.assertRaises(ValueError):self.d.call('send',dict(a,draft='您好',confirm='q'))
             self.assertEqual(send.call_count,1)
             send.assert_called_with('one','item','temp','q','您好')
@@ -132,6 +140,7 @@ class DeskTests(unittest.TestCase):
         with patch.object(connect,'reply',side_effect=TimeoutError()):
             with self.assertRaises(ValueError):self.d.call('send',dict(a,confirm='t'))
         self.assertEqual(self.d.detail(1)['state'],'待核对')
+        self.assertEqual(self.d.listpage({'lane':'done'})['total'],0)
         self.assertFalse(self.d.detail(1)['ready'])
     def test_ocr(self):
         self.assertEqual(ocrlines(['小张','这个多少钱','2小时前','小周','想定制','昨天']), '小张：这个多少钱\n小周：想定制')

@@ -2,7 +2,7 @@
 import base64, csv, io, json, re, zipfile
 from datetime import datetime, timedelta
 from xml.etree import ElementTree as ET
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 NAMES={
     'name':'昵称 用户昵称 用户名 评论人 评论者 客户 粉丝昵称 姓名 author_name name nickname nick_name author user_name',
@@ -12,7 +12,8 @@ NAMES={
     'parent':'父评论ID 回复目标评论ID 父评论编号 parent_id parent_source_comment_id parent_comment_id reply_to_comment_id',
     'title':'作品 作品名称 作品标题 视频 视频名称 视频标题 title video_title caption',
     'url':'作品链接 视频链接 视频地址 分享链接 来源 链接 url video_url share_url aweme_url',
-    'vid':'作品ID 视频ID aweme_id video_id item_id vid',
+    'vid':'作品ID 视频ID 作品编号 视频编号 笔记ID aweme_id video_id note_id item_id vid',
+    'platform':'平台 平台名称 所属平台 来源平台 platform platform_name',
     'account':'所属账号 账号 抖音号 运营账号 博主 account account_name',
     'published':'时间 评论时间 发布时间 发表时间 日期 published_at created_at create_time time date',
     'likes':'点赞数 点赞 获赞 点赞量 like_count likes digg_count',
@@ -32,20 +33,136 @@ def normal(row):
     if row.get('kind') in ['author','author_comment','author_reply']:out['mine']='1'
     return out
 
+PLATFORMS={'dy':'抖音','xhs':'小红书','wxv':'视频号','bili':'哔哩哔哩','other':'未归类'}
+_PLAT_NAMES={alias:k for k,v in PLATFORMS.items() for alias in (k,v)}
+_PLAT_NAMES.update({'douyin':'dy','xiaohongshu':'xhs','微信视频号':'wxv','b站':'bili','bilibili':'bili'})
+_SOURCES={label+suffix:k for k,label in PLATFORMS.items() for suffix in ('','浏览器','授权','导入')}
+_PREFIX=re.compile(r'^(dy|xhs|wxv|bili):(.+)$')
+_BVID=re.compile(r'BV[A-Za-z0-9]{10}|av[0-9]{1,24}')
+_DY_HOSTS=('www.douyin.com','m.douyin.com','creator.douyin.com','v.douyin.com')
+
+def _text(x):
+    return '' if x is None else str(x).strip()
+
+def _link(value):
+    """Return platform, work ID, and an allowlisted public URL. Never resolve redirects."""
+    s=_text(value)
+    if len(s)>4096 or '\\' in s or s.count('://')!=1:return None
+    m=re.search(r'(?:^|[\s，。；、“”])(?P<link>https://[^\s，。；、“”]+)',s)
+    if not m:return None
+    try:
+        u=urlsplit(m['link'])
+        host=u.hostname
+        if not host or u.netloc.lower()!=host or not host.isascii():return None
+        params=parse_qs(u.query,keep_blank_values=True,max_num_fields=128)
+    except ValueError:return None
+    if host in _DY_HOSTS:
+        if host=='v.douyin.com':
+            if re.fullmatch(r'/[A-Za-z0-9_-]{1,100}/?',u.path):return 'dy','','https://'+host+u.path
+            return None
+        detail=re.fullmatch(r'/(?:share/)?(video|note)/([0-9]{5,24})/?',u.path)
+        if detail:
+            kind,item=detail.groups()
+            if 'modal_id' in params and params['modal_id']!=[item]:return None
+        elif len(params.get('modal_id',[]))==1 and re.fullmatch(r'[0-9]{5,24}',params['modal_id'][0]):
+            kind,item='video',params['modal_id'][0]
+        else:return None
+        return 'dy',item,'https://www.douyin.com/'+kind+'/'+item
+    if host=='www.xiaohongshu.com':
+        note=re.fullmatch(r'/(?:explore|discovery/item|search_result)/([a-fA-F0-9]{16,32})/?',u.path)
+        if note:return 'xhs',note[1],'https://www.xiaohongshu.com/explore/'+note[1]
+    if host in ('www.bilibili.com','m.bilibili.com','bilibili.com'):
+        video=re.fullmatch(r'/video/([^/]+)/?',u.path)
+        if video and _BVID.fullmatch(video[1]):return 'bili',video[1],'https://www.bilibili.com/video/'+video[1]
+    if host=='channels.weixin.qq.com' and u.path.rstrip('/')=='/web/pages/feed':
+        keys=[k for k in ('objectId','feedId') if k in params]
+        if len(keys)==1 and len(params[keys[0]])==1:
+            item=params[keys[0]][0]
+            if re.fullmatch(r'[0-9]{1,24}',item):
+                return 'wxv',item,'https://channels.weixin.qq.com/web/pages/feed?'+keys[0]+'='+item
+    return None
+
 def safeurl(value):
-    if 'xiaohongshu.com' in str(value) or '/note/' in str(value):
-        from browser import work_url
-        try:return work_url(str(value).strip())['canonical']
-        except ValueError:return ''
-    m=re.search(r'https://[a-zA-Z0-9.-]+\.douyin\.com(?:/[^\s，。；、“”]*)?',str(value).strip())
-    if not m:return ''
-    link=m.group(0)
-    if '\\' in link or len(link)>2000:return ''
-    u=urlsplit(link)
-    if u.hostname not in ('www.douyin.com','v.douyin.com','creator.douyin.com','m.douyin.com'):return ''
-    v=re.search(r'(?:/video/|modal_id=)(\d+)',link)
-    if v:return 'https://www.douyin.com/video/'+v.group(1)
-    return 'https://'+u.hostname+(u.path or '/')
+    info=_link(value)
+    return info[2] if info else ''
+
+def platform_of(row):
+    """Read old records without rewriting their identifiers or signatures."""
+    vid=_text(row.get('vid'))
+    prefix=_PREFIX.fullmatch(vid)
+    if prefix:return prefix[1]
+    source=_SOURCES.get(_text(row.get('source')))
+    if source:return source
+    for value in (row.get('url'),vid if vid.startswith('https://') else ''):
+        if value:
+            info=_link(value)
+            if info:return info[0]
+    return _PLAT_NAMES.get(_text(row.get('platform')).lower(),'other')
+
+def import_scope(row,defaults):
+    """Validate one manual row against its import defaults. Return (vid, url)."""
+    title=_text(row.get('title')) or _text(defaults.get('title'))
+    platforms=set()
+    ids=set()
+    urls=[]
+    for obj in (row,defaults):
+        raw=_text(obj.get('platform')).lower()
+        if raw and raw not in ('all','auto','全部平台','自动识别'):
+            if raw not in _PLAT_NAMES:raise ValueError('无法识别平台，请核对平台列。')
+            platforms.add(_PLAT_NAMES[raw])
+    explicit=bool(platforms)
+    tagged=False
+    labels=set()
+    def add_link(value):
+        info=_link(value)
+        if not info:raise ValueError('请核对作品链接。不支持的链接可留空，并手动填写平台和作品编号。')
+        k,item,url=info
+        if not item:raise ValueError('请先打开短链接，复制作品完整网址，或留空并手动填写作品编号。')
+        platforms.add(k)
+        ids.add(item)
+        urls.append(url)
+    for obj in (row,defaults):
+        link=_text(obj.get('url'))
+        if link:add_link(link)
+    for raw in (_text(row.get('vid')),_text(defaults.get('item'))):
+        if not raw:continue
+        if raw.startswith('https://'):
+            add_link(raw)
+            continue
+        prefix=_PREFIX.fullmatch(raw)
+        if prefix:
+            tagged=True
+            platforms.add(prefix[1])
+            raw=prefix[2]
+            if raw.startswith('~'):
+                labels.add(raw[1:])
+                continue
+        elif raw==title:continue
+        ids.add(raw)
+    if len(platforms)>1:raise ValueError('平台、编号前缀或作品链接不一致，请核对。')
+    if len(ids)>1 or len(set(urls))>1 or len(labels)>1 or (labels and ids):
+        raise ValueError('导入行与所选作品编号或链接不一致，请核对。')
+    k=next(iter(platforms),'other')
+    item=next(iter(ids),'')
+    url=urls[0] if urls else ''
+    if k=='other':
+        if '://' in item:raise ValueError('请填写作品编号，链接需使用支持的平台网址。')
+        return item or title,''
+    if not item:
+        # Local-only group. Never treat a title or an empty label as a knowledge scope.
+        return k+':~'+next(iter(labels),title),''
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,160}',item):
+        raise ValueError('请填写有效的作品编号，或使用对应平台的完整作品链接。')
+    if not tagged and not explicit and url and k in ('dy','xhs'):
+        # Pre-0.6 CSV files had no platform column. Preserve the old signature.
+        old=_text(row.get('vid')) or _text(defaults.get('item'))
+        if old.startswith('https://'):return url,url
+        return (item if old or '/video/' in url else url),url
+    if not url:
+        if k=='dy' and re.fullmatch(r'[0-9]{15,22}',item):url='https://www.douyin.com/video/'+item
+        if k=='xhs' and re.fullmatch(r'[a-fA-F0-9]{16,32}',item):url='https://www.xiaohongshu.com/explore/'+item
+        if k=='bili' and _BVID.fullmatch(item):url='https://www.bilibili.com/video/'+item
+    return k+':'+item,url
 
 def date_text(x):
     x=str(x or '').strip()
@@ -91,22 +208,32 @@ def table(rows,header_required):
     for r in rows:
         if any(r):yield {k:v for k,v in zip(keys,r) if k and v.strip()}
 
-def jsonrows(obj,parent=''):
+def jsonrows(obj,parent='',context=None):
+    scope=('platform','account','vid','title','url')
     if isinstance(obj,dict):
-        if not normal(obj).get('body'):
+        outer=normal(obj)
+        if not outer.get('body'):
             for key in ['comments','list','rows','data','items','threads']:
                 if isinstance(obj.get(key),(dict,list)):
-                    yield from jsonrows(obj[key],parent);return
+                    inherited=dict(context or {})
+                    inherited.update({k:outer[k] for k in scope if outer.get(k)})
+                    yield from jsonrows(obj[key],parent,inherited);return
             raise ValueError('JSON 中未找到评论内容。')
         obj=[obj]
     if not isinstance(obj,list):raise ValueError('请提供评论列表。')
     for item in obj:
         if not isinstance(item,dict):continue
         objrow=normal(item)
+        for k,v in (context or {}).items():
+            if parent and objrow.get(k) and objrow[k]!=v and k!='title':
+                raise ValueError('楼内回复的平台、所属账号或作品与主评论不一致。')
+            objrow.setdefault(k,v)
         if parent:objrow.setdefault('parent',parent)
         yield objrow
         for k in ['replies','reply_comments','reply_comment']:
-            if isinstance(item.get(k),list):yield from jsonrows(item[k],objrow.get('cid',''))
+            if isinstance(item.get(k),list):
+                inherited={key:objrow[key] for key in scope if objrow.get(key)}
+                yield from jsonrows(item[k],objrow.get('cid',''),inherited)
 
 def parse(text='',filename='',encoded=''):
     ext=filename.rsplit('.',1)[-1].lower()

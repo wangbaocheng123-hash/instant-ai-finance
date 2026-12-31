@@ -259,7 +259,8 @@ class Job:
         if self.platform=='tabs' or not self.spec.get('canonical'):return
         # Only send native IDs for this specific work to the isolated scanner.
         self.prior={r['cid']:r for r in desk.conn.execute("""SELECT cid,parent,uid,name,body FROM comments
-            WHERE account=? AND vid=? AND cid<>'' AND cid NOT LIKE 'web-%'""",
+            WHERE account=? AND row_group(account,vid,source,url)=row_group(account,?,source,url)
+            AND cid<>'' AND cid NOT LIKE 'web-%'""",
             (PLATFORMS[self.platform]+'网页',self.item))}
 
     def state(self):
@@ -323,7 +324,7 @@ class Job:
         if not isinstance(records,list) or len(records)>MAX_ROWS:
             raise ValueError('单页内容超出范围。')
         if not self.registered:
-            with desk.conn:desk.intake(self.run,PLATFORMS[self.platform]+'浏览器')
+            with desk.conn:desk.intake(self.run,PLATFORMS[self.platform]+'浏览器',PLATFORMS[self.platform]+'网页',self.item)
             self.registered=True
             desk.cache=None
         for row in records:
@@ -569,7 +570,7 @@ class LatestJob(Job):
         if status==DONE:
             # Verify only the IDs read by this run, never the historical total.
             stored={cid:parent for cid,parent in self.log.db.execute(
-                'SELECT cid,parent FROM comments WHERE account=? AND vid=?',('抖音网页',self.item))}
+                'SELECT cid,parent FROM comments WHERE account=? AND row_group(account,vid,source,url)=row_group(account,?,source,url)',('抖音网页',self.item))}
             if any(stored.get(key)!=stamp[0] for key,stamp in self.seen.items()):
                 status,reason=PARTIAL,'已读编号或回复归属与本机记录不符，请核对。'
         self.finished_at=time.time()

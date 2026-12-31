@@ -142,3 +142,40 @@ class AnswerIndex:
         if not matches:
             return ('missing' if question_like(body,tags) else 'none'),[]
         return ('match' if len({e['answer'] for e in matches})==1 else 'conflict'),matches
+
+
+def reply_evidence(r,record,manual=False,author=False):
+    """Classify a customer's reply evidence without changing the stored state.
+
+    record is the last non-note action. manual denotes a validated historical
+    confirmation. author denotes evidence in the same account, work and thread.
+    An empty phase defers to the ordinary draft/lock/archive workflow.
+    """
+    unchanged=('','')
+    if str(r.get('tags',''))=='8':return unchanged
+    receipt=str(r.get('receipt') or '').strip()
+    if (receipt.lower() not in ('','0','false','null','none','undefined','-','{}','[]')
+            and not re.search(r'\s',receipt)):
+        return '已回复','平台回执'
+    state=r.get('state')
+    kind=record.get('kind') or ''
+    phase=record.get('phase')
+    if kind=='release' or state=='已归档' or phase in ('已归档','无需回复'):
+        return unchanged
+    if manual:
+        return '已回复','人工确认'
+    linked=kind=='author' or bool(record.get('evidence'))
+    if phase=='已回复' and not linked:
+        # v0.5 manual confirmations saved the actual text. A note could copy
+        # the status, but had no content. A platform log alone is not a receipt.
+        operator=str(record.get('operator') or '').strip()
+        legacy=(not kind and operator and operator not in ('系统','作品作者')
+                and str(record.get('content') or '').strip()
+                and not str(record.get('note') or '').startswith('平台回执'))
+        if kind=='manual' or legacy:
+            return '已回复','人工确认'
+    if linked or author:
+        return '待核对','检测到作者回复'
+    if state=='已回复' or phase=='已回复':
+        return '待核对','旧标记待核实'
+    return unchanged

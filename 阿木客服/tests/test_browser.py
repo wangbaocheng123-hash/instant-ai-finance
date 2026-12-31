@@ -43,15 +43,20 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(self.j.stats['main'],1)
         self.assertEqual(self.j.stats['replies'],1)
         self.assertEqual(self.desk.detail(1)['thread'][0]['body'],'好的')
-        self.assertEqual(self.desk.detail(1)['state'],'已回复')
+        review=self.desk.detail(1)
+        self.assertEqual((review['phase'],review['proof']),('待核对','检测到作者回复'))
+        self.assertFalse(review['canReply'])
+        self.assertEqual(self.desk.listpage({'lane':'done'})['total'],0)
+        self.assertEqual(self.desk.listpage({'lane':'verify'})['total'],1)
         self.assertFalse(self.desk.detail(1)['ready'])
         with self.assertRaises(ValueError):
-            self.desk.call('save',dict(self.desk.detail(1),draft='不能改已回复草稿'))
+            self.desk.call('save',dict(self.desk.detail(1),draft='不能改待核对草稿'))
         new=Job(work_url(D),'builtin')
         new.accept(self.desk,event)
         self.assertEqual(new.stats['duplicate'],2)
         self.assertEqual(self.desk.detail(1)['draft'],'')
-        self.assertEqual(self.desk.detail(1)['phase'],'已回复')
+        self.assertEqual(self.desk.detail(1)['phase'],'待核对')
+        self.assertFalse(self.desk.detail(1)['canReply'])
         self.assertEqual(len(self.desk.detail(1)['log']),1)
 
     def test_other_site(self):

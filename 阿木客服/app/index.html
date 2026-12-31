@@ -127,6 +127,26 @@ main.library>#intake{display:none}
 @media(max-height:910px){nav button,aside>button{padding-block:7px}.brand{padding-bottom:14px}.grouplabel{padding-top:9px}}
 @media(max-height:780px){nav button,aside>button{padding-block:5px}#foot{padding-top:6px;margin-top:6px}}
 @media(max-width:1140px){#intake{padding-inline:13px}#intake .stat{padding-inline:5px}.batchTime{display:none}}
+#scopeBar{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:0 26px;border-block:1px solid var(--line)}
+#sites{display:flex;gap:18px;align-items:center;overflow-x:auto}
+#sites button{padding:12px 2px 10px;border:0;border-radius:0;border-bottom:3px solid transparent;color:#637772;background:none}
+#sites button:hover,#sites button[aria-pressed=true]{color:var(--teal)}
+#sites button[aria-pressed=true]{border-bottom-color:var(--teal);font-weight:700}
+#video{max-width:100%;flex:1;min-width:0;background:#f8faf9}
+#workSelect{min-width:0;display:flex;align-items:center;gap:8px;flex:1;max-width:min(50%,530px)}
+#workSelect span{white-space:nowrap}
+#latestBar{border-top:none;padding-block:9px}
+#latestSummary{gap:3px}
+#latestSummary strong{white-space:nowrap}
+.sourceInfo{color:#17644f;background:#edf7f1;border-radius:4px;padding:2px 6px;white-space:nowrap}
+.summaryHint{font-size:12px;color:var(--muted)}
+#originSite{width:100%;margin-top:4px}
+#summary .wait{color:#91600b}
+#headerScope{white-space:nowrap}
+#items .msg{overflow-wrap:anywhere}
+header{padding-block:15px}
+@media(max-width:1100px){#scopeBar{padding-inline:16px;gap:11px}#sites{gap:10px}#workSelect span{display:none}#sites button{font-size:12px}}
+@media(max-height:770px){header{padding-block:9px}#intake{padding-block:2px}#sites button{padding-block:8px}#latestBar{padding-block:6px}#bar{padding-bottom:7px}}
 </style>
 <body>
 <div id="app">
@@ -138,11 +158,11 @@ main.library>#intake{display:none}
 <main class="column">
 <div id="demo" class="row spread topnote hide">体验模式，示例评论不会写入正式资料。<button data-act="quitdemo">退出示例</button></div>
 <header><h1 id="heading">全部评论</h1><label class="search"><span id="mag" class="row"></span><input id="q" aria-label="搜索评论" placeholder="搜昵称、原文，或输入「最近七天问价格的人」"><kbd>Ctrl K</kbd><button class="link hide" id="clear" data-act="clear">清空</button></label><button id="importBtn" data-act="import" data-ico="plus">导入评论</button><button class="primary" id="webBtn" data-act="web" data-ico="down">浏览器获取</button></header>
+<section id="scopeBar" aria-label="平台和作品"><div id="sites" role="group" aria-label="选择评论平台"></div><label id="workSelect"><span class="small">当前范围</span><select id="video" aria-label="按作品筛选"></select></label></section>
 <section class="row spread hide" aria-label="抖音最新作品" id="latestBar"><div class="fill" id="latestSummary" role="status"></div><div class="column" id="latestActions"></div></section>
 <div class="row spread hide" id="webBar"></div>
 <section id="intake" class="row" aria-label="最近一批新增评论"></section>
 <div class="row" id="bar">
-<select id="video" aria-label="按作品筛选"><option value="">全部作品</option></select>
 <select id="state" aria-label="按处理状态筛选"><option value="">全部状态</option><option>待回复</option><option>已生成草稿</option><option>回复中</option><option>待核对</option><option>已回复</option><option>无需回复</option><option>作者回复</option></select>
 <select id="knowledge" aria-label="按知识和审核筛选"><option value="">知识与审核</option><option value="questions">相关问题</option><option value="wood">询问木材</option><option value="match">已匹配知识</option><option value="missing">待补充知识</option><option value="conflict">知识冲突</option><option value="generated">已生成回复</option><option value="review">待审核</option><option value="approved">已审核</option><option value="stale">需复核</option></select>
 <select id="days" aria-label="按日期筛选"><option value="">全部时间</option><option value="1">今天</option><option value="7">近 7 天</option><option value="30">近 30 天</option></select>
@@ -204,7 +224,67 @@ window.chrome.webview.addEventListener('message',e=>{
  if(error)req.fail(Error(error));else req.ok(value)
 })
 window.addEventListener('unhandledrejection',ev=>{ev.preventDefault();toast(ev.reason.message||'操作未完成')})
-const params=()=>Object.assign({tag,start,lane},Object.fromEntries(['q','state','video','knowledge','days','order'].map(k=>[k,$(k).value])))
+const platforms={dy:'抖音',xhs:'小红书',wxv:'视频号',bili:'哔哩哔哩',other:'未归类',all:'全部平台'}
+let platform='dy',work='current',switching=false
+const selection=()=>({platform,work})
+const rowScope=r=>({platform,work:list.selected,target:r.work})
+const activeWork=()=>list.options?.find(x=>x.key===list.selected)
+const manualOnly=()=>['wxv','bili','other'].includes(platform)
+function drawScope(){
+ const active=activeWork()
+ const family=Object.keys(platforms).filter(k=>k!=='other'||list.other||platform==='other')
+ $('sites').innerHTML=family.map(k=>'<button data-act="site" data-arg="'+k+'" aria-pressed="'+(k===platform)+'">'+platforms[k]+'</button>').join('')
+ const current=list.options.find(w=>w.key===list.current)
+ const workName=x=>(x.title||x.vid)+' · '+x.account+(x.vid&&!x.vid.includes(':~')?' · '+x.vid:'')
+ const entries=platform==='all'?[['all','全部平台的评论']]:
+  [['current',(list.identified?'最新作品':current?'最近入库':'当前作品')+(current?' · '+workName(current):' · 尚未确认')],['all','全部作品 · '+platforms[platform]],
+    ...list.options.filter(w=>w.key!==list.current||w.key===work).map(w=>[w.key,workName(w)])]
+ $('video').innerHTML=opts(entries)
+ $('video').value=work
+ $('video').disabled=platform==='all'
+ $('video').title=active?workName(active):$('video').selectedOptions[0]?.textContent||''
+ $('webBtn').classList.toggle('hide',manualOnly())
+ $('importBtn').classList.toggle('primary',manualOnly())
+ $('latestBar').setAttribute('aria-label',platforms[platform]+'作品')
+}
+async function changeScope(site,next,id=0,keepLane=true){
+ if(switching)return
+ switching=true
+ const keep=keepLane?lane:''
+ try{
+  clearTimeout(debounce)
+  await flush()
+  ++rev;++detailRev
+  plan=review=recordTarget=library=current=null
+  $('detail').innerHTML='';$('items').innerHTML=''
+  document.querySelector('main').classList.remove('library')
+  platform=site
+  work=platform==='all'?'all':next
+  reset();lane=keep
+  webDraft='';chosen=platform==='all'?['dy','xhs']:[platform]
+  if(id)$('q').value='A'+String(id).padStart(5,'0')
+  await refresh(id)
+ }finally{switching=false}
+}
+async function showWork(site,vid){
+ const info=await call('list',{platform:site,work:'all'})
+ const hit=info.options.find(x=>x.vid===vid&&x.account===platforms[site]+'网页')
+ if(!hit)throw Error('该作品暂无已保存评论。')
+ await changeScope(site,hit.key===info.current?'current':hit.key,0,false)
+}
+function workspaceBanner(){
+ const active=activeWork(),site=platforms[platform]
+ const all=platform==='all'
+ let label=all?'全部平台 · 统一筛选':site+(work==='all'?' · 全部作品':' · 当前作品')
+ const title=active?.title||(!list.selected?'暂无当前作品':'')
+ const hint=all?'选中评论后，进入对应平台核对和回复。':
+  manualOnly()?'支持导入评论，尚未接入自动获取。':platform==='xhs'?'通过浏览器获取指定笔记的评论。':'所选范围内的评论与回复记录。'
+ const commands=platform==='dy'?btn('showCurrent','返回最新作品','link'):manualOnly()?'':platform==='xhs'?btn('web','获取笔记评论','primary'):''
+ $('latestActions').innerHTML=commands
+ delete $('latestActions').dataset.layout
+ $('latestSummary').innerHTML='<div class="row"><strong>'+label+'</strong><span class="clip">'+esc(title)+'</span><small>共 '+list.all+' 条</small></div><div class="small">'+hint+'</div>'
+}
+const params=()=>Object.assign({tag,start,lane,...selection()},Object.fromEntries(['q','state','knowledge','days','order'].map(k=>[k,$(k).value])))
 const badge=t=>'<span class="badge b'+t+'">'+list.labels[t]+'</span>'
 const badges=r=>r.inquiry&&r.tags==='6'?'<span class="badge kref">咨询问题</span>':r.tags.split(',').map(badge).join(' ')
 const avatar=r=>'<span class="avatar a'+r.id%4+'">'+esc(Array.from(r.name)[0])+'</span>'
@@ -229,14 +309,14 @@ function replyStatus(r){
  const act=(text,key,style='')=>btn('logForm',text,style,key)
  const recent=r.log.find(x=>x.content&&x.phase==='已回复')
  const note=r.note||r.log.find(x=>x.note)?.note
- const hint=done?'已确认回复，请勿重复回复。':r.phase==='回复中'?'已锁定。请在原作品核对结果，勿重复发送。':
-  r.phase==='待核对'?'核对前已暂停回复。':r.phase==='无需回复'?'已从待处理列表移出。':''
+ const hint=done?(r.proof||'已确认')+' · 请勿重复回复。':r.phase==='回复中'?'已锁定。请在原作品核对结果，勿重复发送。':
+  r.phase==='待核对'?(r.proof?r.proof+'，请核实回复对象。':'请核实处理结果。')+'核对前暂停回复。':r.phase==='无需回复'?'已从待处理列表移出。':''
  return '<section class="line replyInfo"><div class="row spread"><b class="'+(locked?'wait':'sent')+'">'+esc(r.phase)+'</b>'+
   act('添加备注','note','link')+'</div>'+
-  (hint?'<div class="kbox '+(locked?'warn':'')+'">'+hint+(recent&&done?'<p>'+esc(recent.content)+'</p>':'')+'</div>':'')+
+  (hint?'<div class="kbox '+(locked?'warn':'')+'">'+esc(hint)+(recent&&done?'<p>'+esc(recent.content)+'</p>':'')+'</div>':'')+
   (note?'<p class="replyNote">'+esc(note)+'</p>':'')+
   (r.log.length?'<details><summary>处理记录 · '+esc(r.log[0].operator)+' · '+esc(r.log[0].ts.slice(5,16))+'</summary>'+
-    r.log.map(x=>'<div class="line small"><b>'+esc(x.operator)+' · '+esc(x.phase)+'</b>　'+esc(x.ts)+
+    r.log.map(x=>'<div class="line small"><b>'+esc(x.operator)+' · '+esc(x.evidence?'作者回复线索':x.kind==='note'?'备注':x.phase)+'</b>　'+esc(x.ts)+
       (x.note?'<p class="replyNote">'+esc(x.note)+'</p>':'')+(x.content?'<p class="replyNote">'+esc(x.content)+'</p>':'')+'</div>').join('')+'</details>':'')+
   '<div class="row wrap">'+(!done&&r.phase!=='无需回复'?act('确认已回复','done',locked?'primary':'link'):'')+
   (r.phase==='回复中'?act('结果不确定','uncertain'):'')+
@@ -295,26 +375,31 @@ function side(){
 
 const art='<svg viewBox="0 0 280 162" class="illustration" fill="none" aria-hidden="true"><ellipse cx="141" cy="138" rx="112" ry="12" fill="#edf3ef"/><path d="M52 45Q74 15 115 23T188 35Q224 35 238 68T202 124H68Q20 100 52 45Z" fill="#f2f7f4"/><g stroke="#42695c" stroke-width="2" stroke-linejoin="round"><path d="M44 103 174 66 233 85 101 125Z" fill="#f6d7a9"/><path d="M44 103v16l57 22v-16z" fill="#c99b62"/><path d="M233 85v17l-132 39v-16z" fill="#e4bb86"/><path d="M60 102l120-33M96 118l126-36M109 132l86-25M52 110l39 15" stroke="#b98854" stroke-width="1.4"/><path d="M83 86l65-20 37 13-66 21z" fill="#f8dfb9"/><path d="M83 86v16l36 13v-15z" fill="#dea972"/><path d="M119 100v15l66-21V79z" fill="#eec494"/><path d="m116 86-15-29 23-7 19 29z" fill="#517a6d"/><path d="M124 50l10 4 16 23-7 2z" fill="#335849"/><path d="M97 82 69 72q-4-5 2-9l33 11m31-6 36 12q4 6-3 9l-28-9" fill="#bd8550"/><path d="M175 19h57q8 0 8 8v25q0 7-8 7h-23l-13 12V59h-21q-7 0-7-7V27q0-8 7-8Z" stroke="#126653" fill="#126653"/><path d="M183 33h42m-42 11h25" stroke="white" stroke-width="3" stroke-linecap="round"/></g><path d="M30 101c-19-6-8-25 3-15s-14 35 48 48m145-8q36-8 28-20t-9 2q0 10 23-5" stroke="#d99d55" stroke-width="3.4" stroke-linecap="round"/><path d="M49 40h13m-6-7v14m90-32h8m-4-4v8" stroke="#82ae9e" stroke-width="2.4" stroke-linecap="round"/></svg>'
 function empty(){
- $('blank').innerHTML='<div>'+art+(list.all?'<h2>没有符合条件的评论</h2><p>换个关键词，或清除当前筛选。</p>'+btn('reset','显示全部评论','primary'):'<h2>从作品获取评论</h2><p>打开抖音或小红书作品，自动收集主评论和回复，筛出购买与定制需求。</p><div class="row">'+btn('web',icon('down')+'浏览器获取','primary')+btn('import',icon('up')+'导入评论')+'</div><div style="margin-top:15px">'+btn('demo','先用 10 条示例体验 →','link')+'</div>')+'</div>'
+ const noItems=list.all>0,missing=platform==='dy'&&work==='current'&&!list.selected&&list.options.length>0
+ const message=noItems?'没有符合条件的评论':missing?'尚未确定当前作品':'当前范围暂无评论'
+ const hint=noItems?'请调整关键词或筛选条件。':manualOnly()?'可导入文件、粘贴文本或使用截图识别。':platform==='xhs'?'选择小红书笔记链接，或导入已有评论。':missing?'请先获取最新作品，或从上方选择已有作品。':'可获取作品评论，或导入已有记录。'
+ $('blank').innerHTML='<div>'+art+'<h2>'+message+'</h2><p>'+hint+'</p><div class="row">'+(noItems?btn('reset','清除筛选','primary'):(manualOnly()?'':btn('web','浏览器获取'))+btn('import','导入评论','primary'))+'</div></div>'
 }
 async function flush(){
  if(!current||!$('draft'))return
  let text=$('draft').value.trim(), ref=current
  if(text!==ref.draft){
-  const saved=await call('save',{id:ref.id,signature:ref.signature,revision:ref.revision,draft:text})
+  const saved=await call('save',{...rowScope(ref),id:ref.id,signature:ref.signature,revision:ref.revision,draft:text})
   Object.assign(ref,saved)
  }
 }
 async function refresh(prefer=0){
  const n=++rev
  await flush();const data=await call('list',params());if(n!==rev)return
- list=data;start=list.start;side();let v=$('video').value
- $('video').innerHTML='<option value="">全部作品</option>'+list.videos.map(([key,t])=>'<option value="'+esc(key)+'">'+esc(t)+'</option>').join('');$('video').value=v
+ list=data;start=list.start;drawScope();side()
  const full=!!list.items.length;show('blank',!full);show('list',full);show('detail',full)
  show('clear',!!$('q').value)
- if(!full){current=null;detailRev++;$('detail').innerHTML='';empty();return}
- $('summary').innerHTML='<span>共 '+list.total+' 条　'+list.pending+' 条可处理</span>'+btn('batch',icon('spark')+'批量生成草稿','link')
- $('items').innerHTML=list.items.map((r,i)=>'<button class="entry" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'"><div class="row">'+avatar(r)+(r.fresh?'<small class="newFlag">'+(r.inquiry?'新咨询':'新增')+'</small>':'')+'<b class="clip">'+esc(r.name)+'</b><small>'+r.code+'</small><small class="fill clip">'+esc((r.published||r.received).slice(0,16))+'</small><small class="'+(r.canReply||r.phase==='待核对'||r.phase==='回复中'?'wait':'sent')+'">'+esc(r.phase)+'</small></div><div class="msg">'+esc(r.body)+'</div><div class="row"><span class="clip">'+badges(r)+'</span>'+kBadge(r)+'<span class="fill clip small">'+esc(r.title)+'</span><small>赞 '+r.likes+'</small></div></button>').join('')
+ if(!full){current=null;detailRev++;$('detail').innerHTML=$('items').innerHTML=$('summary').innerHTML='';empty();return}
+ const proof=list.proofs||{}
+ const summary=lane==='done'?'人工确认 '+(proof['人工确认']||0)+' · 平台回执 '+(proof['平台回执']||0):
+  lane==='verify'?'仅检测到作者回复 '+(proof['检测到作者回复']||0)+' 条，核对前不会重发':list.pending+' 条可处理'
+ $('summary').innerHTML='<span>共 '+list.total+' 条　'+summary+'</span>'+(platform==='all'?'<span class="summaryHint">切换平台后处理</span>':list.pending?btn('batch',icon('spark')+'批量生成草稿','link'):'')
+ $('items').innerHTML=list.items.map((r,i)=>'<button class="entry" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'"><div class="row">'+avatar(r)+(platform==='all'?'<small class="sourceInfo">'+platforms[r.platform]+'</small>':'')+(r.fresh?'<small class="newFlag">'+(r.inquiry?'新咨询':'新增')+'</small>':'')+'<b class="clip">'+esc(r.name)+'</b><small>'+r.code+'</small><small class="fill clip">'+esc((r.published||r.received).slice(0,16))+'</small><small class="'+(r.canReply||r.phase==='待核对'||r.phase==='回复中'?'wait':'sent')+'">'+esc(r.proof&&r.phase==='已回复'?r.proof:r.phase)+'</small></div><div class="msg">'+esc(r.body)+'</div><div class="row"><span class="clip">'+badges(r)+'</span>'+(r.proof&&r.phase==='待核对'?'<span class="badge b1">'+esc(r.proof)+'</span>':kBadge(r))+'<span class="fill clip small">'+esc(r.title)+'</span><small>赞 '+r.likes+'</small></div></button>').join('')
  $('pager').innerHTML='<span>第 '+(start+1)+'–'+(start+list.items.length)+' 条</span><span>'+(start?btn('prev','上一页','link'):'')+(start+60<list.total?btn('next','下一页','link'):'')+'</span>'
  show('pager',list.total>60)
  if(!prefer)$('items').scrollTop=0
@@ -323,13 +408,15 @@ async function refresh(prefer=0){
 }
 async function select(id){
  const n=++detailRev;await flush();let r=await call('detail',{id});if(n!==detailRev||!$('r'+id))return
+ if((platform!=='all'&&r.platform!==platform)||(list.selected!=='all'&&r.work!==list.selected))return
  current=r;document.querySelector('.chosen')?.classList.remove('chosen');$('r'+id).classList.add('chosen')
- const related=a=>a.map(o=>btn('jump',esc(o.name||o.state)+'　'+esc(o.body.slice(0,64)),'block',o.id)).join('')
- $('detail').innerHTML='<div class="row spread"><h3>评论详情</h3>'+btn('locate',icon('open')+'定位原评论','link')+'</div>'+
- '<div class="line"><div class="row">'+avatar(r)+'<b class="fill clip">'+esc(r.name)+'</b><small>'+r.code+'</small></div><div class="bubble">'+esc(r.body)+'</div><div class="row wrap">'+badges(r)+(r.tags!='8'?btn('label','调整','link'):'')+'</div><p class="small">'+esc(r.reason)+'</p><p class="small" style="margin-top:10px">'+esc(r.title||'未关联作品')+'　'+esc(r.published||r.received+' 导入')+'</p></div>'+
- replyStatus(r)+
+ const related=a=>a.map(o=>btn('jump',esc(o.name||'A'+String(o.id).padStart(5,'0'))+'　'+esc(o.body.slice(0,64)),'block',o.id)).join('')
+ const mixed=platform==='all'
+ $('detail').innerHTML='<div class="row spread"><h3>'+platforms[r.platform]+' · 评论详情</h3>'+(mixed?btn('enterSite','进入'+platforms[r.platform]+'处理','primary'):btn('locate',icon('open')+'定位原评论','link'))+'</div>'+
+ '<div class="line"><div class="row">'+avatar(r)+'<b class="fill clip">'+esc(r.name)+'</b><small>'+r.code+'</small></div><div class="bubble">'+esc(r.body)+'</div><div class="row wrap">'+badges(r)+(!mixed&&r.tags!='8'?btn('label','调整','link'):'')+'</div><p class="small">'+esc(r.reason)+'</p><p class="small" style="margin-top:10px">'+esc(r.title||'未关联作品')+'　'+esc(r.published||r.received+' 导入')+'</p></div>'+
+ (mixed?'<div class="kbox">'+esc(r.phase)+(r.proof?' · '+esc(r.proof):'')+'<p>请进入原平台后处理此条评论。</p></div>':replyStatus(r))+
  (r.thread.length?'<details><summary>同楼对话（'+r.thread.length+'）</summary>'+related(r.thread)+'</details>':'')+
- replyPanel(r)+
+ (mixed?'':replyPanel(r))+
 
  (r.related.length?'<details><summary>同一用户的其他评论</summary>'+related(r.related)+'</details>':'')+
  '<details><summary>来源与处理记录</summary><p class="small">'+esc(r.source)+'　'+esc(r.account)+'<br>原评论 ID　'+esc(r.cid?.startsWith('web-')?'未提供，按内容去重':r.cid||'未提供')+'<br>导入时间　'+r.received+'</p>'+r.history.map(h=>'<p class="line small">'+esc(h.ts)+'　'+esc(h.event)+'<br>'+esc(h.detail)+'</p>').join('')+'</details>'
@@ -343,13 +430,15 @@ const foot=(a,txt)=>'<div class="row back">'+btn('close','取消')+btn(a,txt,'pr
 function imp(t='paste'){
  if(list.demo){toast('请先退出示例。');return}
  tabId=t;picked=null
- let tabs='<div class="tabs">'+[['paste','粘贴评论'],['file','导入文件'],['ocr','截图识别'],['api','授权同步']].map(([k,v])=>btn('tab',v,t===k?'on':'',k)).join('')+'</div>'
- let fields='<div class="row"><label class="fill">作品名称<input id="title" placeholder="可选，建议填写"></label><label class="fill">作品链接<input id="url" placeholder="可粘贴抖音分享文字"></label></div>'
+ let tabs='<div class="tabs">'+[['paste','粘贴评论'],['file','导入文件'],['ocr','截图识别'],['api','授权同步']].filter(([k])=>k!=='api'||['all','dy'].includes(platform)).map(([k,v])=>btn('tab',v,t===k?'on':'',k)).join('')+'</div>'
+ let fields='<div class="row"><label class="fill">作品名称<input id="title" placeholder="可选，建议填写"></label><label class="fill">作品链接<input id="url" placeholder="完整作品链接，可留空"></label></div>'
+ if(t!=='api')fields='<div class="row"><label class="fill">来源平台<select id="originSite">'+opts([['auto','按表格或链接识别'],...Object.entries(platforms).filter(([k])=>!['all','other'].includes(k))])+'</select></label><label class="fill">作品编号<input id="manualItem" placeholder="无链接时建议填写"></label></div>'+fields
  let text='<textarea id="raw" rows="6" aria-label="评论内容" placeholder="每行一条，支持直接粘贴表格&#10;小木：这个鲁班凳多少钱？&#10;小溪：想看榫卯制作教程"></textarea>'
  let html=t==='api'?'<p>仅供已获抖音开放平台视频评论权限的自有或授权账号。作品网址只能标注来源，不能代替 Item ID。</p><div class="column gap"><label>授权账号 Open ID<input id="openid" autocomplete="off"></label><label>作品 Item ID<input id="item"></label><label>访问令牌（仅本次运行有效）<input type="password" id="token" autocomplete="off"></label><label><input id="replies" type="checkbox" checked> 一起读取评论回复</label>'+fields+'</div><div class="row back">'+btn('disconnect','清除授权')+btn('sync','同步评论','primary')+'</div>':
  '<div class="column gap">'+(t==='paste'?text:t==='file'?'<button class="drop" data-act="browse">'+icon('up')+'<b id="picked">点击选择评论文件</b><small>CSV、XLSX 首张表、TSV、JSON 或 TXT</small></button><input id="file" hidden type="file" accept=".csv,.xlsx,.tsv,.json,.txt">'+btn('template',icon('down')+'保存 CSV 导入模板','link'):
  '<p>按 Win + Shift + S 框选评论，回到这里按 Ctrl + V。可连续粘贴多张，也可从文件选择。识别后请核对每行昵称和原文。</p><input id="img" type="file" multiple accept="image/png,image/jpeg">'+text)+fields+'<label>所属账号<input id="account" placeholder="默认阿木爷爷"></label></div><div id="pre"></div>'+foot('preview','预览导入')
  modal('导入评论',tabs+html)
+ if($('originSite'))$('originSite').value=['all','other'].includes(platform)?'auto':platform
  if(t==='file')$('file').onchange=()=>{picked=$('file').files[0];$('picked').textContent=picked?.name||'点击选择评论文件';clearPreview()}
  if(t==='ocr')$('img').onchange=()=>readShots([...$('img').files])
  if(t==='paste')$('raw').focus()
@@ -366,7 +455,7 @@ document.addEventListener('paste',async e=>{
  if(imgs.length&&(!$('dlg').open||['paste','ocr'].includes(tabId))){e.preventDefault();if(tabId!=='ocr')imp('ocr');await readShots(imgs)}
  else if(!$('dlg').open&&!/TEXTAREA|INPUT/.test(e.target.tagName)){e.preventDefault();imp();$('raw').value=e.clipboardData.getData('text')}
 })
-function reset(){lane='';tag='';start=0;['q','state','video','knowledge','days'].forEach(id=>$(id).value='');$('order').value='score'}
+function reset(){lane='';tag='';start=0;['q','state','knowledge','days'].forEach(id=>$(id).value='');$('order').value='score'}
 let tasks=[], polling=false, pollTimer, engine='', webDraft='', chosen=['dy','xhs']
 let latestInfo=null,latestPending=false
 const latestLive=()=>tasks.find(j=>j.latest&&!j.finished)
@@ -388,20 +477,22 @@ function latestStatus(j){
 function drawLatest(){
  show('latestBar',!!latestInfo&&!list.demo)
  if(!latestInfo||list.demo)return
+ if(platform!=='dy'||work!=='current'){workspaceBanner();return}
  const j=lastReport(),live=latestLive(),old=latestInfo.recent.find(a=>a.finished)
  const reconnect=live&&['等待连接','等待切换账号'].includes(live.status)
  const ready=!!latestInfo.owner
  const action=live&&!reconnect?btn('webStop','停止获取','',live.key):btn(ready?'latestNow':'latestOptions',icon('down')+(reconnect?'重新连接':'获取最新评论'),'primary')
- const work=latestName(j)
+ const workTitle=latestName(j)
+ const previous=list.identified&&!j?.published&&activeWork()?'列表沿用上次识别的作品 · '+esc(activeWork().title):''
  const last=old?.finishedAt||old?.startedAt||'尚无记录'
  let tip=''
  if(!ready)tip='先在设置里填写本人抖音号，核对账号后再获取。'
  else if(j&&(j.reason||j.status.includes('登录')))tip=j.reason||'请在对应浏览器完成登录或验证。'
  else if(!live)tip=latestInfo.enabled?'距上次核对成功满 24 小时，下次启动自动获取。':'已关闭启动时自动获取。'
  const text=live?'本次开始 '+live.startedAt+'　上次获取 '+last:'上次获取 '+last
- const content='<div class="row wrap"><strong>抖音最新作品</strong>'+latestStatus(j)+'<span class="small">'+esc(text)+'</span>'+
+ const content='<div class="row wrap"><strong>'+(list.identified?'抖音最新作品':list.selected?'抖音 · 最近入库':'抖音 · 最新作品待确认')+'</strong>'+latestStatus(j)+'<span class="small">'+esc(text)+'</span>'+
   (latestInfo.verifiedAt?'<span class="small">上次核实 '+esc(latestInfo.verifiedAt)+'</span>':'')+'</div>'+
-  (j?.published?'<div class="row"><span class="clip" title="'+esc(work)+'">'+esc(work)+'</span><small>'+esc(j.published)+' 发布</small></div>':'')+
+  (j?.published?'<div class="row"><span class="clip" title="'+esc(workTitle)+'">'+esc(workTitle)+'</span><small>'+esc(j.published)+' 发布</small></div>':previous?'<div class="clip">'+previous+'</div>':'')+
   (j?'<div class="row wrap latestNums">'+latestNums(j)+(j.groups?'<span>待确认 '+j.groups+' 组</span>':'')+'</div>':'')+
   (tip?'<div class="'+(j?.reason&&j.status!=='数量相符'?'latestReason':'small')+'">'+esc(tip)+'</div>':'')
  if($('latestSummary').innerHTML!==content)$('latestSummary').innerHTML=content
@@ -436,16 +527,17 @@ function latestOptions(){
 
 function showJobs(){
  drawLatest()
- const other=tasks.filter(j=>!j.latest),live=other.filter(j=>!j.finished), count=other.reduce((n,j)=>n+j.main+j.replies,0)
+ const visible=tasks.filter(j=>platform==='all'||j.item==='tabs:list'||j.item.startsWith(platform+':'))
+ const other=visible.filter(j=>!j.latest&&(j.item==='tabs:list'||work==='all'||activeWork()?.vid===j.item||!j.finished)),live=other.filter(j=>!j.finished), count=other.reduce((n,j)=>n+j.main+j.replies,0)
  const bar=$('webBar')
  show('webBar',other.length>0 && !list.demo)
  const text=live.length?live.every(j=>j.item==='tabs:list')?'正在连接浏览器':live.some(j=>j.retry)?'仍有回复等待展开':live.some(j=>j.status==='浏览器已最小化')?'请恢复浏览器窗口':live.some(j=>j.status.includes('登录'))?'等待网页登录':'正在获取 '+live.length+' 个作品':'本次任务已结束'
  bar.innerHTML='<span class="row"><i class="dot"></i>'+text+'　已读 '+count+' 条'+(other.some(j=>j.status==='需核对')?'　有作品需核对':'')+'</span>'+btn('web','查看进度','link')
  if(!$('webJobs'))return
- $('webJobs').innerHTML=tasks.slice().reverse().map(j=>{
+ $('webJobs').innerHTML=visible.slice().reverse().map(j=>{
    if(j.item==='tabs:list'){
     return '<article class="job"><div class="row spread"><b>浏览器中的作品</b>'+(j.finished?'<small>'+esc(j.reason)+'</small>':btn('webStop','停止连接','link',j.key))+'</div>'+
-      j.works.map(w=>btn('webAdd',icon('plus')+esc((w.url.includes('douyin.com')?'抖音　':'小红书　')+(w.title||w.url.split('/').at(-1))),'block',w.url)).join('')+'</article>'
+      j.works.filter(w=>platform==='all'||(w.url.includes('douyin.com')?'dy':'xhs')===platform).map(w=>btn('webAdd',icon('plus')+esc((w.url.includes('douyin.com')?'抖音　':'小红书　')+(w.title||w.url.split('/').at(-1))),'block',w.url)).join('')+'</article>'
    }
    if(j.latest)return '<article class="job"><div class="row spread"><b class="clip">抖音 · '+esc(latestName(j))+'</b>'+latestStatus(j)+'</div>'+
     '<div class="row wrap latestNums">'+latestNums(j)+'</div><p>'+esc(j.reason||j.status)+'</p><div class="row">'+
@@ -462,11 +554,13 @@ function showJobs(){
 }
 function webDialog(){
  if(list.demo)return toast('请先退出示例。')
+ if(manualOnly())return imp()
+ chosen=platform==='all'?['dy','xhs']:[platform]
  tabId='web'
  modal('浏览器获取评论','<div class="row wrap spread"><div class="row" id="sources">'+
-   [['dy','抖音'],['xhs','小红书']].map(([id,label])=>'<label><input type="checkbox" value="'+id+'" '+(chosen.includes(id)?'checked':'')+'> '+label+'</label>').join('')+
+   [['dy','抖音'],['xhs','小红书']].filter(([id])=>platform==='all'||id===platform).map(([id,label])=>'<label><input type="checkbox" value="'+id+'" '+(chosen.includes(id)?'checked':'')+'> '+label+'</label>').join('')+
    '</div><select id="engine" aria-label="选择浏览器"><option value="builtin">内置浏览器</option><option value="chrome">Chrome</option><option value="edge">Edge</option></select></div>'+
-   '<div id="webTip" class="small"></div><div class="row spread"><label for="webLinks">作品链接</label><small>每行一条，可同时获取两个平台</small></div>'+
+   '<div id="webTip" class="small"></div><div class="row spread"><label for="webLinks">作品链接</label><small>每行一条，按勾选平台获取</small></div>'+
    '<textarea style="margin:7px 0" id="webLinks" rows="3" spellcheck="false" placeholder="粘贴浏览器地址栏里的完整作品网址">'+esc(webDraft)+'</textarea>'+
    '<div class="row spread"><small>仅限自有或已授权作品。自动展开回复、去重并保存到本机。</small>'+btn('webStart',icon('down')+'开始获取','primary')+'</div>'+
    '<div id="webJobs" aria-live="polite"></div><div id="webSetup" class="small"></div>')
@@ -492,7 +586,8 @@ async function webPoll(){
   tasks=await call('web.poll')
   if(activeLatest&&!latestLive())await latestRequest('status')
   showJobs()
-  if(tasks.filter(j=>j.finished).length>before && (!$('draft') || current?.draft===$('draft').value))await refresh(current?.id)
+  if(platform==='dy'&&work==='current'&&latestLive()?.published&&activeWork()?.vid!==latestLive().item)await refresh()
+  if(tasks.filter(j=>j.finished).length>before)await refresh(current?.id)
  } catch(e) {toast(e.message)}
  finally{polling=false;webSchedule()}
 }
@@ -512,7 +607,7 @@ function switchBook(on){
  side()
 }
 async function bookLoad(){
- library=await call('kb.list')
+ library=await call('kb.list',selection())
 }
 async function openBook(clear=false){
  clearTimeout(debounce);await flush();await bookLoad()
@@ -551,7 +646,7 @@ function entryForm(e,from=null){
  }
  hint();$('kForm').oninput=()=>{$('kPreview').innerHTML='';$('notice').textContent='';hint()}
 }
-const kValues=enabled=>({id:editing.id,revision:editing.revision,title:$('kTitle').value,category:$('kCat').value,scope:$('kScope').value,questions:$('kQuestions').value,answer:$('kAnswer').value,enabled})
+const kValues=enabled=>({...selection(),id:editing.id,revision:editing.revision,title:$('kTitle').value,category:$('kCat').value,scope:$('kScope').value,questions:$('kQuestions').value,answer:$('kAnswer').value,enabled})
 function kBadge(r){
  if(r.stale)return '<span class="badge b1">需复核</span>'
  if(r.hasDraft&&r.canReply)return '<span class="badge kref">'+(r.approved?'已审核':'待审核')+'</span>'
@@ -575,7 +670,7 @@ function replyPanel(r){
  (can&&!matched&&r.kb!=='conflict'&&r.template?btn('templateDraft','查看通用话术','link'):'')+
  '</div><p class="small">'+(r.approved?'开始回复后会锁定本条并复制草稿。请到原作品核对，回复后登记结果。':'审核后才能开始回复。此处不会自动发布。')+'</p></div>'
 }
-const kbRef=r=>({id:r.id,draft:r.draft,signature:r.signature,basis:r.basis,revision:r.revision,phase:r.phase})
+const kbRef=r=>({...rowScope(r),id:r.id,draft:r.draft,signature:r.signature,basis:r.basis,revision:r.revision,phase:r.phase})
 async function refreshDraft(r,op,replace=false){
  await flush()
  const updated=await call(op,{...kbRef(r),replace})
@@ -605,7 +700,7 @@ async function action(a,v){
  }
  case 'latestSave':case 'latestSaveNow':{
   const p={owner:$('latestOwner').value.trim(),enabled:$('latestAuto').checked,engine:$('latestEngine').value}
-  await latestRequest('config',p);close()
+  await latestRequest('config',p);close();await refresh()
   if(a==='latestSaveNow')await latestRequest('manual')
   else toast('获取设置已保存')
   break
@@ -634,7 +729,10 @@ async function action(a,v){
  }
  case 'webRetry':tasks=await call('web.retry',{key:v});showJobs();webSchedule();break
  case 'webStop':tasks=await call('web.stop',{key:v});await latestRequest('status');showJobs();webSchedule();await refresh(current?.id);break
- case 'webResult':close();switchBook(false);reset();await refresh();$('video').value=v;await refresh();break
+ case 'site':await changeScope(v,'current');break
+ case 'showCurrent':await changeScope('dy','current');break
+ case 'enterSite':await changeScope(r.platform,r.work,r.id,false);break
+ case 'webResult':close();await showWork(v.split(':')[0],v);break
  case 'useLink':$('webLinks').value=webDraft=v;$('webLinks').focus();$('dlg').scrollTop=0;break
  case 'import':case 'paste':imp();break
  case 'file':imp('file');break
@@ -650,12 +748,12 @@ async function action(a,v){
  case 'pick':await select(+v);break
  case 'jump':reset();$('q').value='A'+v.padStart(5,'0');await refresh(+v);break
  case 'demo':case 'quitdemo':
-  await flush();switchBook(false);library=null;await call('demo',{on:a==='demo'});current=null;close();reset();await refresh();break
+  await flush();switchBook(false);library=null;await call('demo',{on:a==='demo'});current=null;close();await changeScope(a==='demo'?'other':'dy',a==='demo'?'all':'current',0,false);break
  case 'template':case 'export':case 'backup':case 'migrate':
   await flush();toast('保存到 '+await call(a,params()));break
  case 'preview':{
   if(tabId==='file'&&!picked)throw Error('请先选择评论文件。')
-  const obj=await call('preview',{text:$('raw')?.value,file:picked?.name,base64:picked?await encoded(picked):'',title:$('title').value,account:$('account').value,url:$('url').value})
+  const obj=await call('preview',{platform:$('originSite').value,item:$('manualItem').value,text:$('raw')?.value,file:picked?.name,base64:picked?await encoded(picked):'',title:$('title').value,account:$('account').value,url:$('url').value})
   if(!$('pre'))return
   $('notice').textContent=''
   $('pre').innerHTML='<h3>预览 '+obj.n+' 条（最多展示 8 条）</h3><p>没有原评论 ID 时按账号、作品、用户、原文和时间估算重复。请核对作品及内容。</p>'+obj.rows.map(o=>'<p><b>'+esc(o.name||'未提供昵称')+'</b>　'+esc(o.body?.slice(0,100)||'空行将跳过')+'</p>').join('')
@@ -665,12 +763,12 @@ async function action(a,v){
    const obj=a==='sync'?Object.assign(Object.fromEntries(['openid','item','token','title','url'].map(k=>[k,$(k).value])),{replies:$('replies').checked}):{}
    if(a==='sync')toast('正在分页同步，请勿关闭工作台…')
    const res=await call(a==='sync'?'sync':'import',obj)
-   close();switchBook(false);reset();await refresh()
+   close();await changeScope(res.site||'dy',res.work||'all',0,false)
    toast((res.warning||'处理完成')+'　新增 '+res.added+' 条，重复 '+res.duplicate+' 条，跳过 '+res.skipped+' 条');break
  }
  case 'history':{
   let hist=await call('records')
-  modal('最近导入记录',hist.length?hist.map(x=>'<div class="line"><b>'+esc(x.label)+'</b>　'+x.ts+'<p>新增 '+x.added+'　重复 '+x.duplicate+'　跳过 '+x.skipped+'</p></div>').join(''):'<p>尚未导入评论。</p>');break
+  modal('全部平台 · 最近导入记录',hist.length?hist.map(x=>'<div class="line"><b>'+esc(x.label)+'</b>　'+x.ts+'<p>新增 '+x.added+'　重复 '+x.duplicate+'　跳过 '+x.skipped+'</p></div>').join(''):'<p>尚未导入评论。</p>');break
  }
  case 'label':modal('调整分类','<p>支持多个分类，后续导入会参考你的判断。</p><div class="column gap">'+list.labels.slice(0,8).map((l,i)=>'<label><input type="checkbox" value="'+i+'" '+(r.tags.split(',').includes(String(i))?'checked':'')+'> '+l+'</label>').join('')+'</div>'+foot('retag','保存分类'));break
  case 'retag':await call('tag',{...data(),tags:[...$('dc').querySelectorAll('input:checked')].map(x=>x.value)});close();current=null;await refresh(r.id);break
@@ -719,7 +817,7 @@ async function action(a,v){
  case 'useTemplate':close();$('draft').value=r.template;break
  case 'batch':{
   await flush()
-  const filter=params(),q=await call('kb.plan',filter)
+  const filter={...params(),work:list.selected},q=await call('kb.plan',filter)
   plan={...filter,token:q.token}
   modal('批量生成回复草稿','<h3>当前筛选 '+q.total+' 条，可生成 '+q.count+' 份草稿</h3><p>只处理有唯一答案、待回复且草稿为空的评论。保留已有草稿，生成后逐条审核。</p>'+
     q.examples.map(x=>'<div class="line"><small>'+esc(x.work||'通用知识')+'</small><p>'+esc(x.question)+'</p><div class="kbox">'+esc(x.answer)+'</div></div>').join('')+
@@ -735,7 +833,7 @@ async function action(a,v){
  case 'logCommit':await logCommit();break
  case 'locate':modal('定位原评论','<p>请在原作品中按昵称和原文核对。同名时以原评论编号为准。</p><h3>'+esc(r.name)+'　'+r.code+'</h3><div class="bubble">'+esc(r.body)+'</div><p>'+esc(r.title)+'<br>原评论编号　'+esc(r.cid?.startsWith('web-')?'未提供，按昵称和正文核对':r.cid||'缺失，仅能人工核对')+'</p><div class="row wrap">'+btn('origin','复制原评论')+(r.url?btn('visit',icon('open')+'打开原作品','primary'):'<span class="small">无作品链接</span>')+'</div>');break
  case 'origin':await call('clipboard',{text:r.body});toast('原文已复制，可在评论区查找');break
- case 'visit':await call('open',{id:r.id});break
+ case 'visit':await call('open',{...rowScope(r),id:r.id});break
  case 'send':
   if(!data().draft)throw Error('请先填写回复。')
   review={...data(),confirm:r.cid}
@@ -759,14 +857,15 @@ document.addEventListener('click',async e=>{
 })
 $('dlg').addEventListener('cancel',e=>{e.preventDefault();close()})
 $('q').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>{start=0;refresh()},200)}
-for(let k of ['video','days','state','order','knowledge'])$(k).onchange=()=>{start=0;refresh()}
+$('video').onchange=()=>changeScope(platform,$('video').value)
+for(let k of ['days','state','order','knowledge'])$(k).onchange=()=>{start=0;refresh()}
 document.addEventListener('keydown',e=>{
  if($('dlg').open)return
  if(e.ctrlKey&&e.key.toLowerCase()==='b'){e.preventDefault();switchBook(false);webDialog()}
  if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();const el=$(inBook()?'bookQuery':'q');el.focus();el.select()}
  if(inBook())return
  if(e.ctrlKey&&e.key.toLowerCase()==='i'){e.preventDefault();imp()}
- if(e.ctrlKey&&e.key.toLowerCase()==='s'&&current?.canReply){e.preventDefault();action('save')}
+ if(e.ctrlKey&&e.key.toLowerCase()==='s'&&current?.canReply&&platform!=='all'){e.preventDefault();action('save')}
  if(e.key==='Enter'&&e.target===$('q')){clearTimeout(debounce);start=0;refresh()}
 })
 refresh().then(()=>latestRequest('startup')).catch(e=>toast(e.message||'启动获取失败，请检查本机资料。'))

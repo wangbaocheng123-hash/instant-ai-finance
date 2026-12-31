@@ -4,6 +4,8 @@ from pathlib import Path
 from datetime import datetime, timedelta
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
+from formats import PLATFORMS, platform_of, import_scope
+from intent import reply_evidence
 from formats import normal, parse, safeurl, date_text, ocrlines
 from intent import LABELS, classify, draft, norm, query
 from intent import KB_CATEGORIES, AnswerIndex, WOOD_KIND, question_key
@@ -30,11 +32,25 @@ DEMO=[
 ('木木','我不想买，只想学怎么做，有图纸吗？'),
 ('云朵','这个鲁班锁怎么买？能拍一期拆解教程吗？'),
 ]
+def canonical_vid(platform,vid):
+    if platform in ('dy','xhs') and vid and not vid.startswith(platform+':'):
+        if vid.startswith('https://'):
+            try:vid=browser.work_url(vid)['item']
+            except ValueError:return vid
+        return platform+':'+vid
+    return vid
+
+def group_key(platform,account,vid):
+    return digest([platform,account,canonical_vid(platform,vid)])
+
+def row_group(account,vid,source,url):
+    return group_key(platform_of(dict(vid=vid,source=source,url=url)),account,vid)
+
 def work_key(row):
     """A title alone (including an empty one) is never a work identifier."""
     vid=row['vid']
-    if not vid:return ''
-    if not vid.startswith(('dy:','xhs:')) and row.get('url'):
+    if not vid or vid.partition(':')[2].startswith('~'):return ''
+    if not vid.startswith(('dy:','xhs:','wxv:','bili:')) and row.get('url'):
         try:
             page=browser.work_url(row['url'])
             if vid in (page['item'],page['canonical']):
@@ -100,6 +116,7 @@ class Desk:
         self.db=self.local/'阿木客服.sqlite3'
         self.conn=db=sqlite3.connect(':memory:' if demo else self.db,timeout=6)
         db.row_factory=sqlite3.Row
+        db.create_function('row_group',4,row_group,deterministic=True)
         db.executescript("""
         PRAGMA foreign_keys=ON;
         CREATE TABLE IF NOT EXISTS comments(
@@ -124,6 +141,9 @@ class Desk:
           id INTEGER PRIMARY KEY,ref INTEGER NOT NULL REFERENCES comments(id),ts TEXT NOT NULL,
           phase TEXT NOT NULL,operator TEXT NOT NULL,note TEXT NOT NULL,content TEXT NOT NULL,evidence INTEGER);
         CREATE INDEX IF NOT EXISTS by_reply ON reply_log(ref,id);
+        CREATE TABLE IF NOT EXISTS intake_works(token TEXT NOT NULL REFERENCES intake(token) ON DELETE CASCADE,
+          work TEXT NOT NULL,PRIMARY KEY(token,work));
+        CREATE TABLE IF NOT EXISTS action_kinds(action_id INTEGER PRIMARY KEY REFERENCES reply_log(id),kind TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, ts TEXT,label TEXT,added INT,duplicate INT,skipped INT);
         """)
         self.books=None
@@ -158,9 +178,12 @@ class Desk:
         return file
     def event(self,key,action,detail=''):
         self.conn.execute('INSERT INTO history(ref,ts,event,detail) VALUES (?,?,?,?)',(key,now(),action,detail))
-    def intake(self,token,source):
+    def intake(self,token,source,account='',vid=''):
         """One acquisition can span many pages, works, and SQL batches."""
         self.conn.execute('INSERT OR IGNORE INTO intake(token,ts,source) VALUES(?,?,?)',(token,now(),source))
+        if account and vid:
+            key=row_group(account,vid,source,'')
+            self.conn.execute('INSERT OR IGNORE INTO intake_works(token,work) VALUES(?,?)',(token,key))
 
     def last_intake(self):
         db=self.conn
@@ -181,9 +204,10 @@ class Desk:
                         return dict(ts=j['startedAt'],source='旧版抖音记录',token='legacy'),ids
         return {},set()
 
-    def record_reply(self,idx,phase,operator,note='',content='',evidence=None):
-        self.conn.execute("""INSERT INTO reply_log(ref,ts,phase,operator,note,content,evidence)
+    def record_reply(self,idx,phase,operator,note='',content='',evidence=None,kind=''):
+        action=self.conn.execute("""INSERT INTO reply_log(ref,ts,phase,operator,note,content,evidence)
             VALUES(?,?,?,?,?,?,?)""",(idx,now(),phase,operator,note,content,evidence))
+        if kind:self.conn.execute('INSERT INTO action_kinds VALUES(?,?)',(action.lastrowid,kind))
         self.cache=None
 
     def last_action(self,idx):
@@ -195,12 +219,12 @@ class Desk:
         if self.get(idx)['state']!='待回复' or action.get('phase') in ('已回复','无需回复','待核对'):return
         self.record_reply(idx,'待核对','系统',reason,evidence=evidence)
 
-    def author_signal(self,ref,floor):
+    def author_signal(self,ref):
         """A thread can contain several customers. Never infer a target from a nickname."""
         author=self.get(ref)
         group=rows(self.conn,"""SELECT id,cid,parent,body,uid,state,tags FROM comments
-            WHERE account=? AND vid=? AND (cid=? OR parent=?) AND tags!='8'""",
-            author['account'],author['vid'],author['parent'],author['parent'])
+            WHERE account=? AND (cid=? OR parent=?) AND tags!='8' AND row_group(account,vid,source,url)=?""",
+            author['account'],author['parent'],author['parent'],group_key(platform_of(author),author['account'],author['vid']))
         if not group:return
         only=group[0]
         if (len(group)!=1 or only['parent'] or not author['cid'] or
@@ -212,29 +236,42 @@ class Desk:
         idx=only['id']
         if only['state'] not in ('待回复','回复中','待核对') or self.last_action(idx).get('phase')=='已回复':return
         if self.last_action(idx).get('phase')=='待核对' and only['state']=='待回复':return
-        self.record_reply(idx,'已回复','作品作者','已识别作者回复 · A%05d'%ref,author['body'],ref)
-        # Only initialise the original state on a newly inserted parent.
-        # For prior rows the log supplies the effective state without rewriting them.
-        if idx>floor:
-            self.conn.execute("UPDATE comments SET state='已回复' WHERE id=?",(idx,))
+        self.record_reply(idx,'待核对','作品作者','检测到同楼作者回复 · A%05d'%ref,author['body'],ref,'author')
 
-    def flow(self,r,record,legacy=False):
+    def flow(self,r,record,legacy=False,manual=False,decision=None):
         phase=record.get('phase') or r['state']
-        if r['receipt'] or r['state']=='已回复':phase='已回复'
+        confirmed,label=reply_evidence(r,record if decision is None else decision,manual,legacy)
+        if confirmed:phase=confirmed
         elif r['tags']=='8':phase='作者回复'
         elif r['state']=='已归档' or phase=='已归档':phase='无需回复'
-        elif legacy and not record and phase=='待回复':phase='待核对'
         if phase=='待回复' and r['draft']:phase='已生成草稿'
         r['phase']=phase
+        r['proof']=label
         r['canReply']=phase in ('待回复','已生成草稿') and r['kb']!='skip'
         r['revision']=record.get('id',0)
         r['inquiry'],r['buy'],r['custom']=demands(r)
-        r['note']=record.get('note','') or ('旧记录中有作者回复，需核实对象。' if legacy and not record and phase=='待核对' else '')
+        r['note']=record.get('note','') or ('需要在原作品核实回复对象。' if label and phase=='待核对' else '')
+
+    def decisions(self,idx=None):
+        # A note inherits the displayed state but is never evidence of a send.
+        sql="""SELECT a.*,k.kind FROM reply_log a LEFT JOIN action_kinds k ON k.action_id=a.id"""
+        events=rows(self.conn,sql+' ORDER BY a.id DESC') if idx is None else rows(self.conn,sql+' WHERE a.ref=? ORDER BY a.id DESC',idx)
+        visible,decisions={},{}
+        for e in events:
+            visible.setdefault(e['ref'],e)
+            if e['kind']=='note' or (not e['kind'] and e['phase']=='已回复' and not e['evidence'] and not e['content']):continue
+            decisions.setdefault(e['ref'],e)
+        return visible,decisions,events
+
+    def manual_confirmations(self):
+        return {r[0] for r in self.conn.execute("""SELECT h.ref FROM history h JOIN comments c ON h.ref=c.id
+            WHERE c.state='已回复' AND h.event='手动标记已回复'""")}
+
 
     def legacy_authors(self):
-        return {x[0] for x in self.conn.execute("""SELECT c.id FROM comments c JOIN comments r
-            ON c.account=r.account AND c.vid=r.vid AND r.parent=c.cid
-            WHERE c.cid<>'' AND c.state='待回复' AND r.tags='8'""")}
+        signals={(r['work'],r['parent']) for r in self.cache if r['tags']=='8' and r['parent']}
+        return {r['id'] for r in self.cache if r['cid'] and r['state'] in ('待回复','已回复','待核对','回复中')
+                and (r['work'],r['cid']) in signals}
 
     def handle_reply(self,p):
         idx=int(p['id'])
@@ -279,19 +316,21 @@ class Desk:
             if action!='note':
                 self.conn.execute('UPDATE comments SET state=?,edited=? WHERE id=?',
                     ('已归档' if phase=='无需回复' else phase,now(),idx))
-            self.record_reply(idx,phase,operator,note,content)
+            self.record_reply(idx,phase,operator,note,content,kind='manual' if action=='done' else action)
             self.event(idx,'添加备注' if action=='note' else phase,operator+' · '+(note or content))
         return self.detail(idx)
 
-    def ingest(self,raw,defaults,source='文件',official=False,run=None):
+    def ingest(self,raw,defaults,source='文件',official=False,run=None,report_scope=False):
         db=self.conn;added=dups=bad=0
         samples=[(x[0],int(x[1].split(',')[0])) for x in db.execute('SELECT body,tags FROM comments WHERE modified=1 ORDER BY edited DESC LIMIT 150') if not x[1].startswith('8')]
         moment=now()
         run=run or secrets.token_hex(16)
         evidence=[]
         with db:
-            self.intake(run,source)
-            floor=db.execute('SELECT coalesce(max(id),0) FROM comments').fetchone()[0]
+            if official or source in ('抖音浏览器','小红书浏览器'):
+                self.intake(run,source,defaults.get('account'),defaults.get('item'))
+            else:self.intake(run,source)
+            touched=set();sites=set()
             for x in raw:
                 x={k:clean(v) for k,v in x.items()}
                 body=x.get('body','')
@@ -299,17 +338,41 @@ class Desk:
                 name=x.get('name') or '未提供昵称'
                 account=defaults.get('account') or x.get('account') or '阿木爷爷'
                 title=x.get('title') or defaults.get('title') or ''
-                url=safeurl(x.get('url') or defaults.get('url',''))
-                vid=defaults.get('item') or x.get('vid') or (url.split('/')[-1] if '/video/' in url else '') or url or title
-                if not url and re.fullmatch(r'\d{15,22}',vid):url='https://www.douyin.com/video/'+vid
+                if official or source in ('抖音浏览器','小红书浏览器','示例'):
+                    url=safeurl(x.get('url') or defaults.get('url',''))
+                    vid=defaults.get('item') or x.get('vid') or url or title
+                else:
+                    vid,url=import_scope(x,defaults)
+                platform=platform_of(dict(vid=vid,url=url,source=source))
                 cid=x.get('cid','');parent=x.get('parent') or ''
                 if parent=='0':parent=''
                 uid=x.get('uid') or ''
                 pub=date_text(x.get('published'))
-                sig=digest([bool(official),account,vid,cid] if cid else [False,account,vid,parent,uid or name,body,pub])
+                # Prefer the platform-prefixed ID for new imports. Legacy rows may
+                # still use a bare ID or URL. Never rewrite their saved signature.
+                aliases=[]
+                if not official and platform in ('dy','xhs'):
+                    vid=canonical_vid(platform,vid)
+                    if not vid.startswith(platform+':~'):
+                        aliases=[vid.split(':',1)[1]]
+                        if url:aliases.append(url)
+                def signature(item):
+                    return digest([bool(official),account,item,cid] if cid else [False,account,item,parent,uid or name,body,pub])
+                sig=signature(vid)
                 try:likes=int(float(x.get('likes',0)))
                 except (ValueError,OverflowError):likes=0
-                old=db.execute('SELECT id,body,uid,parent FROM comments WHERE signature=?',(sig,)).fetchone()
+                old=None
+                for key in [sig]+[signature(alias) for alias in aliases]:
+                    candidate=db.execute('SELECT * FROM comments WHERE signature=?',(key,)).fetchone()
+                    if not candidate:continue
+                    if platform_of(dict(candidate))==platform:
+                        old=candidate
+                        break
+                    if key==sig:
+                        sig=digest([platform,sig])
+                        old=db.execute('SELECT * FROM comments WHERE signature=?',(sig,)).fetchone()
+                        if old:break
+                touched.add(group_key(platform,account,vid));sites.add(platform)
                 if old:
                     if old['body']!=body or old['parent']!=parent or (uid and old['uid'] and old['uid']!=uid):
                         self.guard_review(old['id'],'评论标识相同，但作者、正文或回复归属冲突。')
@@ -325,10 +388,16 @@ class Desk:
                 elif not mine and (cid.startswith('web-') or (not cid and not self.demo)):
                     self.guard_review(idx,'缺少稳定评论编号，按内容近似去重，请核对身份。')
                 added+=1
-            for ref in evidence:self.author_signal(ref,floor)
+            db.executemany('INSERT OR IGNORE INTO intake_works(token,work) VALUES(?,?)',((run,k) for k in touched))
+            for ref in evidence:self.author_signal(ref)
             db.execute('INSERT INTO batches(ts,label,added,duplicate,skipped) VALUES(?,?,?,?,?)',(moment,source,added,dups,bad))
         self.cache=None
-        return dict(added=added,duplicate=dups,skipped=bad)
+        result=dict(added=added,duplicate=dups,skipped=bad)
+        if report_scope:
+            result.update(site=next(iter(sites)) if len(sites)==1 else 'all',
+                          work=next(iter(touched)) if len(touched)==1 else 'all')
+        return result
+
     def knowledge(self):
         if self.books is None:
             self.books=rows(self.conn,'SELECT * FROM knowledge ORDER BY id DESC')
@@ -378,20 +447,22 @@ class Desk:
         idx=int(p.get('id') or 0)
         entries=self.knowledge()
         if op=='kb.list':
-            self.filtered({})
-            counts=Counter(i for r in self.cache for i in r['refs'])
-            return dict(categories=KB_CATEGORIES,works=list(self.works().values()),
-                entries=[dict(e,hits=counts[e['id']]) for e in entries])
+            self.filtered(p)
+            counts=Counter(i for r in self.scoped for i in r['refs'])
+            keys={work_key(r) for r in self.scoped}
+            include=lambda k:not p.get('platform') or (self.selection['platform']=='all' and self.selection['selected']=='all') or k=='*' or k in keys
+            return dict(categories=KB_CATEGORIES,works=[w for k,w in self.works().items() if include(k)],
+                entries=[dict(e,hits=counts[e['id']]) for e in entries if include(e['scope'])])
         if op in ('kb.put','kb.delete','kb.preview'):
             old=next((e for e in entries if e['id']==idx),None)
             if idx:must(old and old['revision']==p.get('revision'),'条目已变化，请重新打开知识库。')
             if op!='kb.delete':
                 item=self.edit_entry(p)
                 if op=='kb.preview':
-                    self.filtered({})
+                    self.filtered(p)
                     probe=AnswerIndex([dict(item,id=idx,enabled=1)]+[e for e in entries if e['id']!=idx])
                     samples=[];n=conflict=0
-                    for r in self.cache:
+                    for r in self.scoped:
                         status,hits=probe.lookup(work_key(r),r['body'],r['tags'])
                         if any(e['id']==idx for e in hits):
                             n+=1
@@ -412,6 +483,7 @@ class Desk:
             self.books=self.cache=None
             return idx
         if op in ('kb.plan','kb.batch'):
+            must(p.get('platform')!='all','请先选择回复平台，再批量处理。')
             found=self.filtered(p)[0]
             targets=[r for r in found if r['canReply'] and r['kb']=='match' and not r['hasDraft']]
             token=digest([(r['id'],r['basis']) for r in targets])
@@ -463,10 +535,13 @@ class Desk:
         row['history']=rows(self.conn,'SELECT ts,event,detail FROM history WHERE ref=? ORDER BY id DESC LIMIT 10',row['id'])
         mark=self.conn.execute('SELECT basis,checked FROM draft_review WHERE ref=?',(row['id'],)).fetchone()
         row.update(self.annotated(row,dict(mark) if mark else None))
-        row['log']=rows(self.conn,'SELECT * FROM reply_log WHERE ref=? ORDER BY id DESC',row['id'])
-        legacy=row['cid'] and self.conn.execute("SELECT 1 FROM comments WHERE account=? AND vid=? AND parent=? AND tags='8' LIMIT 1",
-              (row['account'],row['vid'],row['cid'])).fetchone()
-        self.flow(row,row['log'][0] if row['log'] else {},legacy)
+        actions,decisions,row['log']=self.decisions(row['id'])
+        row['platform']=platform_of(row)
+        row['work']=group_key(row['platform'],row['account'],row['vid'])
+        legacy=row['cid'] and self.conn.execute("SELECT 1 FROM comments WHERE account=? AND parent=? AND tags='8' AND row_group(account,vid,source,url)=? LIMIT 1",
+              (row['account'],row['cid'],row['work'])).fetchone()
+        self.flow(row,actions.get(row['id'],{}),bool(legacy),row['id'] in self.manual_confirmations(),decisions.get(row['id'],{}))
+        row['target']=row['work']
         row['scope']=work_key(row)
         row['choices']=self.match(row)[1]
         row['suggestion']=row['choices'][0]['answer'] if row['kb']=='match' else ''
@@ -474,33 +549,125 @@ class Desk:
         row['ready']=bool(self.session and row['source']=='抖音授权' and row['account']==self.session[0] and row['cid'] and not row['receipt'] and row['canReply'])
         row['related']=[]
         if row['uid']:
-            row['related']=rows(self.conn,'SELECT id,body,state FROM comments WHERE uid=? AND account=? AND id<>? ORDER BY id DESC LIMIT 8',row['uid'],row['account'],row['id'])
+            row['related']=rows(self.conn,'SELECT id,body,state FROM comments WHERE uid=? AND account=? AND id<>? AND row_group(account,vid,source,url)=? ORDER BY id DESC LIMIT 8',row['uid'],row['account'],row['id'],row['work'])
         row['thread']=[]
         if row['cid'] or row['parent']:
             pid=row['parent'] or row['cid']
-            row['thread']=rows(self.conn,'SELECT id,name,body FROM comments WHERE account=? AND vid=? AND id<>? AND (cid=? OR parent=?) ORDER BY id LIMIT 25',row['account'],row['vid'],row['id'],pid,pid)
+            row['thread']=rows(self.conn,'SELECT id,name,body FROM comments WHERE account=? AND id<>? AND (cid=? OR parent=?) AND row_group(account,vid,source,url)=? ORDER BY id LIMIT 25',row['account'],row['id'],pid,pid,row['work'])
         return row
+    def latest_work(self):
+        """Latest identified publication, never guessed from the newest comment."""
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='latest_config'").fetchone():
+            return None,False
+        cfg=self.conn.execute('SELECT owner FROM latest_config WHERE id=1').fetchone()
+        if not cfg or not cfg[0]:return None,False
+        for entry, in self.conn.execute('SELECT report FROM latest_runs WHERE owner=? ORDER BY rowid DESC',(cfg[0],)):
+            j=json.loads(entry)
+            if j.get('published') and re.fullmatch(r'dy:\d{5,24}',j.get('item','')):
+                return j,True
+        return None,True
+
+    def scope_rows(self,p):
+        platform=p.get('platform') or 'all'
+        must(platform in PLATFORMS or platform=='all','平台不正确。')
+        work=p.get('work') or ('all' if platform=='all' else 'current')
+        if p.get('video') and not p.get('work'):work='all'
+        options={}
+        for r in reversed(self.cache):
+            if platform!='all' and r['platform']!=platform:continue
+            if r['work'] not in options:
+                options[r['work']]=dict(key=r['work'],platform=r['platform'],account=r['account'],
+                    vid=canonical_vid(r['platform'],r['vid']),title=r['title'] or r['vid'] or '未关联作品',scope=work_key(r))
+        current=next(iter(options),'')
+        identified=False
+        if platform=='dy':
+            j,configured=self.latest_work()
+            if j:
+                current=group_key('dy','抖音网页',j['item'])
+                identified=True
+                if current not in options:
+                    options[current]=dict(key=current,platform='dy',account='抖音网页',vid=j['item'],
+                        title=j.get('title') or j['item'],scope='')
+            elif configured:
+                current=''
+        selected=current if work=='current' else work
+        if selected!='all' and selected not in options:selected=''
+        self.selection=dict(platform=platform,selected=selected,options=list(options.values()),
+            current=current,identified=identified,other=any(r['platform']=='other' for r in self.cache))
+        scoped=[r for r in self.cache if r['work'] in options and
+                (selected=='all' or selected==r['work']) and
+                (not p.get('video') or p['video']==r['vid'])]
+        # New arrivals belong to the last read of this exact scope, even when
+        # another platform fetched later or this read added no new rows.
+        if platform=='all' and selected=='all' and not p.get('video'):
+            self.recent=self.last_run
+        else:
+            keys={r['work'] for r in scoped}
+            if selected and selected!='all':keys.add(selected)
+            self.recent=max((self.runs[k] for k in keys if k in self.runs),
+                            key=lambda m:m['seq'],default={})
+        self.scoped=scoped
+        self.totals=Counter()
+        count=Counter((r['platform'],r['account'],r['uid']) for r in scoped if r['uid'])
+        for r in scoped:
+            r['fresh']=bool(self.recent and r['arrival']==self.recent['token'])
+            r['lanes']=list(lanes(r))
+            self.totals.update(r['lanes'])
+            r['multi']=bool(r['uid'] and count[r['platform'],r['account'],r['uid']]>1)
+        return scoped
+
+    def work_runs(self):
+        self.runs={}
+        arrivals={r[0]:r[1] for r in self.conn.execute('SELECT ref,token FROM arrivals')}
+        catalog={r['token']:r for r in rows(self.conn,'SELECT rowid AS seq,* FROM intake')}
+        self.last_run=next(reversed(catalog.values()),{})
+        if not self.last_run:
+            old,refs=self.last_intake()
+            if old:
+                self.last_run=catalog[old['token']]=dict(old,seq=0)
+                arrivals.update(dict.fromkeys(refs,old['token']))
+        def remember(key,token):
+            if token in catalog and self.runs.get(key,{}).get('seq',-1)<catalog[token]['seq']:
+                self.runs[key]=catalog[token]
+        for r in self.cache:
+            r['platform']=platform_of(r)
+            r['work']=group_key(r['platform'],r['account'],r['vid'])
+            r['arrival']=arrivals.get(r['id'],'')
+            remember(r['work'],r['arrival'])
+        for key,token in self.conn.execute('SELECT work,token FROM intake_works'):
+            remember(key,token)
+        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='latest_runs'").fetchone():
+            for token,report in self.conn.execute("SELECT run,report FROM latest_runs JOIN intake ON token=run"):
+                j=json.loads(report)
+                if j.get('item') and j.get('published'):
+                    remember(group_key('dy','抖音网页',j['item']),token)
+
+    def scoped_check(self,p):
+        if not p.get('platform'):return
+        r=self.get(p['id'])
+        key=group_key(platform_of(r),r['account'],r['vid'])
+        must(p['platform']==platform_of(r) and p.get('target')==key,
+             '请切换到原评论所属的平台和作品后操作。')
+        work=p.get('work','')
+        must(work in (key,'all'),'作品已切换，请重新核对原评论。')
+
     def filtered(self,p):
         if self.cache is not None and self.read_version!=self.conn.execute('PRAGMA data_version').fetchone()[0]:
             self.cache=self.books=None
         if self.cache is None:
             self.read_version=self.conn.execute('PRAGMA data_version').fetchone()[0]
-            self.cache=rows(self.conn,'SELECT id,name,body,tags,state,title,vid,cid,published,received,score,likes,uid,account,edited,reason,url,draft,modified,receipt FROM comments')
-            count=Counter((r['account'],r['uid']) for r in self.cache if r['uid'])
+            self.cache=rows(self.conn,'SELECT id,name,body,tags,state,title,vid,cid,parent,published,received,score,likes,uid,account,edited,reason,url,draft,modified,receipt,source FROM comments ORDER BY id')
+            self.work_runs()
             marks={m['ref']:m for m in rows(self.conn,'SELECT * FROM draft_review')}
-            self.recent,fresh=self.last_intake()
-            actions={m['ref']:m for m in rows(self.conn,'SELECT id,ref,phase,note FROM reply_log WHERE id IN (SELECT max(id) FROM reply_log GROUP BY ref)')}
+            actions,decisions,_=self.decisions()
             legacy=self.legacy_authors()
-            self.totals=Counter()
+            manual=self.manual_confirmations()
             for r in self.cache:
                 r.update(self.annotated(r,marks.get(r['id'])))
-                self.flow(r,actions.get(r['id'],{}),r['id'] in legacy)
-                r['fresh']=r['id'] in fresh
-                r['lanes']=list(lanes(r))
-                self.totals.update(r['lanes'])
+                self.flow(r,actions.get(r['id'],{}),r['id'] in legacy,r['id'] in manual,decisions.get(r['id'],{}))
                 r['code']='A%05d'%r['id']
-                r['multi']=count[(r['account'],r['uid'])]>1 if r['uid'] else False
                 r['text']=norm(' '.join([r['name'],r['title'],r['body'],r['code'],r['cid']]))
+        self.scope_rows(p)
         q=clean(p.get('q'))
         exact=q.startswith(('“','"')) and q.endswith(('”','"'))
         tags,period,status,price,repeat,words=query(q if not exact else '')
@@ -512,7 +679,7 @@ class Desk:
         days=int(p.get('days') or period)
         limit=(datetime.now()-timedelta(days=max(0,days-1))).strftime('%Y-%m-%d')
         bucket=[0]*len(LABELS);pending=0;out=[];filtered=0
-        for r in self.cache:
+        for r in self.scoped:
             if not kb_filter(r,p.get('knowledge','')):continue
             if exact_code and r['id']!=int(exact_code[1]):continue
             if p.get('lane') and p['lane'] not in r['lanes']:continue
@@ -535,9 +702,12 @@ class Desk:
     def listpage(self,p):
         out,bucket,pending,filtered=self.filtered(p)
         start=max(0,min(int(p.get('start',0)),max(0,(len(out)-1)//60*60)))
-        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply')} for r in out[start:start+60]]
-        vids={r['vid']:r['title'] or r['vid'] for r in self.cache if r['vid']}
-        return dict(totals=dict(self.totals),intake=self.recent,knowledgeCount=len(self.knowledge()),items=items,total=len(out),filtered=filtered,all=len(self.cache),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
+        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply','work','platform','proof')} for r in out[start:start+60]]
+        vids={w['vid']:w['title'] for w in self.selection['options'] if w['vid']}
+        keys={work_key(r) for r in self.scoped}
+        n=sum(e['scope']=='*' or e['scope'] in keys for e in self.knowledge())
+        proofs=Counter(r['proof'] for r in out if r['proof'])
+        return dict(**self.selection,proofs=dict(proofs),totals=dict(self.totals),intake=self.recent,knowledgeCount=n,items=items,total=len(out),filtered=filtered,all=len(self.scoped),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
     def export(self,p,template=False):
         dest=self.root/'导出';dest.mkdir(exist_ok=True)
         fp=dest/(('评论导入模板' if template else '筛选结果')+'-'+stamp()+'.csv')
@@ -546,13 +716,13 @@ class Desk:
             return "'"+s if s.lstrip().startswith(('=','-','+','@')) else s
         with fp.open('w',encoding='utf-8-sig',newline='') as f:
             w=csv.writer(f)
-            head=['用户昵称','评论内容','发布时间','评论ID','视频标题','视频链接','视频ID','用户标识','父评论ID','点赞数','所属账号']
+            head=['用户昵称','评论内容','发布时间','评论ID','视频标题','视频链接','视频ID','用户标识','父评论ID','点赞数','所属账号','平台']
             w.writerow(head if template else head+['分类','状态','草稿','本机编号'])
             if not template:
                 a=self.filtered(p)[0]
                 for s in a:
                     r=self.get(s['id']);vals=[r[k] for k in ['name','body','published','cid','title','url','vid','uid','parent','likes','account']]
-                    w.writerow(list(map(safe,vals+['、'.join(LABELS[int(t)] for t in r['tags'].split(',')),s['phase'],r['draft'],s['code']])))
+                    w.writerow(list(map(safe,vals+[PLATFORMS[s['platform']],'、'.join(LABELS[int(t)] for t in r['tags'].split(',')),s['phase'],r['draft'],s['code']])))
         return fp
 
     def change(self,op,p):
@@ -574,7 +744,7 @@ class Desk:
             if op=='state':
                 must(row['tags']!='8','作者回复仅用于上下文。')
                 state=p['state'];must(state in ('已回复','已归档'),'请先核实回复结果。')
-                self.record_reply(idx,'已回复' if state=='已回复' else '无需回复','人工','手动标记',text if state=='已回复' else '')
+                self.record_reply(idx,'已回复' if state=='已回复' else '无需回复','人工','手动标记',text if state=='已回复' else '',kind='manual')
                 db.execute('UPDATE comments SET state=?,edited=? WHERE id=?',(state,now(),idx))
                 self.event(idx,'手动标记'+state,text if state=='已回复' else '')
             if op in ('save','state','send') or (op=='tag' and row['canReply']):
@@ -611,12 +781,15 @@ class Desk:
             totals.update(self.ingest(vals,dict(account=account,item=item,title=p.get('title'),url=p.get('url')),'抖音授权',True,run=run))
         try:
             connect.fetch(account,item,token,p.get('replies'),put)
+            if not totals:put([],'')
             self.session=(account,token)
         except Exception as ex:
             if not totals:raise
-            return dict(totals,warning='仅获取部分，'+str(ex))
-        return dict(totals)
+            return dict(totals,site='dy',work=group_key('dy',account,item),warning='仅获取部分，'+str(ex))
+        return dict(totals,site='dy',work=group_key('dy',account,item))
     def call(self,op,p):
+        if op in ('send','save','state','tag','reply.record','kb.copy','kb.generate','kb.approve','open'):
+            self.scoped_check(p)
         if op.startswith('kb.'):return self.kb_call(op,p)
         if op.startswith(('web.','latest.')):return self.web.call(self,op,p)
         if op in ('sync','upgrade') and self.web.busy():raise ValueError('请先结束浏览器任务。')
@@ -630,15 +803,17 @@ class Desk:
             self.preview=None
             raw=parse(p.get('text',''),p.get('file',''),p.get('base64',''))
             must(0<len(raw)<=50000,'未找到评论或超过单批 5 万条限制。')
-            cfg={k:clean(p.get(k)) for k in ('url','title','account')}
-            must(not cfg['url'] or safeurl(cfg['url']),'请提供抖音或小红书作品网址，或留空。')
+            cfg={k:clean(p.get(k)) for k in ('url','title','account','item','platform')}
+            if cfg['url']:must(safeurl(cfg['url']),'请提供支持的作品网址，或改填作品编号。')
+            for x in raw:import_scope(x,cfg)
             self.preview=raw,cfg,'文件' if p.get('file') else '粘贴'
             return dict(n=len(raw),rows=raw[:8])
         if op=='import':
             must(self.preview and not self.demo,'请先预览评论。')
             data=self.preview;self.preview=None
-            return self.ingest(*data)
+            return self.ingest(*data,report_scope=True)
         if op=='batch':
+            must(p.get('platform')!='all','请先选择回复平台，再批量处理。')
             # Earlier clients used this call for generic templates. Once a
             # library exists never fall back to a template on a missing answer.
             if self.knowledge():
