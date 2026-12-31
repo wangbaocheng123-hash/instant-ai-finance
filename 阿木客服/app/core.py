@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 from formats import PLATFORMS, platform_of, import_scope
-from intent import reply_evidence
+from intent import reply_evidence, inquiry_topic, technical_question
 from formats import normal, parse, safeurl, date_text, ocrlines
 from intent import LABELS, classify, draft, norm, query
 from intent import KB_CATEGORIES, AnswerIndex, WOOD_KIND, question_key
@@ -60,6 +60,9 @@ def work_key(row):
     return digest([row['account'],vid])
 
 
+TOPIC_LABELS={'wood':'木材咨询','tech':'技术咨询','buy':'购买咨询','custom':'定制咨询',
+              'product':'产品咨询','service':'售后咨询','other':'其他咨询'}
+
 def demands(r):
     tags=set(r['tags'].split(','))
     if tags & {'7','8'}:return False,False,False
@@ -74,6 +77,7 @@ def demands(r):
     service='2' in tags and has('买|拍[了的]|下单|裂开了|寄|退|换货|漏发|补发|售后|发货|快递|物流|维修|订单|收到')
     if buy or custom or service or '4' in tags or r['kb'] in ('match','conflict') or question_key(s)==WOOD_KIND:
         return True,buy,custom
+    if technical_question(s):return True,False,False
     if has('请问|请教|想问|求教|求个|求一个|求图纸|能不能教|想学|想知道|能否|可否|没看懂|能讲|可以.{0,8}[吗嘛]|能做.{0,6}[吗嘛]'):
         return True,False,False
     if has('没什么|没有什么|啥也|怎么会|怎么可能|干嘛|多此一举|不就|用得着|何必|何苦|谁还|你见过|你用过|跟我一样|我不知道|不知道为什么|用不多长|什么关系|有什么用|啥意思|啥玩意|有什么必要|不行吗|不是.{0,8}吗|吗[，,。！].{5}'):
@@ -143,6 +147,8 @@ class Desk:
         CREATE INDEX IF NOT EXISTS by_reply ON reply_log(ref,id);
         CREATE TABLE IF NOT EXISTS intake_works(token TEXT NOT NULL REFERENCES intake(token) ON DELETE CASCADE,
           work TEXT NOT NULL,PRIMARY KEY(token,work));
+        CREATE TABLE IF NOT EXISTS inquiry_choices(
+          ref INTEGER PRIMARY KEY REFERENCES comments(id),topic TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS action_kinds(action_id INTEGER PRIMARY KEY REFERENCES reply_log(id),kind TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, ts TEXT,label TEXT,added INT,duplicate INT,skipped INT);
         """)
@@ -250,6 +256,9 @@ class Desk:
         r['canReply']=phase in ('待回复','已生成草稿') and r['kb']!='skip'
         r['revision']=record.get('id',0)
         r['inquiry'],r['buy'],r['custom']=demands(r)
+        r['topic']=''
+        if r['inquiry']:
+            r['topic']=r.get('topicChoice') or inquiry_topic(r['body'],r['tags'],r.get('modified',False))
         r['note']=record.get('note','') or ('需要在原作品核实回复对象。' if label and phase=='待核对' else '')
 
     def decisions(self,idx=None):
@@ -531,6 +540,8 @@ class Desk:
         return dict(r)
     def detail(self,idx):
         row=self.get(idx)
+        choice=self.conn.execute('SELECT topic FROM inquiry_choices WHERE ref=?',(idx,)).fetchone()
+        row['topicChoice']=choice[0] if choice else ''
         row['code']='A%05d'%row['id']
         row['history']=rows(self.conn,'SELECT ts,event,detail FROM history WHERE ref=? ORDER BY id DESC LIMIT 10',row['id'])
         mark=self.conn.execute('SELECT basis,checked FROM draft_review WHERE ref=?',(row['id'],)).fetchone()
@@ -662,7 +673,9 @@ class Desk:
             actions,decisions,_=self.decisions()
             legacy=self.legacy_authors()
             manual=self.manual_confirmations()
+            choices=dict(self.conn.execute('SELECT ref,topic FROM inquiry_choices'))
             for r in self.cache:
+                r['topicChoice']=choices.get(r['id'],'')
                 r.update(self.annotated(r,marks.get(r['id'])))
                 self.flow(r,actions.get(r['id'],{}),r['id'] in legacy,r['id'] in manual,decisions.get(r['id'],{}))
                 r['code']='A%05d'%r['id']
@@ -678,6 +691,9 @@ class Desk:
         if exact_code:words=[]
         days=int(p.get('days') or period)
         limit=(datetime.now()-timedelta(days=max(0,days-1))).strftime('%Y-%m-%d')
+        topic=p.get('topic','')
+        must(not topic or topic in TOPIC_LABELS,'找不到该咨询分类。')
+        self.topics=Counter()
         bucket=[0]*len(LABELS);pending=0;out=[];filtered=0
         for r in self.scoped:
             if not kb_filter(r,p.get('knowledge','')):continue
@@ -694,20 +710,25 @@ class Desk:
             filtered+=1
             for t in group:bucket[t]+=1
             if tag!='' and int(tag) not in group:continue
+            if r['topic']:self.topics[r['topic']]+=1
+            if topic and r['topic']!=topic:continue
             out.append(r)
             if r['canReply']:pending+=1
         order=p.get('order')
         out.sort(key=lambda r:(r['score'] if order=='score' else r['likes'] if order=='likes' else 0,r['published'] or r['received'],r['id']),reverse=True)
+        if p.get('lane') in ('todo','ask') and not topic and order in ('score',None,''):
+            rank={key:i for i,key in enumerate(TOPIC_LABELS)}
+            out.sort(key=lambda r:rank.get(r['topic'],len(rank)))
         return out,bucket,pending,filtered
     def listpage(self,p):
         out,bucket,pending,filtered=self.filtered(p)
         start=max(0,min(int(p.get('start',0)),max(0,(len(out)-1)//60*60)))
-        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply','work','platform','proof')} for r in out[start:start+60]]
+        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply','work','platform','proof','topic')} for r in out[start:start+60]]
         vids={w['vid']:w['title'] for w in self.selection['options'] if w['vid']}
         keys={work_key(r) for r in self.scoped}
         n=sum(e['scope']=='*' or e['scope'] in keys for e in self.knowledge())
         proofs=Counter(r['proof'] for r in out if r['proof'])
-        return dict(**self.selection,proofs=dict(proofs),totals=dict(self.totals),intake=self.recent,knowledgeCount=n,items=items,total=len(out),filtered=filtered,all=len(self.scoped),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
+        return dict(**self.selection,topics=dict(self.topics),topicLabels=TOPIC_LABELS,topicOrder=list(TOPIC_LABELS),proofs=dict(proofs),totals=dict(self.totals),intake=self.recent,knowledgeCount=n,items=items,total=len(out),filtered=filtered,all=len(self.scoped),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
     def export(self,p,template=False):
         dest=self.root/'导出';dest.mkdir(exist_ok=True)
         fp=dest/(('评论导入模板' if template else '筛选结果')+'-'+stamp()+'.csv')
@@ -717,12 +738,12 @@ class Desk:
         with fp.open('w',encoding='utf-8-sig',newline='') as f:
             w=csv.writer(f)
             head=['用户昵称','评论内容','发布时间','评论ID','视频标题','视频链接','视频ID','用户标识','父评论ID','点赞数','所属账号','平台']
-            w.writerow(head if template else head+['分类','状态','草稿','本机编号'])
+            w.writerow(head if template else head+['分类','状态','草稿','本机编号','咨询类别'])
             if not template:
                 a=self.filtered(p)[0]
                 for s in a:
                     r=self.get(s['id']);vals=[r[k] for k in ['name','body','published','cid','title','url','vid','uid','parent','likes','account']]
-                    w.writerow(list(map(safe,vals+[PLATFORMS[s['platform']],'、'.join(LABELS[int(t)] for t in r['tags'].split(',')),s['phase'],r['draft'],s['code']])))
+                    w.writerow(list(map(safe,vals+[PLATFORMS[s['platform']],'、'.join(LABELS[int(t)] for t in r['tags'].split(',')),s['phase'],r['draft'],s['code'],TOPIC_LABELS.get(s['topic'],'')])))
         return fp
 
     def change(self,op,p):
@@ -731,11 +752,20 @@ class Desk:
         text=clean(p.get('draft'))
         must(len(text)<=3000,'草稿不能超过 3000 字。')
         with db:
-            if op in ('state','send','save','tag'):
+            if op in ('state','send','save','tag','topic'):
                 db.execute('BEGIN IMMEDIATE')
                 row=self.detail(idx)
                 must(row['signature']==p['signature'] and row['revision']==p.get('revision',0),'处理记录已变化，请刷新。')
                 if op!='tag':must(row['canReply'],'已处理、锁定或待核对的评论不能再次操作。')
+            if op=='topic':
+                choice=p.get('topicChoice')
+                must(row['inquiry'] and (choice=='' or choice in TOPIC_LABELS),'请选择有效的咨询分类。')
+                must(row['topicChoice']==p.get('previousChoice'),'咨询分类已变化，请刷新。')
+                if choice!=row['topicChoice']:
+                    if choice:
+                        db.execute('INSERT OR REPLACE INTO inquiry_choices(ref,topic) VALUES(?,?)',(idx,choice))
+                    else:db.execute('DELETE FROM inquiry_choices WHERE ref=?',(idx,))
+                    self.event(idx,'调整咨询分类',TOPIC_LABELS.get(choice,'自动识别'))
             if op=='tag':
                 tags=sorted(set(int(t) for t in p['tags']))
                 must(tags and all(0<=v<8 for v in tags) and row['tags']!='8','请选择分类。')
@@ -788,7 +818,7 @@ class Desk:
             return dict(totals,site='dy',work=group_key('dy',account,item),warning='仅获取部分，'+str(ex))
         return dict(totals,site='dy',work=group_key('dy',account,item))
     def call(self,op,p):
-        if op in ('send','save','state','tag','reply.record','kb.copy','kb.generate','kb.approve','open'):
+        if op in ('send','save','state','tag','topic','reply.record','kb.copy','kb.generate','kb.approve','open'):
             self.scoped_check(p)
         if op.startswith('kb.'):return self.kb_call(op,p)
         if op.startswith(('web.','latest.')):return self.web.call(self,op,p)
@@ -798,7 +828,7 @@ class Desk:
         if op=='detail':return self.detail(p['id'])
         if op=='sync':return self.sync(p)
         if op=='disconnect':self.session=None;return True
-        if op in ('state','tag','save','send'):return self.change(op,p)
+        if op in ('state','tag','topic','save','send'):return self.change(op,p)
         if op=='preview':
             self.preview=None
             raw=parse(p.get('text',''),p.get('file',''),p.get('base64',''))

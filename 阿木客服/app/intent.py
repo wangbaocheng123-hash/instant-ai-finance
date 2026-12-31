@@ -179,3 +179,78 @@ def reply_evidence(r,record,manual=False,author=False):
     if state=='已回复' or phase=='已回复':
         return '待核对','旧标记待核实'
     return unchanged
+
+
+# Topic routing is separate from knowledge matching. A loose transcription
+# match can put a question in the right queue, but never selects an answer.
+def _topic_text(body):
+    return re.sub(r'\[[^\]]{1,18}\]|\s+','',body or '')
+
+_WOOD_QUERY=re.compile(
+    r'(?:什么|啥|哪[一种个类]+|何种)(?:样的|的)?(?:木|树)'
+    r'|(?:木头|木料|木材|树种|木种|木质|木纹).{0,8}(?:叫什么|叫啥|哪种|什么|啥名|学名|品种|树种|材质)'
+    r'|(?:是|用的|用的是|是不是)(?:红花梨|花梨|黄花梨|红木|紫檀|松木|橡木|榉木|榆木|胡桃木|樟木|杉木|柚木|檀木|楠木)')
+_TECH_PART=re.compile(
+    r'榫|暗[隼笋损]|[隼笋损][卯铆冒头眼槽]|[加做开留凿插打](?:一?个|一?道)?[隼笋损]|卯眼|卯槽|开卯'
+    r'|[楔锲契]子|木楔|[打加]楔|[楔锲契]入|木销|插销|柄头|斧[头柄把]|[锛錛]|[奔犇笨本][头頭柄把]|装奔|锤[头柄把]'
+    r'|手柄|木柄|木把|斧子|锛子|刨子|凿子|把手|把子|锯条|锯片|刃口|刀刃|锉刀|钻头|刨刀'
+    r'|工艺|接头|结构|机关|角度|受力|摩擦力|木纹|胶水|胶合|木工胶|钉子')
+_TECH_ACTION=re.compile(
+    r'拼接|连接|锁住|固定|松动|紧固|拆卸|安装|装配|装上|拆开|拿下来|拔出|卸下|嵌入|加固|衔接|卡住'
+    r'|开槽|切削|切割|打磨|打孔|打眼|钻孔|凿孔|锯开|开孔|上漆|上蜡|上胶|用胶|磨刃|抛光|打蜡|找平|放样'
+    r'|开裂|劈裂|防裂|断裂|变形|干燥|烘干|热胀冷缩|含水率|开刃|磨刀')
+_TECH_ASK=re.compile(
+    r'怎么|如何|怎样|为什么|为啥|咋[做弄接装拆开用锁磨切打]|什么原理|啥原理|哪一步|有何作用|[有起]什么作用|怎么回事|有没有|有啥用|有何用|有什么用|哪里受力'
+    r'|会不会|能不能|要不要|需不需要|可不可以|行不行|对不对|稳不稳|能否|合不合理|是否|可否|是不是|牢不牢|结不结实|能[撑用]多久'
+    r'|多[深厚宽粗大]|多长(?!时间|的?时候)|角度(?:是|要|在)?多少|多少[度寸毫厘公米]|几[度寸毫厘公米]|[吗嘛][？?。！!啊呀呢，,]*$|(?<![这那什怎多])么[？?。！!]*$')
+_TECH_FAILURE=re.compile(r'断|折|裂|劈|崩|碎|松(?!木|树)|掉|脱|滑|甩|散|伤|摇晃|磨损|不牢|牢固|耐用|结实|安全|强度')
+_ORDER_ISSUE=re.compile(r'退[款换货]|换货|漏发|发错|补发|售后|没收到|没到货|快递|物流|还没发货|订单号|保修|维修|买[了回的过]|收到的|到手|刚买|已经?(?:下单|拍)')
+_SALE_ASK=re.compile(r'价格|多少钱|多钱|什么价|怎么卖|哪里买|怎么买|能买到|有卖|求购|求.{0,3}链接|有链接|发个链接|要买|想买|订购|购买|下单|小黄车|有货|运费')
+_CUSTOM_ASK=re.compile(r'定[制做]|订[制做]|来图加工|帮我做|按.{0,8}(?:图纸|尺寸|规格).{0,5}(?:加工|定做|做)')
+
+
+def technical_question(body):
+    """Recognise woodworking questions even where a rhetorical filter sees 不就."""
+    s=_topic_text(body)
+    if not s or _ORDER_ISSUE.search(s) or _SALE_ASK.search(s) or _CUSTOM_ASK.search(s):
+        return False
+    if re.search(r'我(?:已经|终于|总算)?(?:知道|看懂|学会|明白).{0,6}(?:怎么|如何|为什么)|无论如何|不管怎么|怎么这么|怎么那么|谁还|多此一举|何必',s):
+        return False
+    # Reject a retort, reported speech or a self-answered explanation.
+    if re.search(r'你.{0,4}(?:见过|用过|听过).{0,22}[吗嘛么?？].{0,20}我.{0,4}(?:见过|用过|听过)'
+                 r'|怎么(?:可能|会)?像你|怎么(?:会|可能)有你|问题是.{0,40}怎么.{0,40}(?:没|不).{0,8}(?:作用|用处)'
+                 r'|没(?:有)?起到什么作用',s):
+        return False
+    part=_TECH_PART.search(s)
+    action=_TECH_ACTION.search(s)
+    if not part and not action:
+        # Short follow-ups may refer to the part shown in the video.
+        return bool(re.fullmatch(r'(?:那|这样|这|那样|这下)?(?:还|岂)?不就(?:断|折|裂|劈|碎|松|脱|散)(?:开|掉)?了?[吗么嘛][?？。！!]*',s))
+    # Material identity is a separate topic, even for a specific component.
+    if _WOOD_QUERY.search(s) and not action and not _TECH_FAILURE.search(s):return False
+    if re.search(r'真(?:棒|厉害|漂亮|好看)|太(?:棒|厉害|漂亮|好看)|好手艺|巧夺天工|了不起',s) and not action and not _TECH_FAILURE.search(s):
+        return False
+    if _TECH_ASK.search(s):return True
+    if part and re.search(r'岂不|不怕|难道',s) and _TECH_FAILURE.search(s):return True
+    return bool(re.search(r'[?？]',s) and (_TECH_FAILURE.search(s) or action or '原理' in s))
+
+
+def inquiry_topic(body,tags,modified=False):
+    """Choose one display topic for an inquiry. No tags or replies are changed."""
+    labels=set(t.strip() for t in (tags or '').split(','))
+    if labels & {'7','8'}:return 'other'
+    if modified:
+        for tag,topic in [('2','service'),('1','custom'),('0','buy'),('3','product')]:
+            if tag in labels:return topic
+        return 'other'
+    s=_topic_text(body)
+    if _ORDER_ISSUE.search(s):return 'service'
+    if _CUSTOM_ASK.search(s):return 'custom'
+    if _SALE_ASK.search(s) and not re.search('不想买|不是要买|不打算买|不用买|不需要买',s):return 'buy'
+    if technical_question(s):return 'tech'
+    if question_key(s)==WOOD_KIND or _WOOD_QUERY.search(s):return 'wood'
+    if '1' in labels:return 'custom'
+    if '0' in labels:return 'buy'
+    if '2' in labels:return 'service'
+    if '3' in labels:return 'product'
+    return 'other'

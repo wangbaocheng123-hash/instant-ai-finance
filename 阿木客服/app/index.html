@@ -38,9 +38,9 @@ select{font-size:13px;padding:7px 9px}#video{max-width:195px}
 #items{overflow:auto;flex:1}#summary,#pager{font-size:12px;padding:11px 24px;color:var(--muted);background:#fbfcfa;border-bottom:1px solid var(--line)}
 #summary{min-height:46px}#pager{border:0;border-top:1px solid var(--line)}
 #detail{width:38%;min-width:330px;max-width:520px;overflow:auto;padding:22px 24px;border-left:1px solid var(--line)}
-.entry{display:block;width:100%;border-radius:0;text-align:left;border:none;border-bottom:1px solid #e9edea;white-space:normal;padding:15px 23px 16px;position:relative}
+.entry{display:flex;align-items:flex-start;justify-content:flex-start;gap:13px;width:100%;border-radius:0;text-align:left;border:none;border-bottom:1px solid #e9edea;white-space:normal;padding:14px 23px;position:relative}
 .entry:hover{background:#f6faf8}.entry.chosen{background:#eef7f3;box-shadow:inset 3px 0 var(--teal)}
-.avatar{display:grid;place-items:center;height:30px;width:30px;flex-shrink:0;border-radius:50%;font-size:13px;font-weight:bold;background:#e0eee8;color:#266351}
+.avatar{display:grid;place-items:center;height:44px;width:44px;flex-shrink:0;border-radius:50%;font-size:18px;font-weight:bold;background:#e0eee8;color:#266351}
 .a1{background:#f4ebd9;color:#91632a}.a2{background:#ecebf7;color:#645883}.a3{background:#e2ebf6;color:#445e85}
 .clip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.msg{font-size:14px;line-height:1.65;margin:7px 0 9px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .badge{display:inline-flex;white-space:nowrap;font-size:12px;line-height:21px;padding:0 7px;border-radius:5px;background:#ecf0ee;color:#55665e;font-weight:500}.b0{background:#fbeadf;color:#a04917}.b1,.b4{background:#f8f0d7;color:#835c16}.b2{color:#ac4343;background:#fde8e8}.b3,.b5{background:#e5edf9;color:#345f97}.wait{color:#a6642a}.sent{color:var(--teal)}
@@ -121,7 +121,6 @@ main.library>#intake{display:none}
 #replyForm .bubble{max-height:135px;overflow:auto}
 #replyForm textarea{margin-top:5px}
 #replyForm input[type=checkbox]{accent-color:var(--teal)}
-.entry .newFlag{font-weight:600;color:var(--teal);white-space:nowrap}
 .entry .row small{white-space:nowrap}
 #bar{padding-top:2px}
 @media(max-height:910px){nav button,aside>button{padding-block:7px}.brand{padding-bottom:14px}.grouplabel{padding-top:9px}}
@@ -147,6 +146,26 @@ main.library>#intake{display:none}
 header{padding-block:15px}
 @media(max-width:1100px){#scopeBar{padding-inline:16px;gap:11px}#sites{gap:10px}#workSelect span{display:none}#sites button{font-size:12px}}
 @media(max-height:770px){header{padding-block:9px}#intake{padding-block:2px}#sites button{padding-block:8px}#latestBar{padding-block:6px}#bar{padding-bottom:7px}}
+#topicBar{padding:7px 23px;gap:10px 16px;border-bottom:1px solid var(--line);background:#fafcfb;flex-wrap:wrap}
+main.library>#topicBar{display:none}
+#topics{gap:4px;flex-wrap:wrap}
+#topics button{background:transparent;border:0;padding:6px 10px;color:#455b54;gap:6px;border-radius:7px}
+#topics button:hover{background:#edf4f0}
+#topics button[aria-pressed=true]{background:var(--teal);color:white;font-weight:600}
+#topics .topicN{font-size:12px;font-variant-numeric:tabular-nums;opacity:.84}
+.topicGroup{display:flex;align-items:center;gap:8px;margin:0;padding:9px 23px 6px;font-size:13px;font-weight:600;color:#43655a;background:#fafcfb}
+.topicGroup:after{content:"";height:1px;background:#e4ebe6;flex:1;margin-left:6px}
+.entry .nickname,#detail .nickname{font-size:16px;font-weight:650;line-height:1.45;min-width:0}
+.entry .person{min-width:0;flex:1;display:block}
+.entry .row{gap:9px}
+.entry .msg{font-size:13px;font-weight:400;line-height:1.65;margin:4px 0 0;color:#344940}
+.entry .workLine{display:block;margin-top:4px}
+.entry .freshDot{width:7px;height:7px;background:#168467;flex:none;border-radius:50%}
+#detail .commentText{font-size:13px;line-height:1.75;margin:12px 0 6px}
+#detail .byline{margin-top:2px;font-variant-numeric:tabular-nums}
+#topicChoice{width:100%;margin:6px 0 12px}
+@media(max-width:1090px){#topicBar{padding-inline:12px;gap:5px}#topics button{padding:6px 8px}.topicGroup{padding-inline:15px}.entry .row{gap:6px}}
+@media(max-width:950px){.entry .when{display:none}}
 </style>
 <body>
 <div id="app">
@@ -169,6 +188,7 @@ header{padding-block:15px}
 <select id="order" aria-label="排序"><option value="score">优先处理</option><option value="time">最新在前</option><option value="likes">点赞最多</option></select>
 <span class="fill"></span><button data-act="reset" class="link">重置</button><button data-act="export" data-ico="down">导出结果</button>
 </div>
+<section id="topicBar" class="row spread hide" aria-label="咨询分类"><div id="topics" class="row" role="group" aria-label="筛选问题类别"></div><div id="topicActions"></div></section>
 <section id="book" class="column">
  <header><h1>木工知识库</h1><label class="search"><span class="row" id="bookMag"></span><input id="bookQuery" aria-label="搜索知识" placeholder="搜索标题、问法、回复或作品"></label><button class="primary" data-act="kNew" data-ico="plus">新增知识</button></header>
  <div class="row wrap" id="bookTools">
@@ -210,7 +230,7 @@ const icon=n=>'<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="'+
 for(let el of document.querySelectorAll('[data-ico]'))el.insertAdjacentHTML('afterbegin',icon(el.dataset.ico))
 $('mag').innerHTML=icon('search')
 const show=(id,on)=>$(id).classList.toggle('hide',!on)
-let lane='',seq=0,requests=new Map(),list={},current=null,tag='',start=0,rev=0,detailRev=0,debounce,tabId='',picked=null,updateInfo,review=null
+let lane='',topic='',seq=0,requests=new Map(),list={},current=null,tag='',start=0,rev=0,detailRev=0,debounce,tabId='',picked=null,updateInfo,review=null
 function toast(s){
  if($('dlg').open){$('notice').textContent=s;return}
  let t=document.createElement('div');t.textContent=s;t.className='toast';$('toasts').append(t);setTimeout(()=>t.remove(),4200)
@@ -284,9 +304,9 @@ function workspaceBanner(){
  delete $('latestActions').dataset.layout
  $('latestSummary').innerHTML='<div class="row"><strong>'+label+'</strong><span class="clip">'+esc(title)+'</span><small>共 '+list.all+' 条</small></div><div class="small">'+hint+'</div>'
 }
-const params=()=>Object.assign({tag,start,lane,...selection()},Object.fromEntries(['q','state','knowledge','days','order'].map(k=>[k,$(k).value])))
-const badge=t=>'<span class="badge b'+t+'">'+list.labels[t]+'</span>'
-const badges=r=>r.inquiry&&r.tags==='6'?'<span class="badge kref">咨询问题</span>':r.tags.split(',').map(badge).join(' ')
+const params=()=>Object.assign({tag,start,lane,topic,...selection()},Object.fromEntries(['q','state','knowledge','days','order'].map(k=>[k,$(k).value])))
+const topicLane=()=>lane==='todo'||lane==='ask'
+const orderedTopics=()=>list.topicOrder.map(key=>[key,list.topicLabels[key]])
 const avatar=r=>'<span class="avatar a'+r.id%4+'">'+esc(Array.from(r.name)[0])+'</span>'
 const btn=(a,txt,cls='',arg='')=>'<button class="'+cls+'" data-act="'+a+'" data-arg="'+esc(arg)+'">'+txt+'</button>'
 const close=()=>{review=null;$('dlg').close();$('dc').innerHTML='';tabId='';picked=null}
@@ -367,7 +387,7 @@ async function logCommit(){
 function side(){
  const ii=['bag','tool','life','box','brief','bulb','chat','spam','reply']
  const f=(k,name,ic,n)=>btn('category',icon(ic)+'<span class="caption">'+name+'</span><span class="count">'+n+'</span>',!inBook()&&tag===k&&(tag!==''||!lane)?'active':'',k)
- $('menu').innerHTML=f('','全部评论','inbox',list.all)+laneBtn('todo','chat')+laneBtn('busy','clock')+laneBtn('verify','life')+laneBtn('done','reply')+btn('kb',icon('book')+'<span class="caption">木工知识库</span><span class="count">'+list.knowledgeCount+'</span>',inBook()?'active':'')+'<div class="grouplabel">智能分类</div>'+list.labels.map((v,i)=>f(String(i),v,ii[i],list.bucket[i])).join('')
+ $('menu').innerHTML=f('','全部评论','inbox',list.all)+laneBtn('todo','chat')+laneBtn('busy','clock')+laneBtn('verify','life')+laneBtn('done','reply')+btn('kb',icon('book')+'<span class="caption">木工知识库</span><span class="count">'+list.knowledgeCount+'</span>',inBook()?'active':'')+(topicLane()&&!inBook()?'':'<div class="grouplabel">智能分类</div>'+list.labels.map((v,i)=>f(String(i),v,ii[i],list.bucket[i])).join(''))
  renderIntake()
  $('heading').textContent=lane?laneNames[lane]:tag===''?'全部评论':list.labels[tag]
  $('version').textContent='v'+list.version;show('demo',list.demo);$('importBtn').disabled=list.demo;$('webBtn').disabled=list.demo;showJobs()
@@ -388,18 +408,49 @@ async function flush(){
   Object.assign(ref,saved)
  }
 }
+function drawTopics(actions){
+ const enabled=topicLane()
+ show('topicBar',enabled)
+ show('summary',!enabled)
+ $('topicActions').innerHTML=enabled?actions:''
+ if(!enabled){$('topics').innerHTML='';return}
+ const counts=list.topics,total=Object.values(counts).reduce((a,b)=>a+b,0)
+ const groups=orderedTopics().filter(([k])=>counts[k]||k===topic)
+ $('topics').innerHTML=[['','全部咨询'],...groups].map(([key,label])=>
+  '<button data-act="filterTopic" data-arg="'+key+'" aria-pressed="'+(topic===key)+'">'+esc(label)+
+  '<span class="topicN">'+(key?counts[key]||0:total)+'</span></button>').join('')
+}
+function commentEntry(r,i){
+ const grouped=topicLane()&&!topic&&$('order').value==='score'&&Object.keys(list.topics).length>1
+ const first=grouped&&list.items[i-1]?.topic!==r.topic
+ const title=first?'<h3 class="topicGroup">'+esc(list.topicLabels[r.topic])+'<small>'+list.topics[r.topic]+'</small></h3>':''
+ const source=platform==='all'?'<small class="sourceInfo">'+platforms[r.platform]+'</small>':''
+ const workLine=list.selected==='all'?'<small class="clip workLine">'+esc(r.title||'未关联作品')+'</small>':''
+ let state=r.proof&&r.phase==='已回复'?r.proof:r.phase
+ if(lane==='todo'&&r.phase==='待回复')state=''
+ if(r.stale&&r.canReply)state='需复核'
+ else if(r.hasDraft&&r.canReply)state=r.approved?'已审核':'待审核'
+ const status=state?'<small class="'+(r.canReply||r.phase==='待核对'||r.phase==='回复中'?'wait':'sent')+'">'+esc(state)+'</small>':''
+ return title+'<button class="entry" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'">'+avatar(r)+
+  '<span class="person"><span class="row"><b class="clip nickname">'+esc(r.name)+'</b>'+
+  (r.fresh?'<span class="freshDot" role="img" aria-label="本次新增" title="本次新增"></span>':'')+source+
+  '<span class="fill"></span><small class="when">'+esc((r.published||r.received).slice(0,16))+'</small>'+status+'</span>'+
+  '<span class="msg">'+esc(r.body)+'</span>'+workLine+'</span></button>'
+}
 async function refresh(prefer=0){
  const n=++rev
  await flush();const data=await call('list',params());if(n!==rev)return
  list=data;start=list.start;drawScope();side()
+ const actions=platform==='all'?'<span class="summaryHint">切换平台后处理</span>':list.pending?btn('batch',icon('spark')+'批量生成草稿','link'):''
+ drawTopics(actions)
  const full=!!list.items.length;show('blank',!full);show('list',full);show('detail',full)
  show('clear',!!$('q').value)
  if(!full){current=null;detailRev++;$('detail').innerHTML=$('items').innerHTML=$('summary').innerHTML='';empty();return}
  const proof=list.proofs||{}
  const summary=lane==='done'?'人工确认 '+(proof['人工确认']||0)+' · 平台回执 '+(proof['平台回执']||0):
   lane==='verify'?'仅检测到作者回复 '+(proof['检测到作者回复']||0)+' 条，核对前不会重发':list.pending+' 条可处理'
- $('summary').innerHTML='<span>共 '+list.total+' 条　'+summary+'</span>'+(platform==='all'?'<span class="summaryHint">切换平台后处理</span>':list.pending?btn('batch',icon('spark')+'批量生成草稿','link'):'')
- $('items').innerHTML=list.items.map((r,i)=>'<button class="entry" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'"><div class="row">'+avatar(r)+(platform==='all'?'<small class="sourceInfo">'+platforms[r.platform]+'</small>':'')+(r.fresh?'<small class="newFlag">'+(r.inquiry?'新咨询':'新增')+'</small>':'')+'<b class="clip">'+esc(r.name)+'</b><small>'+r.code+'</small><small class="fill clip">'+esc((r.published||r.received).slice(0,16))+'</small><small class="'+(r.canReply||r.phase==='待核对'||r.phase==='回复中'?'wait':'sent')+'">'+esc(r.proof&&r.phase==='已回复'?r.proof:r.phase)+'</small></div><div class="msg">'+esc(r.body)+'</div><div class="row"><span class="clip">'+badges(r)+'</span>'+(r.proof&&r.phase==='待核对'?'<span class="badge b1">'+esc(r.proof)+'</span>':kBadge(r))+'<span class="fill clip small">'+esc(r.title)+'</span><small>赞 '+r.likes+'</small></div></button>').join('')
+ $('summary').innerHTML=topicLane()?'':'<span>共 '+list.total+' 条　'+summary+'</span>'+actions
+ $('items').innerHTML=list.items.map(commentEntry).join('')
  $('pager').innerHTML='<span>第 '+(start+1)+'–'+(start+list.items.length)+' 条</span><span>'+(start?btn('prev','上一页','link'):'')+(start+60<list.total?btn('next','下一页','link'):'')+'</span>'
  show('pager',list.total>60)
  if(!prefer)$('items').scrollTop=0
@@ -412,14 +463,18 @@ async function select(id){
  current=r;document.querySelector('.chosen')?.classList.remove('chosen');$('r'+id).classList.add('chosen')
  const related=a=>a.map(o=>btn('jump',esc(o.name||'A'+String(o.id).padStart(5,'0'))+'　'+esc(o.body.slice(0,64)),'block',o.id)).join('')
  const mixed=platform==='all'
+ const adjust=!mixed&&r.tags!=='8'?btn(r.inquiry&&r.canReply?'topicForm':'label','调整分类','link'):''
+ const origin=list.selected==='all'?'<p class="small">'+esc(r.title||'未关联作品')+'</p>':''
  $('detail').innerHTML='<div class="row spread"><h3>'+platforms[r.platform]+' · 评论详情</h3>'+(mixed?btn('enterSite','进入'+platforms[r.platform]+'处理','primary'):btn('locate',icon('open')+'定位原评论','link'))+'</div>'+
- '<div class="line"><div class="row">'+avatar(r)+'<b class="fill clip">'+esc(r.name)+'</b><small>'+r.code+'</small></div><div class="bubble">'+esc(r.body)+'</div><div class="row wrap">'+badges(r)+(!mixed&&r.tags!='8'?btn('label','调整','link'):'')+'</div><p class="small">'+esc(r.reason)+'</p><p class="small" style="margin-top:10px">'+esc(r.title||'未关联作品')+'　'+esc(r.published||r.received+' 导入')+'</p></div>'+
+ '<div class="line"><div class="row">'+avatar(r)+'<div class="fill"><b class="clip nickname" style="display:block">'+esc(r.name)+'</b>'+
+ '<p class="small byline">'+esc(r.published||r.received+' 导入')+'　赞 '+r.likes+'</p></div><small>'+r.code+'</small></div>'+
+ '<div class="bubble commentText">'+esc(r.body)+'</div><div class="row spread">'+origin+'<span class="fill"></span>'+adjust+'</div></div>'+
  (mixed?'<div class="kbox">'+esc(r.phase)+(r.proof?' · '+esc(r.proof):'')+'<p>请进入原平台后处理此条评论。</p></div>':replyStatus(r))+
  (r.thread.length?'<details><summary>同楼对话（'+r.thread.length+'）</summary>'+related(r.thread)+'</details>':'')+
  (mixed?'':replyPanel(r))+
 
  (r.related.length?'<details><summary>同一用户的其他评论</summary>'+related(r.related)+'</details>':'')+
- '<details><summary>来源与处理记录</summary><p class="small">'+esc(r.source)+'　'+esc(r.account)+'<br>原评论 ID　'+esc(r.cid?.startsWith('web-')?'未提供，按内容去重':r.cid||'未提供')+'<br>导入时间　'+r.received+'</p>'+r.history.map(h=>'<p class="line small">'+esc(h.ts)+'　'+esc(h.event)+'<br>'+esc(h.detail)+'</p>').join('')+'</details>'
+ '<details><summary>来源与处理记录</summary><p class="small">'+esc(r.reason)+'<br>'+esc(r.source)+'　'+esc(r.account)+'<br>原评论 ID　'+esc(r.cid?.startsWith('web-')?'未提供，按内容去重':r.cid||'未提供')+'<br>导入时间　'+r.received+'</p>'+r.history.map(h=>'<p class="line small">'+esc(h.ts)+'　'+esc(h.event)+'<br>'+esc(h.detail)+'</p>').join('')+'</details>'
  if($('draft'))$('draft').oninput=()=>{const approval=$('detail').querySelector('[data-act="kApprove"]');if(approval)approval.textContent='审核通过'
   const claim=$('detail').querySelector('[data-arg="claim"]')
   if(claim){claim.dataset.act='kApprove';claim.dataset.arg='';claim.textContent='重新审核'}
@@ -455,7 +510,7 @@ document.addEventListener('paste',async e=>{
  if(imgs.length&&(!$('dlg').open||['paste','ocr'].includes(tabId))){e.preventDefault();if(tabId!=='ocr')imp('ocr');await readShots(imgs)}
  else if(!$('dlg').open&&!/TEXTAREA|INPUT/.test(e.target.tagName)){e.preventDefault();imp();$('raw').value=e.clipboardData.getData('text')}
 })
-function reset(){lane='';tag='';start=0;['q','state','knowledge','days'].forEach(id=>$(id).value='');$('order').value='score'}
+function reset(){lane='';tag='';topic='';start=0;['q','state','knowledge','days'].forEach(id=>$(id).value='');$('order').value='score'}
 let tasks=[], polling=false, pollTimer, engine='', webDraft='', chosen=['dy','xhs']
 let latestInfo=null,latestPending=false
 const latestLive=()=>tasks.find(j=>j.latest&&!j.finished)
@@ -602,7 +657,6 @@ function webSchedule(){
 }
 let library=null,editing=null,plan=null
 const inBook=()=>document.querySelector('main').classList.contains('library')
-const kStatus={match:'已匹配',missing:'待补充',conflict:'知识冲突'}
 const opts=entries=>entries.map(([v,t])=>'<option value="'+esc(v)+'">'+esc(t)+'</option>').join('')
 const workText=w=>w?w.title+' · '+w.vid+' · '+w.account:'作品不可用'
 const scopeText=k=>k==='*'?'通用知识':workText(library.works.find(w=>w.key===k))
@@ -652,11 +706,6 @@ function entryForm(e,from=null){
  hint();$('kForm').oninput=()=>{$('kPreview').innerHTML='';$('notice').textContent='';hint()}
 }
 const kValues=enabled=>({...selection(),id:editing.id,revision:editing.revision,title:$('kTitle').value,category:$('kCat').value,scope:$('kScope').value,questions:$('kQuestions').value,answer:$('kAnswer').value,enabled})
-function kBadge(r){
- if(r.stale)return '<span class="badge b1">需复核</span>'
- if(r.hasDraft&&r.canReply)return '<span class="badge kref">'+(r.approved?'已审核':'待审核')+'</span>'
- return kStatus[r.kb]?'<span class="badge '+(r.kb==='match'?'kref':r.kb==='conflict'?'b1':'')+'">'+kStatus[r.kb]+'</span>':''
-}
 function replyPanel(r){
  const can=r.canReply,matched=r.kb==='match'
  if(!can)return (r.draft?'<details><summary>原草稿 · 只读</summary><div class="bubble">'+esc(r.draft)+'</div></details>':'')+(r.kb!=='skip'?btn('kFrom',icon('book')+'加入知识库','link'):'')
@@ -749,7 +798,8 @@ async function action(a,v){
  case 'clear':$('q').value='';start=0;await refresh();break
  case 'next':case 'prev':start+=a==='next'?60:-60;await refresh();break
  case 'lane':switchBook(false);reset();lane=v;await refresh();break
- case 'category':if(inBook()||v===''){switchBook(false);reset()}tag=v;start=0;await refresh();break
+ case 'filterTopic':topic=v;start=0;await refresh();break
+ case 'category':topic='';if(inBook()||v===''){switchBook(false);reset()}tag=v;start=0;await refresh();break
  case 'reset':reset();await refresh();break
  case 'pick':await select(+v);break
  case 'jump':reset();$('q').value='A'+v.padStart(5,'0');await refresh(+v);break
@@ -775,6 +825,20 @@ async function action(a,v){
  case 'history':{
   let hist=await call('records')
   modal('全部平台 · 最近导入记录',hist.length?hist.map(x=>'<div class="line"><b>'+esc(x.label)+'</b>　'+x.ts+'<p>新增 '+x.added+'　重复 '+x.duplicate+'　跳过 '+x.skipped+'</p></div>').join(''):'<p>尚未导入评论。</p>');break
+ }
+ case 'topicForm':{
+  await flush()
+  modal('调整咨询分类','<div class="bubble">'+esc(r.body)+'</div><label>咨询类别<select id="topicChoice">'+
+   opts([['','自动识别'],...orderedTopics()])+'</select></label>'+
+   '<p class="small">当前归入「'+esc(list.topicLabels[r.topic])+'」。修改仅对这条评论生效。</p>'+
+   btn('label','调整原有智能分类','link')+foot('setTopic','保存分类'))
+  $('topicChoice').value=r.topicChoice||''
+  break
+ }
+ case 'setTopic':{
+  const saved=await call('topic',{...kbRef(r),previousChoice:r.topicChoice,topicChoice:$('topicChoice').value})
+  close();current=null;await refresh(r.id)
+  toast('已归入「'+list.topicLabels[saved.topic]+'」');break
  }
  case 'label':modal('调整分类','<p>支持多个分类，后续导入会参考你的判断。</p><div class="column gap">'+list.labels.slice(0,8).map((l,i)=>'<label><input type="checkbox" value="'+i+'" '+(r.tags.split(',').includes(String(i))?'checked':'')+'> '+l+'</label>').join('')+'</div>'+foot('retag','保存分类'));break
  case 'retag':await call('tag',{...data(),tags:[...$('dc').querySelectorAll('input:checked')].map(x=>x.value)});close();current=null;await refresh(r.id);break

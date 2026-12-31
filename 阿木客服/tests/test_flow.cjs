@@ -16,7 +16,13 @@ let deliver
 w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
 w.HTMLDialogElement.prototype.close=function(){this.open=false}
 w.HTMLElement.prototype.scrollIntoView=function(){}
-createInterface({input:proc.stdout}).on('line',line=>deliver({data:JSON.parse(line)}))
+createInterface({input:proc.stdout}).on('line',line=>{
+ // Simulate the desktop bridge's alphabetic reordering of object properties.
+ const data=JSON.parse(line)
+ const labels=data.value?.topicLabels
+ if(labels)data.value.topicLabels=Object.fromEntries(Object.entries(labels).sort())
+ deliver({data})
+})
 w.chrome={webview:{
  addEventListener:(type,fn)=>{deliver=fn},
  postMessage:packet=>{
@@ -37,6 +43,22 @@ async function run(){
  await act('commit')
  await act('lane','todo')
  assert.equal(doc.querySelectorAll('#items .entry').length,1)
+ const selectTopic=t=>doc.querySelector('#topics [data-arg="'+t+'"]')
+ assert.equal(selectTopic('wood').textContent,'木材咨询1')
+ assert.equal(doc.querySelectorAll('#items .badge,#items .workLine').length,0)
+ await act('filterTopic','wood')
+ assert.equal(selectTopic('wood').getAttribute('aria-pressed'),'true')
+ await act('topicForm')
+ doc.querySelector('#topicChoice').value='tech'
+ await act('setTopic')
+ assert.equal(doc.querySelectorAll('#items .entry').length,0)
+ assert.equal(selectTopic('tech').textContent,'技术咨询1')
+ await act('filterTopic','tech')
+ await act('topicForm')
+ doc.querySelector('#topicChoice').value=''
+ await act('setTopic')
+ await act('filterTopic','')
+ assert.equal(selectTopic('wood').textContent,'木材咨询1')
  const r=await call('detail',{id:1})
  await call('kb.put',{scope:r.scope,questions:r.body,title:'用材',category:'木材知识',enabled:true,answer:'测试材料'})
  await desk.refresh(1)
@@ -122,6 +144,27 @@ async function run(){
  assert.ok(doc.querySelector('#latestSummary').textContent.includes('自动获取已关闭'))
  assert.equal(ops.filter(op=>op==='latest.startup').length,1)
  assert.ok(!ops.includes('web.setup')&&!ops.includes('web.tabs'))
+ await call('preview',{platform:'dy',item:'1234567891',title:'界面合成作品',
+  text:JSON.stringify([{cid:'a',text:'这是什么木？'},{cid:'b',text:'斧柄打入楔子会不会裂开？'},{cid:'c',text:'请问这是什么木头？'}])})
+ await act('commit')
+ await act('lane','todo')
+ assert.equal(doc.querySelectorAll('#items .topicGroup').length,2)
+ assert.deepEqual([...doc.querySelectorAll('#topics [data-arg]')].map(b=>b.dataset.arg),['','wood','tech'])
+ assert.equal(doc.querySelector('#menu .grouplabel'),null)
+ assert.ok(!doc.querySelector('#items').textContent.includes('界面合成作品'))
+ assert.equal(doc.querySelectorAll('#items .entry .badge').length,0)
+ await act('filterTopic','tech')
+ assert.equal(doc.querySelectorAll('#items .entry').length,1)
+ assert.ok(doc.querySelector('#items').textContent.includes('楔子'))
+ doc.querySelector('#draft').value='待确认的结构问题'
+ await act('filterTopic','wood')
+ assert.equal(doc.querySelectorAll('#items .entry').length,2)
+ await act('filterTopic','tech')
+ assert.equal(doc.querySelector('#draft').value,'待确认的结构问题')
+ await act('site','all')
+ assert.equal(selectTopic('').getAttribute('aria-pressed'),'true')
+ assert.ok(doc.querySelector('#items').textContent.includes('界面合成作品'))
+ console.log('Grouped inquiries, corrections, topic switching, draft and title visibility OK')
  console.log('Startup once, next opening time and manual-only mode OK')
  console.log('Platform switching, unified search, platform-specific handling and receipt counts OK')
  console.log('UI workflow OK: inquiry, draft, approval, claim, uncertain, confirmed, blocked')
