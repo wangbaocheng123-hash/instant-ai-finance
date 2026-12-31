@@ -484,17 +484,20 @@ function drawLatest(){
  const action=live&&!reconnect?btn('webStop','停止获取','',live.key):btn(ready?'latestNow':'latestOptions',icon('down')+(reconnect?'重新连接':'获取最新评论'),'primary')
  const workTitle=latestName(j)
  const previous=list.identified&&!j?.published&&activeWork()?'列表沿用上次识别的作品 · '+esc(activeWork().title):''
- const last=old?.finishedAt||old?.startedAt||'尚无记录'
+ const last=old?.startedAt||old?.finishedAt||'尚无记录'
+ const schedule=!ready||live?'':!latestInfo.enabled?'自动获取已关闭，仅手动获取。':
+  latestInfo.dueAt?'下次自动获取 · '+latestInfo.dueAt+' 起首次打开客户端时执行。':'首次打开只开始计时，满 24 小时后再打开才自动获取。'
  let tip=''
  if(!ready)tip='先在设置里填写本人抖音号，核对账号后再获取。'
  else if(j&&(j.reason||j.status.includes('登录')))tip=j.reason||'请在对应浏览器完成登录或验证。'
- else if(!live)tip=latestInfo.enabled?'距上次核对成功满 24 小时，下次启动自动获取。':'已关闭启动时自动获取。'
- const text=live?'本次开始 '+live.startedAt+'　上次获取 '+last:'上次获取 '+last
+ const text=live?'本次开始 '+live.startedAt+'　上次开始 '+last:'上次开始获取 '+last
  const content='<div class="row wrap"><strong>'+(list.identified?'抖音最新作品':list.selected?'抖音 · 最近入库':'抖音 · 最新作品待确认')+'</strong>'+latestStatus(j)+'<span class="small">'+esc(text)+'</span>'+
   (latestInfo.verifiedAt?'<span class="small">上次核实 '+esc(latestInfo.verifiedAt)+'</span>':'')+'</div>'+
   (j?.published?'<div class="row"><span class="clip" title="'+esc(workTitle)+'">'+esc(workTitle)+'</span><small>'+esc(j.published)+' 发布</small></div>':previous?'<div class="clip">'+previous+'</div>':'')+
   (j?'<div class="row wrap latestNums">'+latestNums(j)+(j.groups?'<span>待确认 '+j.groups+' 组</span>':'')+'</div>':'')+
-  (tip?'<div class="'+(j?.reason&&j.status!=='数量相符'?'latestReason':'small')+'">'+esc(tip)+'</div>':'')
+  (tip||schedule?'<div class="row wrap">'+
+    (tip?'<span class="'+(j?.reason&&j.status!=='数量相符'?'latestReason':'small')+'">'+esc(tip)+'</span>':'')+
+    (schedule?'<span class="small">'+esc(schedule)+'</span>':'')+'</div>':'')
  if($('latestSummary').innerHTML!==content)$('latestSummary').innerHTML=content
  const commands='<div class="row wrap">'+(live?.retry?btn('webRetry','重试展开','link',live.key):'')+action+'</div><div class="row">'+
   (j?.published&&j.main+j.replies>0?btn('webResult','查看评论','link',j.item):'')+btn('latestOptions','记录与设置','link')+'</div>'
@@ -515,9 +518,9 @@ function latestOptions(){
  if(!x||list.demo)return
  modal('抖音最新评论','<div class="column gap"><div class="row"><label class="fill">本人抖音号<input autocomplete="off" placeholder="个人主页显示的抖音号" id="latestOwner" maxlength="80" value="'+esc(x.owner)+'"></label>'+
   '<label>浏览器<select id="latestEngine"><option value="chrome">Chrome</option><option value="edge">Edge</option></select></label></div>'+
-  '<label><input type="checkbox" id="latestAuto" '+(x.enabled?'checked':'')+'> 距上次核对成功满 24 小时，打开客户端时自动获取</label></div>'+
-  '<p>从登录账号的作品页核对发布时间。请保持浏览器登录并启用新版助手。手动获取不受时间限制，不会发布回复。</p>'+
-  (x.dueAt&&x.enabled?'<p>下次自动检查从 '+esc(x.dueAt)+' 起，在打开客户端时触发。</p>':'')+
+  '<label><input type="checkbox" id="latestAuto" '+(x.enabled?'checked':'')+'> 距上次开始获取满 24 小时，再次打开客户端时自动获取</label></div>'+
+  '<p>点击「获取最新评论」可随时手动获取。每次开始获取抖音评论都会重新计时，停止或未读全也一样。没有获取记录时，首次启用只开始计时。保持客户端打开不会定时采集。</p>'+
+  (x.dueAt&&x.enabled?'<p>下次自动获取从 '+esc(x.dueAt)+' 起，在打开客户端时触发。</p>':'')+
   '<div class="row wrap">'+btn('latestSetup','连接浏览器助手','link')+'<span class="fill"></span>'+btn('latestSave','保存设置')+btn('latestSaveNow','保存并获取','primary')+'</div><div id="latestSetup"></div>'+
   '<h3>最近获取记录</h3>'+(x.recent.length?x.recent.map(j=>'<div class="line"><div class="row wrap">'+latestStatus(j)+'<b>'+esc(j.startedAt)+'</b><small>'+(j.automatic?'启动获取':'手动获取')+'</small></div>'+
    '<p>'+esc(latestName(j))+(j.published?'<br>'+esc(j.published)+' 发布 · '+esc(j.item)+' · 已核对 '+j.checked+' 条候选作品':'')+'</p>'+
@@ -584,10 +587,12 @@ async function webPoll(){
   const before=tasks.filter(j=>j.finished).length
   const activeLatest=latestLive()
   tasks=await call('web.poll')
-  if(activeLatest&&!latestLive())await latestRequest('status')
+  const finished=tasks.filter(j=>j.finished).length>before
+  const manualDy=tasks.some(j=>j.item.startsWith('dy:')&&!j.latest)
+  if((activeLatest&&!latestLive())||(finished&&manualDy))await latestRequest('status')
   showJobs()
   if(platform==='dy'&&work==='current'&&latestLive()?.published&&activeWork()?.vid!==latestLive().item)await refresh()
-  if(tasks.filter(j=>j.finished).length>before)await refresh(current?.id)
+  if(finished)await refresh(current?.id)
  } catch(e) {toast(e.message)}
  finally{polling=false;webSchedule()}
 }
@@ -723,6 +728,7 @@ async function action(a,v){
   if(!chosen.length)throw Error('请至少勾选一个平台。')
   await flush()
   tasks=await call('web.start',{engine,text:$('webLinks').value,selected:chosen})
+  if(chosen.includes('dy'))await latestRequest('status')
   webDraft=''
   if($('webLinks')){$('webLinks').value='';$('notice').textContent=''}
   showJobs();webSchedule();break

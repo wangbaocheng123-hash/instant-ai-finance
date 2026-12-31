@@ -10,10 +10,15 @@ def run(root,n):
     d=Desk(root)
     try:
         if not n:
-            d.call('latest.config',dict(owner='local.test',engine='chrome',enabled=True))
+            with patch('browser.time.time',return_value=time.time()-86401):
+                d.call('latest.config',dict(owner='local.test',engine='chrome',enabled=True))
         with patch('browser.subprocess.Popen'),patch('browser.executable',return_value='mock'):
-            if n:assert not d.call('latest.startup',{})['jobs']
-            d.call('latest.manual' if n else 'latest.startup',{})
+            startup=d.call('latest.startup',{})
+            if n:
+                assert not startup['jobs']
+                d.call('latest.manual',{})
+            else:
+                assert len(startup['jobs'])==1 and startup['jobs'][0]['automatic']
         job=d.web.jobs[-1]
         with subprocess.Popen(['node',str(Path(__file__).with_name('latest_worker.cjs')),str(root/'浏览器助手'),
                                job.server.address],stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:

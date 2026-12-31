@@ -477,7 +477,7 @@ def display_time(ts):
 
 
 class LatestLog:
-    """Keep the last successful deadline separate from incomplete attempts."""
+    """Throttle launches by start time. Only a verified read advances verifiedAt."""
     def __init__(self,desk):
         self.db=desk.conn
         self.launched=False
@@ -487,6 +487,8 @@ class LatestLog:
             INSERT OR IGNORE INTO latest_config VALUES(1,'','chrome',1,0);
             CREATE TABLE IF NOT EXISTS latest_runs(
               run TEXT PRIMARY KEY,owner TEXT,started REAL,active INTEGER,report TEXT);
+            CREATE TABLE IF NOT EXISTS latest_clock(
+              owner TEXT PRIMARY KEY,first_seen REAL,manual_start REAL);
         """)
         with self.db:
             for key,data in self.db.execute("SELECT run,report FROM latest_runs WHERE active=1").fetchall():
@@ -507,13 +509,45 @@ class LatestLog:
         with self.db:
             self.db.execute("""UPDATE latest_config SET verified=CASE WHEN owner=? THEN verified ELSE 0 END,
                 owner=?,engine=?,enabled=? WHERE id=1""",(owner,owner,engine,int(p.get('enabled') is True)))
+            self.initialize_clock(self.settings())
+
+    def deadline(self,cfg):
+        owner=cfg['owner']
+        if not owner:return None
+        # LatestJob persists started before preparing the browser, including on
+        # failure, stop and crash. A later completion must not shift this clock.
+        started=self.db.execute('SELECT MAX(started) FROM latest_runs WHERE owner=?',(owner,)).fetchone()[0]
+        clock=self.db.execute('SELECT first_seen,manual_start FROM latest_clock WHERE owner=?',(owner,)).fetchone()
+        first,manual=clock or (None,None)
+        if started is None:started=first
+        if manual is not None and (started is None or manual>started):started=manual
+        return started+PERIOD if started is not None else None
+
+    def initialize_clock(self,cfg):
+        # No history: start a quiet period, without inventing a collection.
+        due=self.deadline(cfg)
+        if due is None and cfg['enabled'] and cfg['owner']:
+            start=time.time()
+            self.db.execute('INSERT OR IGNORE INTO latest_clock(owner,first_seen) VALUES(?,?)',
+                            (cfg['owner'],start))
+            return start+PERIOD
+        return due
+
+    def note_manual_work(self):
+        # The separate browser dialog can also start a Douyin read by URL.
+        owner=self.settings()['owner']
+        if owner:
+            with self.db:
+                self.db.execute("""INSERT INTO latest_clock(owner,manual_start) VALUES(?,?)
+                    ON CONFLICT(owner) DO UPDATE SET manual_start=excluded.manual_start""",(owner,time.time()))
 
     def snapshot(self):
         config=self.settings()
         recent=[json.loads(r[0]) for r in self.db.execute(
             'SELECT report FROM latest_runs WHERE owner=? ORDER BY rowid DESC LIMIT 6',(config['owner'],))]
+        due=self.deadline(config)
         ok=config.pop('verified')
-        return dict(config,verifiedAt=display_time(ok),dueAt=display_time(ok+PERIOD) if ok else '',
+        return dict(config,verifiedAt=display_time(ok),dueAt=display_time(due) if config['enabled'] else '',
                     recent=recent)
 
     def record(self,job):
@@ -803,7 +837,9 @@ class Tasks:
             if log.launched:return reply()
             log.launched=True
             if not cfg['enabled'] or not cfg['owner'] or active:return reply()
-            if cfg['verified'] and time.time()-cfg['verified']<PERIOD:return reply()
+            with log.db:
+                due=log.initialize_clock(cfg)
+            if due is None or time.time()<due:return reply()
         if not cfg['owner']:raise ValueError('请先设置本人抖音号。')
         if active:
             if isinstance(active,LatestJob) and active.status in ('等待连接','等待切换账号'):
@@ -882,6 +918,9 @@ class Tasks:
         active={j.platform for j in self.jobs if j.started and not j.finished and j.platform!='tabs'}
         for j in self.jobs:
             if not j.started and not j.finished and len(active)<LIMIT and j.platform not in active:
+                if j.platform=='dy' and not isinstance(j,LatestJob):
+                    if self.log is None:self.log=LatestLog(desk)
+                    self.log.note_manual_work()
                 j.start(desk)
                 if not j.finished:
                     active.add(j.platform)

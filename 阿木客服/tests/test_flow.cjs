@@ -11,7 +11,7 @@ const proc=spawn('python',['-B','-X','utf8','app/core.py'],{cwd:root,stdio:['pip
 const done=new Promise(resolve=>proc.once('exit',resolve))
 const page=new JSDOM(fs.readFileSync(path.join(source,'index.html'),'utf8'),{runScripts:'outside-only'})
 const w=page.window,doc=w.document
-const clip=[]
+const clip=[],ops=[]
 let deliver
 w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
 w.HTMLDialogElement.prototype.close=function(){this.open=false}
@@ -20,6 +20,7 @@ createInterface({input:proc.stdout}).on('line',line=>deliver({data:JSON.parse(li
 w.chrome={webview:{
  addEventListener:(type,fn)=>{deliver=fn},
  postMessage:packet=>{
+  ops.push(packet.op)
   assert(!['send','open','sync','latest.manual','web.start'].includes(packet.op))
   if(packet.op==='clipboard'){
    clip.push(packet.p.text)
@@ -105,6 +106,23 @@ async function run(){
  assert.equal(doc.querySelectorAll('#items .entry').length,10)
  await act('quitdemo')
  assert.equal(doc.querySelectorAll('#items .entry').length,2)
+ assert.equal(ops.filter(op=>op==='latest.startup').length,1)
+ await act('latestOptions')
+ doc.querySelector('#latestOwner').value='fixture.owner'
+ doc.querySelector('#latestAuto').checked=true
+ await act('latestSave')
+ const status=await call('latest.status')
+ assert.equal(status.jobs.length,0)
+ assert.equal(status.recent.length,0)
+ assert.ok(status.dueAt&&doc.querySelector('#latestSummary').textContent.includes(status.dueAt))
+ await act('latestOptions')
+ assert.ok(doc.querySelector('#dc').textContent.includes('24 小时'))
+ doc.querySelector('#latestAuto').checked=false
+ await act('latestSave')
+ assert.ok(doc.querySelector('#latestSummary').textContent.includes('自动获取已关闭'))
+ assert.equal(ops.filter(op=>op==='latest.startup').length,1)
+ assert.ok(!ops.includes('web.setup')&&!ops.includes('web.tabs'))
+ console.log('Startup once, next opening time and manual-only mode OK')
  console.log('Platform switching, unified search, platform-specific handling and receipt counts OK')
  console.log('UI workflow OK: inquiry, draft, approval, claim, uncertain, confirmed, blocked')
 }
