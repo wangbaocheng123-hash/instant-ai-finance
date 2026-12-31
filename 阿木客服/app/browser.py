@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import threading
 import time
+from datetime import datetime
 from urllib.parse import urlsplit, parse_qs, urlencode
 
 HERE = Path(__file__).resolve().parent
@@ -239,6 +240,7 @@ class Job:
         self.turn = ReplyPass()
         self.paused_at = None
         self.wire_errors = 0
+        self.bad_keys = set()
         self.pipe = self.server = None
         self.inbox = Queue(maxsize=4)
         self.last = self.begun = time.monotonic()
@@ -315,15 +317,18 @@ class Job:
             parent = local_key(row['parent']) if row['parent'] else ''
             name, body = row['name'].strip(), row['body'].strip()
             if not name or not body or len(body)>12000 or len(name)>400:
-                self.invalid += 1
+                self.bad_keys.add(key)
+                self.invalid = len(self.bad_keys)
                 continue
             stamp = (parent, row.get('uid') or name, body)
             if key in self.seen or key in pending:
                 if (self.seen.get(key) or pending.get(key)) != stamp:
-                    self.invalid += 1
+                    self.bad_keys.add(key)
+                    self.invalid = len(self.bad_keys)
                 continue
             if parent and parent not in self.seen and parent not in pending:
-                self.invalid += 1
+                self.bad_keys.add(key)
+                self.invalid = len(self.bad_keys)
                 continue
             pending[key] = stamp
             batch.append(dict(name=name,body=body,cid=key,parent=parent,uid=row.get('uid','')[:300],
@@ -333,7 +338,7 @@ class Job:
         label = PLATFORMS[self.platform]
         cfg = dict(account=label+'网页',item=self.item,title=label+' · '+(self.title or self.spec['item']),
                    url=self.spec['canonical'])
-        res = desk.ingest(batch,cfg,label+'浏览器')
+        res = desk.ingest(batch,cfg,label+'浏览器',preserve=isinstance(self,LatestJob))
         for k in ('added','duplicate','skipped'):
             self.stats[k] += res[k]
         self.seen.update(pending)
@@ -438,6 +443,243 @@ class Job:
                 future.set_result(dict(done=self.finished,**self.state()))
 
 
+# The configured Douyin number is private local state. A home page is never a
+# comment source. Only a verified publication can transition into Job.accept.
+HOME = 'https://www.douyin.com/user/self'
+PERIOD = 24*60*60
+
+
+def display_time(ts):
+    return time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(ts)) if ts else ''
+
+
+class LatestLog:
+    """Keep the last successful deadline separate from incomplete attempts."""
+    def __init__(self,desk):
+        self.db=desk.conn
+        self.launched=False
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS latest_config(
+              id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT,engine TEXT,enabled INTEGER,verified REAL);
+            INSERT OR IGNORE INTO latest_config VALUES(1,'','chrome',1,0);
+            CREATE TABLE IF NOT EXISTS latest_runs(
+              run TEXT PRIMARY KEY,owner TEXT,started REAL,active INTEGER,report TEXT);
+        """)
+        with self.db:
+            for key,data in self.db.execute("SELECT run,report FROM latest_runs WHERE active=1").fetchall():
+                prior=json.loads(data)
+                prior.update(finished=True,status='已中断',reason='上次客户端提前退出，已入库的评论保留。可重新获取。')
+                self.db.execute("UPDATE latest_runs SET active=0,report=? WHERE run=?",(json.dumps(prior),key))
+
+    def settings(self):
+        return dict(self.db.execute('SELECT owner,engine,enabled,verified FROM latest_config WHERE id=1').fetchone())
+
+    def save(self,p):
+        owner=str(p.get('owner') or '').strip()
+        engine=p.get('engine')
+        if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,80}',owner):
+            raise ValueError('请填写自己主页上显示的抖音号，不能使用作品链接或昵称。')
+        if engine not in BROWSERS:
+            raise ValueError('请选择 Chrome 或 Edge。')
+        with self.db:
+            self.db.execute("""UPDATE latest_config SET verified=CASE WHEN owner=? THEN verified ELSE 0 END,
+                owner=?,engine=?,enabled=? WHERE id=1""",(owner,owner,engine,int(p.get('enabled') is True)))
+
+    def snapshot(self):
+        config=self.settings()
+        recent=[json.loads(r[0]) for r in self.db.execute(
+            'SELECT report FROM latest_runs WHERE owner=? ORDER BY rowid DESC LIMIT 6',(config['owner'],))]
+        ok=config.pop('verified')
+        return dict(config,verifiedAt=display_time(ok),dueAt=display_time(ok+PERIOD) if ok else '',
+                    recent=recent)
+
+    def record(self,job):
+        data=job.view()
+        data.pop('works',None)
+        token=json.dumps(data,ensure_ascii=False)
+        if token==job.last_report:return
+        with self.db:
+            self.db.execute("""INSERT INTO latest_runs(run,owner,started,active,report) VALUES(?,?,?,?,?)
+                ON CONFLICT(run) DO UPDATE SET active=excluded.active,report=excluded.report""",
+                (job.key,job.owner,job.started_at,int(not job.finished),token))
+            if job.finished and job.status==DONE:
+                self.db.execute('UPDATE latest_config SET verified=? WHERE id=1 AND owner=?',(job.finished_at,job.owner))
+        job.last_report=token
+
+
+class LatestJob(Job):
+    def __init__(self,log,config,automatic):
+        super().__init__(dict(platform='dy',item='latest',canonical='',url=HOME,latest=True),config['engine'])
+        self.log,self.owner=log,config['owner']
+        self.automatic=automatic
+        self.started_at=time.time()
+        self.finished_at=0
+        self.last_report=''
+        self.step='home'
+        self.url=HOME
+        self.name=self.published=''
+        self.pending_profile=None
+        self.candidates=[]
+        self.checked=[]
+
+    def state(self):
+        state=super().state()
+        state['route']=dict(step=self.step,url=self.url,name=self.name,published=self.published)
+        return state
+
+    def view(self):
+        return dict(super().view(),latest=True,automatic=self.automatic,startedAt=display_time(self.started_at),
+                    finishedAt=display_time(self.finished_at),published=self.published,ownerName=self.name,
+                    checked=len(self.checked),candidateCount=len(self.candidates),step=self.step,
+                    invalid=self.invalid+self.invalid_seen)
+
+    def start(self,desk):
+        self.log.record(self)
+        super().start(desk)
+        self.log.record(self)
+
+    def finish(self,status,reason):
+        if self.finished:return
+        if status==DONE and (self.step!='read' or not self.published or self.total is None
+                or len(self.seen)!=self.total or self.turn.left or self.invalid or self.invalid_seen
+                or self.stats['skipped'] or self.stats['added']+self.stats['duplicate']!=self.total):
+            status,reason=PARTIAL,'尚未核实全部评论，已保存读取结果。'
+        if status==DONE:
+            # Verify only the IDs read by this run, never the historical total.
+            stored={cid:parent for cid,parent in self.log.db.execute(
+                'SELECT cid,parent FROM comments WHERE account=? AND vid=?',('抖音网页',self.item))}
+            if any(stored.get(key)!=stamp[0] for key,stamp in self.seen.items()):
+                status,reason=PARTIAL,'已读编号或回复归属与本机记录不符，请核对。'
+        self.finished_at=time.time()
+        super().finish(status,reason)
+        self.log.record(self)
+
+    def tick(self,desk):
+        if self.finished or not self.started:return
+        if self.inbox.empty() and time.monotonic()-self.last>16:
+            # Do not spin up more tabs or discard the user's partially read work.
+            self.status='等待连接'
+            self.reason='助手未连接或连接中断。检查浏览器、网络和扩展，恢复后可点「重新连接」。'
+            self.log.record(self)
+            return
+        super().tick(desk)
+        self.log.record(self)
+
+    def fail(self,reason):
+        self.finish(PARTIAL,reason)
+
+    def accept(self,desk,p):
+        self.last=time.monotonic()
+        phase=p.get('status')
+        if phase=='legacy':
+            return self.finish('等待更新助手','请在浏览器的扩展程序页重新加载「阿木客服 · 浏览器助手」，再点「获取最新评论」。')
+        if phase in ('minimized','login'):
+            if self.paused_at is None:self.paused_at=self.last
+            self.status=LOGIN if phase=='login' else '浏览器已最小化'
+            self.reason='请在浏览器登录本人抖音或完成人机验证。完成后自动继续。' if phase=='login' else '请恢复浏览器窗口，随后自动继续。'
+            self.idle=0
+            self.pending_profile=None
+            return
+        if self.paused_at is not None:
+            elapsed=self.last-self.paused_at
+            self.begun+=elapsed
+            self.turn.pending={k:(n,at+elapsed) for k,(n,at) in self.turn.pending.items()}
+            self.paused_at=None
+        self.reason=''
+        if phase in ('closed','unavailable','other','error'):
+            return super().accept(desk,p)
+        if phase in ('loading','retry'):
+            self.idle+=1
+            self.status={'home':'正在打开个人主页','check':'正在核对发布时间','read':'等待评论区加载'}[self.step]
+            if self.idle>=32:
+                self.status='等待连接'
+                self.reason='页面加载或连接未恢复。请检查网络、登录和验证提示，可重新连接。'
+            return
+        if phase=='uncertain':
+            return self.fail({'list':'无法确认本人作品列表、默认排序或筛选条件，请在主页检查。',
+                'empty':'本人主页没有可核实的公开作品。','time':'无法识别完整发布时间，请核对作品页。'}.get(p.get('code'),'无法确定最新作品。'))
+        if self.step=='home' and phase=='profile':
+            self.idle=0
+            if p.get('owner')!=self.owner:
+                self.status='等待切换账号'
+                self.reason='登录账号与设置的抖音号不符。请在浏览器切回本人账号并刷新主页。'
+                self.pending_profile=None
+                if self.paused_at is None:self.paused_at=self.last
+                return
+            try:
+                signature=self.profile(p)
+            except (KeyError,TypeError,ValueError):
+                return self.fail('主页未提供可靠的公开作品列表，未选择作品。')
+            if self.pending_profile!=signature:
+                self.pending_profile=signature
+                self.status='正在确认本人作品'
+                return
+            self.name,self.candidates=signature
+            self.step='check'
+            self.next_candidate()
+            return
+        if self.step=='check' and phase=='publication':
+            self.idle=0
+            if p.get('name')!=self.name or p.get('url')!=self.url:
+                return self.fail('候选作品的作者或链接与个人主页不符。')
+            try:
+                published=datetime.strptime(p['published'],'%Y-%m-%d %H:%M').strftime('%Y-%m-%d %H:%M')
+                if published[:4]<'2009' or published[:4]>'2099':raise ValueError()
+            except (TypeError,ValueError,KeyError):
+                return self.fail('候选作品缺少可核实的发布时间。')
+            self.checked.append((published,self.candidates[len(self.checked)]))
+            if len(self.checked)<len(self.candidates):
+                self.next_candidate()
+                return
+            ordinary=[stamp for stamp,c in self.checked if not c['pin']]
+            if len(ordinary)>1 and ordinary[0]<ordinary[1]:
+                return self.fail('普通作品未按发布时间倒序排列，无法确认最新作品。')
+            ordered=sorted(self.checked,key=lambda pair:pair[0],reverse=True)
+            if len(ordered)>1 and ordered[0][0]==ordered[1][0]:
+                return self.fail('有多条作品在同一分钟发布，无法唯一确定最新作品。')
+            self.published,winner=ordered[0]
+            self.url=winner['url']
+            self.spec=work_url(self.url)
+            self.item='dy:'+self.spec['item']
+            self.title=winner['title']
+            self.step='read'
+            self.status='已确认作品，正在获取'
+            return
+        if self.step!='read':
+            return self.fail('未核实本人最新作品，已停止读取。')
+        if phase=='reading':
+            if p.get('url')!=self.url or p.get('ownerName')!=self.name or p.get('published')!=self.published:
+                return self.fail('当前作品或作者已变化，已停止读取。')
+            if type(p.get('total')) is not int or not 0<=p['total']<=100000000:
+                self.total=None
+            if p.get('total')==0 and not p.get('empty') and not p.get('rows'):
+                self.total=None
+                p=dict(p,total=None)
+            if p.get('total')!=self.total:
+                self.turn.quiet=0
+            p=dict(p,title=self.title or p.get('title'))
+        return super().accept(desk,p)
+
+    def next_candidate(self):
+        self.url=self.candidates[len(self.checked)]['url']
+        self.status='核对发布时间 %d/%d'%(len(self.checked)+1,len(self.candidates))
+
+    def profile(self,p):
+        name=p['name'].strip()
+        cards=p['candidates']
+        if not name or len(name)>100 or not isinstance(cards,list) or not 1<=len(cards)<=7:raise ValueError()
+        verified=[];ids=set();regular=0
+        for card in cards:
+            work=work_url(card['url'])
+            if work['platform']!='dy' or work['canonical']!=card['url'] or work['item'] in ids:raise ValueError()
+            ids.add(work['item'])
+            if type(card['pin']) is not bool or card['pin'] and regular:raise ValueError()
+            if not card['pin']:regular+=1
+            verified.append(dict(url=work['canonical'],pin=card['pin'],title=str(card.get('title',''))[:140]))
+        if regular>2 or (regular<2 and p.get('listed')!=len(verified)):raise ValueError()
+        return name,verified
+
+
 class Bridge:
     """One ephemeral loopback endpoint per external work. No listener in built-in mode."""
     def __init__(self, job, secret):
@@ -490,6 +732,9 @@ class Bridge:
                             if used or not hmac.compare_digest(mac('hello:'+address+':'+nonce),str(data.get('proof',''))):
                                 return self.send_error(403)
                             used=True
+                        if isinstance(job,LatestJob) and data.get('latest')!=1:
+                            job.inbox.put(({'status':'legacy'},None),timeout=2)
+                            return self.send_error(409)
                         info = json.dumps(dict(spec=job.spec, session=session),ensure_ascii=True)
                         return self.reply(dict(info=info,proof=mac(nonce+':'+info)))
                     if not used or not hmac.compare_digest(session,self.headers.get('X-Amu','')):
@@ -512,6 +757,40 @@ class Bridge:
 class Tasks:
     def __init__(self):
         self.jobs=[]
+        self.log=None
+
+    def latest(self,desk,op,p):
+        if desk.demo:raise ValueError('示例模式不进行自动获取。')
+        if self.log is None:self.log=LatestLog(desk)
+        log=self.log
+        active=next((j for j in self.jobs if j.platform=='dy' and not j.finished),None)
+        def reply():
+            return dict(log.snapshot(),jobs=[j.view() for j in self.jobs])
+        if op=='latest.status':return reply()
+        if op=='latest.config':
+            if active:raise ValueError('请先结束当前抖音任务。')
+            log.save(p)
+            self.jobs=[j for j in self.jobs if not isinstance(j,LatestJob)]
+            return reply()
+        if op not in ('latest.startup','latest.manual'):raise ValueError('未知获取命令。')
+        automatic=op=='latest.startup'
+        cfg=log.settings()
+        if automatic:
+            if log.launched:return reply()
+            log.launched=True
+            if not cfg['enabled'] or not cfg['owner'] or active:return reply()
+            if cfg['verified'] and time.time()-cfg['verified']<PERIOD:return reply()
+        if not cfg['owner']:raise ValueError('请先设置本人抖音号。')
+        if active:
+            if isinstance(active,LatestJob) and active.status in ('等待连接','等待切换账号'):
+                active.finish(STOP,'连接已重启，保留本次已读数据。')
+            else:raise ValueError('抖音正在获取中，请等待当前任务结束。')
+        self.jobs=[j for j in self.jobs if not isinstance(j,LatestJob)]
+        task=LatestJob(log,cfg,automatic)
+        self.jobs.append(task)
+        task.start(desk)
+        return reply()
+
 
     def busy(self):
         return any(not j.finished for j in self.jobs)
@@ -524,6 +803,7 @@ class Tasks:
     def call(self,desk,op,p):
         if desk.demo:
             raise ValueError('请先退出示例。')
+        if op.startswith('latest.'):return self.latest(desk,op,p)
         if op=='web.setup':
             engine=p.get('engine')
             if engine not in BROWSERS:
@@ -548,6 +828,8 @@ class Tasks:
             if engine not in ('builtin',*BROWSERS):
                 raise ValueError('请选择浏览器。')
             works=parse_works(p.get('text',''),p.get('selected',[]))
+            if any(w['platform']=='dy' for w in works) and any(isinstance(j,LatestJob) and not j.finished for j in self.jobs):
+                raise ValueError('最新作品正在核对，请完成后再添加其他抖音作品。')
             existing={j.item for j in self.jobs if not j.finished}
             jobs=[Job(w,engine) for w in works]
             jobs=[j for j in jobs if j.item not in existing]

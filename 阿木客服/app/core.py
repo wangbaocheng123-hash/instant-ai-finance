@@ -116,10 +116,11 @@ class Desk:
         return file
     def event(self,key,action,detail=''):
         self.conn.execute('INSERT INTO history(ref,ts,event,detail) VALUES (?,?,?,?)',(key,now(),action,detail))
-    def ingest(self,raw,defaults,source='文件',official=False):
+    def ingest(self,raw,defaults,source='文件',official=False,preserve=False):
         db=self.conn;added=dups=bad=0
         samples=[(x[0],int(x[1].split(',')[0])) for x in db.execute('SELECT body,tags FROM comments WHERE modified=1 ORDER BY edited DESC LIMIT 150') if not x[1].startswith('8')]
         moment=now()
+        floor=db.execute('SELECT coalesce(max(id),0) FROM comments').fetchone()[0] if preserve else 0
         with db:
             for x in raw:
                 x={k:clean(v) for k,v in x.items()}
@@ -149,8 +150,8 @@ class Desk:
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(sig,source,account,vid,title,url,cid,parent,uid,name,body,likes,pub,moment,','.join(map(str,tags)),score,reason,'已归档' if mine or 7 in tags else '待回复'))
                 added+=1
             if added:
-                db.execute("""UPDATE comments AS c SET state='已回复',edited=? WHERE state='待回复' AND cid<>'' AND
-                 EXISTS (SELECT 1 FROM comments r WHERE r.account=c.account AND r.vid=c.vid AND r.parent=c.cid AND r.tags='8')""",(moment,))
+                db.execute("""UPDATE comments AS c SET state='已回复',edited=? WHERE c.id>? AND state='待回复' AND cid<>'' AND
+                 EXISTS (SELECT 1 FROM comments r WHERE r.account=c.account AND r.vid=c.vid AND r.parent=c.cid AND r.tags='8')""",(moment,floor))
             db.execute('INSERT INTO batches(ts,label,added,duplicate,skipped) VALUES(?,?,?,?,?)',(moment,source,added,dups,bad))
         self.cache=None
         return dict(added=added,duplicate=dups,skipped=bad)
@@ -418,7 +419,7 @@ class Desk:
         return dict(totals)
     def call(self,op,p):
         if op.startswith('kb.'):return self.kb_call(op,p)
-        if op.startswith('web.'):return self.web.call(self,op,p)
+        if op.startswith(('web.','latest.')):return self.web.call(self,op,p)
         if op in ('sync','upgrade') and self.web.busy():raise ValueError('请先结束浏览器任务。')
         if op=='list':return self.listpage(p)
         if op=='detail':return self.detail(p['id'])

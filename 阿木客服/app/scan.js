@@ -19,6 +19,21 @@ function amuScan(job, state) {
   const dialogs = all(document,'[role="dialog"], [class*="login-mask"], .login-container, #captcha_container, [class*="captcha_verify"], iframe[src*="captcha"]').filter(shown)
   if (dialogs.some(e=>/验证|验证码|扫码登录|登录后|快速登录|安全检查/.test(txt(e)) || /captcha/.test(e.id) || e.tagName==='IFRAME'))
     return {status:'login'}
+  let verified={}
+  if(state.route){
+    const route=state.route
+    if(!dy || route.step!=='read' || here.origin+here.pathname!==route.url || here.searchParams.has('modal_id'))return {status:'other'}
+    if(find(document,'#douyin_login_comp_flat_panel, [id^="login-full-panel-"]'))return {status:'login'}
+    const stamps=all(document,'[data-e2e="detail-video-info"] [data-e2e="detail-video-publish-time"]').filter(shown)
+    const author=all(document,'[data-e2e="user-info"] a').filter(shown).map(txt).find(Boolean)
+    if(!stamps.length||!author)return {status:'loading'}
+    const date=txt(stamps[0]).match(/^发布时间\s*[：:]\s*(20\d{2})[-/年](\d{1,2})[-/月](\d{1,2})日?\s+(\d{1,2}):(\d{2})(?::\d{2})?$/)
+    if(!date||stamps.length!==1)return {status:'uncertain',code:'time'}
+    const parts=date.slice(1).map(s=>s.padStart(2,'0'))
+    const published=parts.slice(0,3).join('-')+' '+parts.slice(3).join(':')
+    if(published!==route.published || author!==route.name)return {status:'other'}
+    verified={url:route.url,published,ownerName:author}
+  }
   const icon = dy && ((active && find(active,'[data-e2e="feed-comment-icon"]')) || find(document,'[data-e2e="feed-comment-icon"]'))
   if (!root) {
     if (icon && !state.opened) { icon.click(); return {status:'opening'} }
@@ -98,7 +113,9 @@ function amuScan(job, state) {
     groups.push(key)
     buttons.push(button)
   }
-  const result = {status:'reading',rows,total,invalid,title,more:groups.length,groups,ended}
+  const clash=state.route && m && /^\d+$/.test(alt||'') && Number(alt)!==total
+  const result = {status:'reading',rows,total:clash?null:total,invalid,title,more:groups.length,groups,ended,
+                  empty:nodes.length===0 && /暂时没有评论|暂无评论|还没有评论/.test(tail),...verified}
   if (find(document,'#douyin_login_comp_flat_panel, [id^="login-full-panel-"]') ||
       /登录后可?查看更多评论|登录查看更多评论|登录后查看评论/.test(txt(around).slice(-120))) {
     result.status='login'; return result

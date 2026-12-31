@@ -47,3 +47,15 @@ node --check app/launch.js
 ~~~
 
 可选的模拟网页测试需要 Node.js 和 jsdom，仅开发时使用。在仓库外安装 jsdom 26.1.0，将 NODE_PATH 指向该测试环境的 node_modules 后运行 `node tests/test_scan.cjs`。此测试使用构造的网页结构，不连接真实平台。
+
+## 抖音最新作品
+
+在「记录与设置」选 Chrome 或 Edge，填本人主页显示的抖音号。已安装旧助手时在扩展管理页重新加载一次。首次启动或上次核对成功满 24 小时后再次打开时，工作台检查最新公开作品。「获取最新评论」随时可用。成功的手动获取也会重新计时。核实范围和网页排序假设见 [浏览器任务设计](docs/ADR-0002.md)。
+
+下列测试均使用构造的数据。后两项需要上述 jsdom 测试环境和 Node.js（已用 24 系列验证）。最后一项通过随机本机端口运行真实的桌面连接和助手代码，模拟浏览器标签页、时间延迟与网页，使用临时数据库。
+
+~~~powershell
+python -B -X utf8 tests/test_latest.py
+node tests/test_latest.cjs
+python -B -X utf8 tests/latest_transport.py
+~~~

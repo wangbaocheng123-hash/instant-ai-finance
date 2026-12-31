@@ -94,6 +94,15 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 #bookRows .link.danger{color:#a54236}#bookRows .link.danger:hover{background:#fff0eb}
 @media(max-width:1090px){#bookRows article{padding:14px 18px;gap:14px}#bookTools,#bookSummary{padding-inline:17px}#summary{padding:8px 13px}#bar{gap:6px}#bar select{padding-inline:6px}#bar .fill{display:none}}
 @media(max-width:800px){#bookRows article{grid-template-columns:minmax(0,1fr) auto}#bookRows .scope{grid-column:1}#bookRows .tools{grid-column:2;grid-row:1/3}}
+#latestBar{padding:12px 26px 14px;background:#f5f9f7;border-block:1px solid #e0ebe5;gap:18px}
+#latestSummary{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;overflow-wrap:anywhere}
+#latestSummary .row{gap:10px}#latestSummary .clip{min-width:0;font-size:13px}#latestSummary small{flex-shrink:0}
+#latestActions{flex-shrink:0;align-items:flex-end;gap:4px}#latestActions .row{gap:5px}
+.latestNums{font-size:13px;gap:6px 14px;color:#35544b;font-variant-numeric:tabular-nums}
+.latestNums span{white-space:nowrap}.latestReason{color:#934d0c;font-size:13px}
+#latestSetup{overflow-wrap:anywhere}#latestEngine{display:block;margin-top:4px;height:40px}
+@media(max-height:730px){#latestBar{padding-block:8px}#latestSummary{gap:3px}#latestActions button{padding-block:5px}}
+@media(max-width:1024px){#latestBar{padding-inline:16px;gap:8px}#latestSummary .row{gap:4px 8px}#latestActions .row{flex-wrap:wrap;justify-content:end}#latestActions{max-width:145px}}
 </style>
 <body>
 <div id="app">
@@ -105,6 +114,7 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 <main class="column">
 <div id="demo" class="row spread topnote hide">体验模式，示例评论不会写入正式资料。<button data-act="quitdemo">退出示例</button></div>
 <header><h1 id="heading">全部评论</h1><label class="search"><span id="mag" class="row"></span><input id="q" aria-label="搜索评论" placeholder="搜昵称、原文，或输入「最近七天问价格的人」"><kbd>Ctrl K</kbd><button class="link hide" id="clear" data-act="clear">清空</button></label><button id="importBtn" data-act="import" data-ico="plus">导入评论</button><button class="primary" id="webBtn" data-act="web" data-ico="down">浏览器获取</button></header>
+<section class="row spread hide" aria-label="抖音最新作品" id="latestBar"><div class="fill" id="latestSummary" role="status"></div><div class="column" id="latestActions"></div></section>
 <div class="row spread hide" id="webBar"></div>
 <div class="row" id="bar">
 <select id="video" aria-label="按作品筛选"><option value="">全部作品</option></select>
@@ -255,18 +265,88 @@ document.addEventListener('paste',async e=>{
 })
 function reset(){tag='';start=0;['q','state','video','knowledge','days'].forEach(id=>$(id).value='');$('order').value='score'}
 let tasks=[], polling=false, pollTimer, engine='', webDraft='', chosen=['dy','xhs']
+let latestInfo=null,latestPending=false
+const latestLive=()=>tasks.find(j=>j.latest&&!j.finished)
+const lastReport=()=>latestLive()||latestInfo?.recent[0]
+const latestName=j=>j?.published?(j.title||'抖音作品'):'尚未确定作品'
+function latestNums(j){
+ const n=j.main+j.replies, diff=j.total==null?null:Math.abs(n-j.total)
+ return '<span>本次已读 <b>'+n+'</b> / 页面 <b>'+(j.total??'未知')+'</b></span>'+
+  '<span>主评论 '+j.main+' · 回复 '+j.replies+'</span><span>新增 <b>'+j.added+'</b></span>'+
+  '<span>重复 '+j.duplicate+'</span><span>失败 '+j.skipped+'</span>'+
+  (j.invalid?'<span class="wait">异常记录 '+j.invalid+'</span>':'')+
+  (j.approximate?'<span>近似去重 '+j.approximate+'</span>':'')+
+  (diff?'<strong class="wait">相差 '+diff+' 条</strong>':'')
+}
+function latestStatus(j){
+ if(!j)return ''
+ return '<b class="badge '+(j.status==='数量相符'?'kref':j.finished||j.reason?'b1':'b3')+'">'+esc(j.status)+'</b>'
+}
+function drawLatest(){
+ show('latestBar',!!latestInfo&&!list.demo)
+ if(!latestInfo||list.demo)return
+ const j=lastReport(),live=latestLive(),old=latestInfo.recent.find(a=>a.finished)
+ const reconnect=live&&['等待连接','等待切换账号'].includes(live.status)
+ const ready=!!latestInfo.owner
+ const action=live&&!reconnect?btn('webStop','停止获取','',live.key):btn(ready?'latestNow':'latestOptions',icon('down')+(reconnect?'重新连接':'获取最新评论'),'primary')
+ const work=latestName(j)
+ const last=old?.finishedAt||old?.startedAt||'尚无记录'
+ let tip=''
+ if(!ready)tip='先在设置里填写本人抖音号，核对账号后再获取。'
+ else if(j&&(j.reason||j.status.includes('登录')))tip=j.reason||'请在对应浏览器完成登录或验证。'
+ else if(!live)tip=latestInfo.enabled?'距上次核对成功满 24 小时，下次启动自动获取。':'已关闭启动时自动获取。'
+ const text=live?'本次开始 '+live.startedAt+'　上次获取 '+last:'上次获取 '+last
+ const content='<div class="row wrap"><strong>抖音最新作品</strong>'+latestStatus(j)+'<span class="small">'+esc(text)+'</span>'+
+  (latestInfo.verifiedAt?'<span class="small">上次核实 '+esc(latestInfo.verifiedAt)+'</span>':'')+'</div>'+
+  (j?.published?'<div class="row"><span class="clip" title="'+esc(work)+'">'+esc(work)+'</span><small>'+esc(j.published)+' 发布</small></div>':'')+
+  (j?'<div class="row wrap latestNums">'+latestNums(j)+(j.groups?'<span>待确认 '+j.groups+' 组</span>':'')+'</div>':'')+
+  (tip?'<div class="'+(j?.reason&&j.status!=='数量相符'?'latestReason':'small')+'">'+esc(tip)+'</div>':'')
+ if($('latestSummary').innerHTML!==content)$('latestSummary').innerHTML=content
+ const commands='<div class="row wrap">'+(live?.retry?btn('webRetry','重试展开','link',live.key):'')+action+'</div><div class="row">'+
+  (j?.published&&j.main+j.replies>0?btn('webResult','查看评论','link',j.item):'')+btn('latestOptions','记录与设置','link')+'</div>'
+ if($('latestActions').dataset.layout!==commands){
+  $('latestActions').innerHTML=commands;$('latestActions').dataset.layout=commands
+ }
+}
+async function latestRequest(op,p={}){
+ if(latestPending)return
+ latestPending=true
+ try{
+  const result=await call('latest.'+op,p)
+  latestInfo=result;tasks=result.jobs;showJobs();webSchedule()
+ }finally{latestPending=false}
+}
+function latestOptions(){
+ const x=latestInfo
+ if(!x||list.demo)return
+ modal('抖音最新评论','<div class="column gap"><div class="row"><label class="fill">本人抖音号<input autocomplete="off" placeholder="个人主页显示的抖音号" id="latestOwner" maxlength="80" value="'+esc(x.owner)+'"></label>'+
+  '<label>浏览器<select id="latestEngine"><option value="chrome">Chrome</option><option value="edge">Edge</option></select></label></div>'+
+  '<label><input type="checkbox" id="latestAuto" '+(x.enabled?'checked':'')+'> 距上次核对成功满 24 小时，打开客户端时自动获取</label></div>'+
+  '<p>从登录账号的作品页核对发布时间。请保持浏览器登录并启用新版助手。手动获取不受时间限制，不会发布回复。</p>'+
+  (x.dueAt&&x.enabled?'<p>下次自动检查从 '+esc(x.dueAt)+' 起，在打开客户端时触发。</p>':'')+
+  '<div class="row wrap">'+btn('latestSetup','连接浏览器助手','link')+'<span class="fill"></span>'+btn('latestSave','保存设置')+btn('latestSaveNow','保存并获取','primary')+'</div><div id="latestSetup"></div>'+
+  '<h3>最近获取记录</h3>'+(x.recent.length?x.recent.map(j=>'<div class="line"><div class="row wrap">'+latestStatus(j)+'<b>'+esc(j.startedAt)+'</b><small>'+(j.automatic?'启动获取':'手动获取')+'</small></div>'+
+   '<p>'+esc(latestName(j))+(j.published?'<br>'+esc(j.published)+' 发布 · '+esc(j.item)+' · 已核对 '+j.checked+' 条候选作品':'')+'</p>'+
+   '<div class="row wrap latestNums">'+latestNums(j)+'</div><p>'+esc(j.reason||'等待浏览器处理')+'</p></div>').join(''):'<p>还没有获取记录。</p>'))
+ $('latestEngine').value=x.engine
+}
+
 function showJobs(){
- const live=tasks.filter(j=>!j.finished), count=tasks.reduce((n,j)=>n+j.main+j.replies,0)
+ drawLatest()
+ const other=tasks.filter(j=>!j.latest),live=other.filter(j=>!j.finished), count=other.reduce((n,j)=>n+j.main+j.replies,0)
  const bar=$('webBar')
- show('webBar',tasks.length>0 && !list.demo)
+ show('webBar',other.length>0 && !list.demo)
  const text=live.length?live.every(j=>j.item==='tabs:list')?'正在连接浏览器':live.some(j=>j.retry)?'仍有回复等待展开':live.some(j=>j.status==='浏览器已最小化')?'请恢复浏览器窗口':live.some(j=>j.status.includes('登录'))?'等待网页登录':'正在获取 '+live.length+' 个作品':'本次任务已结束'
- bar.innerHTML='<span class="row"><i class="dot"></i>'+text+'　已读 '+count+' 条'+(tasks.some(j=>j.status==='需核对')?'　有作品需核对':'')+'</span>'+btn('web','查看进度','link')
+ bar.innerHTML='<span class="row"><i class="dot"></i>'+text+'　已读 '+count+' 条'+(other.some(j=>j.status==='需核对')?'　有作品需核对':'')+'</span>'+btn('web','查看进度','link')
  if(!$('webJobs'))return
  $('webJobs').innerHTML=tasks.slice().reverse().map(j=>{
    if(j.item==='tabs:list'){
     return '<article class="job"><div class="row spread"><b>浏览器中的作品</b>'+(j.finished?'<small>'+esc(j.reason)+'</small>':btn('webStop','停止连接','link',j.key))+'</div>'+
       j.works.map(w=>btn('webAdd',icon('plus')+esc((w.url.includes('douyin.com')?'抖音　':'小红书　')+(w.title||w.url.split('/').at(-1))),'block',w.url)).join('')+'</article>'
    }
+   if(j.latest)return '<article class="job"><div class="row spread"><b class="clip">抖音 · '+esc(latestName(j))+'</b>'+latestStatus(j)+'</div>'+
+    '<div class="row wrap latestNums">'+latestNums(j)+'</div><p>'+esc(j.reason||j.status)+'</p><div class="row">'+
+    (j.retry?btn('webRetry','重试展开','primary',j.key):'')+(j.finished?btn('latestNow','获取最新评论','link'):btn('webStop','停止获取','link',j.key))+'</div></article>'
    const n=j.main+j.replies,good=j.status==='数量相符', note=(j.status.includes('登录')?'请在对应浏览器完成登录或验证，随后自动继续。':j.reason)
    return '<article class="job"><div class="row spread"><b class="clip">'+esc(j.name)+'　'+esc(j.title||j.item.split(':')[1])+'</b><span class="badge '+(good?'sent':j.finished||note?'b1':'')+'">'+esc(j.status)+'</span></div>'+
     '<div class="row spread" style="margin-top:8px"><span>已读 <b>'+n+'</b> 条'+(j.total!=null?' / 页面 '+j.total+' 条':'')+'</span><small>主评论 '+j.main+'　回复 '+j.replies+'</small></div>'+
@@ -305,7 +385,9 @@ async function webPoll(){
  polling=true
  try {
   const before=tasks.filter(j=>j.finished).length
+  const activeLatest=latestLive()
   tasks=await call('web.poll')
+  if(activeLatest&&!latestLive())await latestRequest('status')
   showJobs()
   if(tasks.filter(j=>j.finished).length>before && (!$('draft') || current?.draft===$('draft').value))await refresh(current?.id)
  } catch(e) {toast(e.message)}
@@ -411,6 +493,20 @@ function settings(){
 async function action(a,v){
  const r=current,data=()=>({id:r.id,signature:r.signature,draft:$('draft').value.trim()})
  switch(a){
+ case 'latestOptions':latestOptions();break
+ case 'latestSetup':{
+  const folder=await call('web.setup',{engine:$('latestEngine').value})
+  if($('latestSetup'))$('latestSetup').innerHTML='<p>已安装时请点助手卡片上的「重新加载」。首次使用请加载已解压的扩展程序，选择以下目录。</p><b>'+esc(folder)+'</b>'
+  break
+ }
+ case 'latestSave':case 'latestSaveNow':{
+  const p={owner:$('latestOwner').value.trim(),enabled:$('latestAuto').checked,engine:$('latestEngine').value}
+  await latestRequest('config',p);close()
+  if(a==='latestSaveNow')await latestRequest('manual')
+  else toast('获取设置已保存')
+  break
+ }
+ case 'latestNow':if($('dlg').open)close();await latestRequest('manual');break
  case 'web':switchBook(false);webDialog();break
  case 'webAdd':{
   const links=new Set($('webLinks').value.split('\n').filter(Boolean))
@@ -433,7 +529,7 @@ async function action(a,v){
   showJobs();webSchedule();break
  }
  case 'webRetry':tasks=await call('web.retry',{key:v});showJobs();webSchedule();break
- case 'webStop':tasks=await call('web.stop',{key:v});showJobs();webSchedule();await refresh(current?.id);break
+ case 'webStop':tasks=await call('web.stop',{key:v});await latestRequest('status');showJobs();webSchedule();await refresh(current?.id);break
  case 'webResult':close();switchBook(false);reset();await refresh();$('video').value=v;await refresh();break
  case 'useLink':$('webLinks').value=webDraft=v;$('webLinks').focus();$('dlg').scrollTop=0;break
  case 'import':case 'paste':imp();break
@@ -573,5 +669,5 @@ document.addEventListener('keydown',e=>{
  if(e.ctrlKey&&e.key.toLowerCase()==='s'&&current){e.preventDefault();action('save')}
  if(e.key==='Enter'&&e.target===$('q')){clearTimeout(debounce);start=0;refresh()}
 })
-refresh()
+refresh().then(()=>latestRequest('startup')).catch(e=>toast(e.message||'启动获取失败，请检查本机资料。'))
 </script></body></html>
