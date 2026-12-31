@@ -93,6 +93,19 @@ class ScopeTests(unittest.TestCase):
         self.assertFalse(self.ids(work=second, q='A00001'))
         self.assertEqual(self.ids(work='all'), {1, 2, 3})
 
+    def test_sidebar_category_counts_stay_in_platform_and_work(self):
+        self.add(CURRENT, comment('one', '多少钱一个？'), comment('two', '漂亮'))
+        self.add(OLDER, comment('older', '多少钱一个？'))
+        self.add(NOTE, comment('note', '多少钱一个？'))
+        self.report(CURRENT)
+        hidden = self.page(lane='done', q='A99999')
+        self.assertEqual(hidden['total'], 0)
+        self.assertEqual(hidden['bucket'][0], 1)
+        self.assertEqual(hidden['bucket'], self.page()['bucket'])
+        self.assertEqual(self.page(tag='0')['total'], hidden['bucket'][0])
+        self.assertEqual(self.page(work='all')['bucket'][0], 2)
+        self.assertEqual(self.page('all')['bucket'][0], 3)
+
     def test_new_report_changes_current_even_if_no_comments(self):
         self.add(OLDER, comment('q1'))
         self.report(OLDER)

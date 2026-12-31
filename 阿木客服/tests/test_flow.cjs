@@ -27,7 +27,8 @@ w.chrome={webview:{
  addEventListener:(type,fn)=>{deliver=fn},
  postMessage:packet=>{
   ops.push(packet.op)
-  assert(!['send','open','sync','latest.manual','web.start'].includes(packet.op))
+  if(packet.op.startsWith('daily.'))return deliver({data:{id:packet.id,value:{available:false,pending:false}}})
+  assert(!['send','open','sync','latest.manual','web.start','check','upgrade'].includes(packet.op))
   if(packet.op==='clipboard'){
    clip.push(packet.p.text)
    return deliver({data:{id:packet.id,value:true}})
@@ -35,7 +36,7 @@ w.chrome={webview:{
   proc.stdin.write(JSON.stringify(packet)+'\n')
  }
 }}
-const desk=w.eval(doc.querySelector('script').textContent+'\n;({call,action,refresh})')
+const desk=w.eval(doc.querySelector('script').textContent+'\n;({call,action,refresh,setUpdateInfo})')
 const has=act=>doc.querySelector('#detail [data-act="'+act+'"]')
 async function run(){
  const call=desk.call,act=desk.action
@@ -124,6 +125,47 @@ async function run(){
  await act('lane','')
  assert.equal(doc.querySelectorAll('#items .entry').length,3)
  assert.equal(clip.length,1)
+ const currentSection=()=>doc.querySelector('#menu [aria-pressed=true]').dataset.arg
+ const selectedSite=()=>doc.querySelector('#sites [aria-pressed=true]').dataset.arg
+ assert.equal(currentSection(),'comments')
+ assert.equal(doc.querySelector('#updateHint').hidden,true)
+ await act('section','comments')
+ assert.equal(doc.querySelector('#commentItems').hidden,true)
+ await act('section','comments')
+ assert.equal(doc.querySelector('#commentItems').hidden,false)
+ assert.equal(doc.querySelector('#commentItems button:last-child .caption').textContent,'作者回复')
+ await act('section','book')
+ assert.equal(currentSection(),'book')
+ assert.equal(selectedSite(),'all')
+ assert.ok(doc.querySelector('#bookRows').textContent.includes('测试材料'))
+ await act('site','wxv')
+ assert.equal(currentSection(),'book')
+ assert.ok(!doc.querySelector('#bookRows').textContent.includes('测试材料'))
+ await act('site','dy')
+ assert.ok(doc.querySelector('#bookRows').textContent.includes('测试材料'))
+ await act('section','publish')
+ assert.equal(selectedSite(),'dy')
+ for(const site of ['bili','xhs','wxv','all']){
+  await act('site',site)
+  assert.equal(currentSection(),'publish')
+  assert.equal(selectedSite(),site)
+  assert.equal(doc.querySelector('#publishPane button'),null)
+ }
+ await act('section','comments')
+ assert.equal(currentSection(),'comments')
+ assert.equal(selectedSite(),'all')
+ assert.equal(doc.querySelector('#commentItems').hidden,false)
+ assert.equal(ops.filter(op=>op==='daily.check').length,1)
+ const hint=doc.getElementById('updateHint')
+ desk.setUpdateInfo({available:true,version:'9.0.0',sha:'a'.repeat(40),message:'模拟新版'})
+ assert.ok(!hint.hidden&&hint.textContent.includes('9.0.0'))
+ await act('updateHint')
+ assert.equal(doc.querySelector('#upgrade [data-act=upgrade]').dataset.arg,'a'.repeat(40))
+ await act('close')
+ assert.equal(hint.hidden,false)
+ desk.setUpdateInfo({available:false})
+ assert.equal(hint.hidden,true)
+ assert.ok(!ops.includes('upgrade'))
  await act('demo')
  assert.equal(doc.querySelectorAll('#items .entry').length,10)
  await act('quitdemo')
@@ -150,7 +192,8 @@ async function run(){
  await act('lane','todo')
  assert.equal(doc.querySelectorAll('#items .topicGroup').length,2)
  assert.deepEqual([...doc.querySelectorAll('#topics [data-arg]')].map(b=>b.dataset.arg),['','wood','tech'])
- assert.equal(doc.querySelector('#menu .grouplabel'),null)
+ assert.equal(doc.querySelector('#commentItems .grouplabel').textContent,'智能分类')
+ assert.equal(doc.querySelectorAll('#commentItems [data-act=category]').length,10)
  assert.ok(!doc.querySelector('#items').textContent.includes('界面合成作品'))
  assert.equal(doc.querySelectorAll('#items .entry .badge').length,0)
  await act('filterTopic','tech')

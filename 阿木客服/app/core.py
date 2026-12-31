@@ -696,6 +696,9 @@ class Desk:
         self.topics=Counter()
         bucket=[0]*len(LABELS);pending=0;out=[];filtered=0
         for r in self.scoped:
+            # Sidebar categories open independently of the current queue and search.
+            group=list(map(int,r['tags'].split(',')))
+            for t in group:bucket[t]+=1
             if not kb_filter(r,p.get('knowledge','')):continue
             if exact_code and r['id']!=int(exact_code[1]):continue
             if p.get('lane') and p['lane'] not in r['lanes']:continue
@@ -705,10 +708,8 @@ class Desk:
             if days and (r['published'] or r['received'])[:10]<limit:continue
             if repeat and not r['multi']:continue
             if price and not re.search('多少[钱米]|价格|什么价|怎么卖|多少钱|几块|报价|卖多少|价位|多钱|询价',r['body']):continue
-            group=list(map(int,r['tags'].split(',')))
             if any(t not in group for t in tags) or any(w not in r['text'] for w in words):continue
             filtered+=1
-            for t in group:bucket[t]+=1
             if tag!='' and int(tag) not in group:continue
             if r['topic']:self.topics[r['topic']]+=1
             if topic and r['topic']!=topic:continue
@@ -876,7 +877,7 @@ class Desk:
                 result=subprocess.run([str(ps),'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(HERE/'ocr.ps1'),str(img)],capture_output=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
                 must(result.returncode==0,'请检查 Windows 中文 OCR 语言包，或裁剪为只含评论的截图。')
                 return ocrlines(result.stdout.decode('utf8').splitlines())
-        if op=='check' or op=='upgrade':
+        if op in ('daily.check','daily.status','check','upgrade'):
             from update import update
             return update(self,op,p)
         raise ValueError('不支持该操作。')
