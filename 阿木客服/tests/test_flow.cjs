@@ -12,7 +12,7 @@ const done=new Promise(resolve=>proc.once('exit',resolve))
 const page=new JSDOM(fs.readFileSync(path.join(source,'index.html'),'utf8'),{runScripts:'outside-only'})
 const w=page.window,doc=w.document
 const clip=[],ops=[],requests=[]
-let deliver
+let deliver, pollJobs
 w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
 w.HTMLDialogElement.prototype.close=function(){this.open=false}
 w.HTMLElement.prototype.scrollIntoView=function(){}
@@ -30,10 +30,22 @@ w.chrome={webview:{
   if(packet.op==='web.notes'||packet.op==='web.pick'){
    requests.push(packet)
    const choose=packet.p.mode==='choose'
-   const sample={creator:true,item:'xhs:creator',key:'session',title:'',main:0,replies:0,finished:!choose,
-    status:choose?'请选择笔记':'需核对',reason:choose?'请选择':'请在扩展管理页重新加载后再试。',
-    notes:choose?[{slot:'slotA',title:'榫卯 <演示>',published:'2026-12-30 12:20'}]:[]}
-   return deliver({data:{id:packet.id,value:[sample]}})
+   const wxv=packet.p.platform==='wxv'||packet.p.key==='wxv-session'
+   const sample={creator:true,item:wxv?'wxv:creator':'xhs:creator',key:wxv?'wxv-session':'session',title:'',main:0,replies:0,finished:!choose,
+    status:choose?(wxv?'请选择作品':'请选择笔记'):'需核对',reason:choose?'请选择':'请在扩展管理页重新加载后再试。',
+    notes:choose?[{slot:wxv?'slotB':'slotA',title:wxv?'视频 <模拟>':'榫卯 <演示>',published:'2026-12-30 12:20'}]:[]}
+   // Keep another platform busy to verify platform-specific rendering, picks and scope.
+   const other={...sample,item:'xhs:creator',key:'second',status:'请选择笔记',title:'另一平台正在获取',
+    notes:[{slot:'slotA',title:'跨平台笔记'}],finished:false}
+   pollJobs=wxv?[other,sample]:[sample]
+   return deliver({data:{id:packet.id,value:pollJobs}})
+  }
+  if(packet.op==='web.poll'&&pollJobs){
+   return deliver({data:{id:packet.id,value:pollJobs}})
+  }
+  if(packet.op==='web.start'&&packet.p.selected.length===1&&packet.p.selected[0]==='wxv'){
+   requests.push(packet)
+   return deliver({data:{id:packet.id,value:[]}})
   }
   if(packet.op==='kb.folder')return deliver({data:{id:packet.id,value:'fixture'}})
   if(packet.op.startsWith('daily.'))return deliver({data:{id:packet.id,value:{available:false,pending:false}}})
@@ -45,7 +57,7 @@ w.chrome={webview:{
   proc.stdin.write(JSON.stringify(packet)+'\n')
  }
 }}
-const desk=w.eval(doc.querySelector('script').textContent+'\n;({call,action,refresh,setUpdateInfo})')
+const desk=w.eval(doc.querySelector('script').textContent+'\n;({call,action,refresh,setUpdateInfo,webPoll,changeScope})')
 const has=act=>doc.querySelector('#detail [data-act="'+act+'"]')
 async function run(){
  const call=desk.call,act=desk.action
@@ -107,8 +119,15 @@ async function run(){
   await act('site',site)
   await act('web')
   const checked=Array.from(doc.querySelectorAll('#sources input:checked'),c=>c.value)
-  if(site==='xhs'){
+  if(site==='xhs'||site==='wxv'){
    assert.ok(doc.querySelector('#notePanel [data-act=noteLatest]'))
+   if(site==='wxv'){
+    assert.equal(doc.querySelector('#latestActions [data-act=noteLatest]').textContent,'获取最新作品评论')
+    assert.equal(doc.querySelector('#notePanel [data-act=noteList]').textContent,'选择其他作品')
+    assert.equal(doc.querySelector('#noteLinks [data-act=noteBuiltin]'),null)
+    assert.match(doc.querySelector('#notePanel').textContent,/视频号助手/)
+    assert.doesNotMatch(doc.querySelector('#dc').textContent,/小红书|笔记/)
+   }else assert.ok(doc.querySelector('#noteLinks [data-act=noteBuiltin]'))
    assert.equal(doc.querySelector('#noteLinks').open,false)
    assert.deepEqual(Array.from(doc.querySelectorAll('#engine option'),e=>e.value),['chrome','edge'])
   }else{
@@ -134,7 +153,7 @@ async function run(){
  await act('lane','todo')
  assert.equal(doc.querySelectorAll('#items .entry').length,1)
  assert.ok(doc.querySelector('#detail').textContent.includes('视频号能定制吗'))
- assert.ok(doc.querySelector('#latestActions [data-act=webCurrent]'))
+ assert.ok(doc.querySelector('#latestActions [data-act=noteLatest]'))
  await act('webCurrent')
  assert.equal(doc.querySelector('#webLinks').value,'https://channels.weixin.qq.com/web/pages/feed?objectId=1234567890')
  await act('close')
@@ -155,6 +174,7 @@ async function run(){
  await act('noteLatest')
  assert.equal(requests.at(-1).op,'web.notes')
  assert.equal(requests.at(-1).p.mode,'latest')
+ assert.equal(requests.at(-1).p.platform,'xhs')
  assert.ok(!requests.at(-1).p.text&&!doc.querySelector('#noteLinks').open)
  assert.ok(doc.querySelector('#webJobs').textContent.includes('重新加载'))
  assert.ok(!doc.querySelector('#webJobs').textContent.includes('1 到 30'))
@@ -167,6 +187,57 @@ async function run(){
  assert.equal(requests.at(-1).op,'web.pick')
  assert.equal(requests.at(-1).p.key,'session')
  await act('close')
+ const num=requests.length
+ await act('site','wxv')
+ await act('web')
+ assert.equal(requests.length,num)
+ const engine=doc.querySelector('#engine')
+ engine.value='edge'
+ engine.onchange()
+ await act('noteLatest')
+ assert.equal(requests.at(-1).p.platform,'wxv')
+ assert.equal(requests.at(-1).p.engine,'edge')
+ assert.equal(requests.at(-1).p.mode,'latest')
+ assert.equal(doc.querySelector('#noteLinks').open,false)
+ assert.equal(doc.querySelector('#notePanel [data-act=noteLatest]').disabled,false)
+ assert.doesNotMatch(doc.querySelector('#webJobs').textContent,/跨平台|另一平台/)
+ await act('noteList')
+ assert.equal(requests.at(-1).p.platform,'wxv')
+ assert.equal(requests.at(-1).p.mode,'choose')
+ assert.match(doc.querySelector('#webBar').textContent,/等待选择作品/)
+ assert.equal(doc.querySelector('#notePanel [data-act=noteLatest]').disabled,true)
+ const card=doc.querySelector('.noteOptions button')
+ assert.equal(card.dataset.arg,'slotB')
+ assert.match(card.textContent,/视频 <模拟>/)
+ await assert.rejects(act('notePick','slotA'),/作品列表已变化/)
+ await act('notePick',card.dataset.arg)
+ assert.equal(requests.at(-1).p.key,'wxv-session')
+ assert.equal(requests.at(-1).p.slot,'slotB')
+ await act('close')
+ await desk.changeScope('wxv','all')
+ await act('noteList')
+ pollJobs=[pollJobs[0],{...pollJobs[1],bound:true,notes:[],item:'wxv:1234567890',title:'视频作品',status:'核对数量'}]
+ await desk.webPoll()
+ assert.equal(doc.querySelector('#video').value,'current')
+ assert.equal(doc.querySelector('#sites [aria-pressed=true]').dataset.arg,'wxv')
+ assert.doesNotMatch(doc.querySelector('#webJobs').textContent,/跨平台|另一平台/)
+ pollJobs=[]
+ await desk.webPoll()
+ await act('close')
+ await act('web')
+ await assert.rejects(act('webStart'),/获取最新作品评论/)
+ const url='https://channels.weixin.qq.com/web/pages/feed?objectId=1234567890'
+ await act('webAdd',url)
+ assert.equal(doc.querySelector('#noteLinks').open,true)
+ await act('webStart')
+ assert.equal(requests.at(-1).op,'web.start')
+ assert.equal(requests.at(-1).p.text,url)
+ assert.deepEqual([...requests.at(-1).p.selected],['wxv'])
+ await act('noteCurrent',url)
+ assert.equal(requests.at(-1).p.text,url)
+ assert.deepEqual([...requests.at(-1).p.selected],['wxv'])
+ await act('close')
+ console.log('Creator work selection, platform isolation, progress and optional links OK')
  await act('site','dy')
  await act('lane','done')
  assert.ok(doc.querySelector('#summary').textContent.includes('人工确认 1'))

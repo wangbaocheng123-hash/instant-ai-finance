@@ -128,32 +128,88 @@ function amuScan(job, state) {
 
   // A player, a comment count alone or an unrecognised list cannot confirm zero.
   function amuWxv(job,state){
-    const u=new URL(location.href), ids=['objectId','feedId'].flatMap(k=>u.searchParams.getAll(k))
+    const u=new URL(location.href)
+    const creator=job.creator===true, probe=creator&&job.probe===true
+    const feed=path=>/^\/web\/pages\/feed\/?$/.test(path)
+    const platform=path=>/^\/platform(?:\/|$)/.test(path)&&!/(?:^|\/)(?:create|edit|publish|draft|upload)(?:\/|$)/.test(path)
+    const idsOf=url=>['objectId','feedId'].flatMap(k=>url.searchParams.getAll(k))
+    const valid=id=>typeof id==='string'&&/^\d{1,24}$/.test(id)
+    const urlIds=idsOf(u)
     if(job.platform!=='wxv'||u.origin!=='https://channels.weixin.qq.com'||u.username||u.password||
-       !/^\/web\/pages\/feed\/?$/.test(u.pathname)||ids.length!==1||!/^\d{1,24}$/.test(ids[0])||ids[0]!==job.item)
-      return {status:'other'}
-    const visible=e=>e.getClientRects().length&&!e.closest('[hidden],[aria-hidden=true]')&&getComputedStyle(e).visibility!=='hidden'
+       !(feed(u.pathname)||creator&&platform(u.pathname))||!valid(job.item)&&!(probe&&(job.item==null||job.item===''))||
+       (feed(u.pathname)&&urlIds.length!==1)||urlIds.length>1||
+       urlIds.some(id=>!valid(id)||job.item&&id!==job.item))return {status:'other'}
+    const visible=e=>e.getClientRects().length&&!e.closest('[hidden],[aria-hidden=true],[inert]')&&
+      getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none'
     const all=(node,s)=>Array.from(node.querySelectorAll(s)).filter(visible)
     const text=e=>(e?.innerText||'').trim()
     const row='.comment-item,.comment_item,.commentItem,.comment-list-item,.reply-item,.reply_item,.sub-comment-item,li[data-comment-id],[data-role=comment-item]'
     const thread='.comment-thread,.parent-comment,.comment-group', children='.reply-list,.reply-container,.sub-comments,.sub-comment-list'
     const isGate=e=>/登录|扫码|验证|安全检查|滑块/.test(text(e))
+    const restricted=s=>/访问受限|访问异常|操作频繁|访问频繁|操作过于频繁|请求频繁|无权(?:限)?查看|没有权限|暂无权限|权限不足|账号(?:存在风险|异常|受限|被封)|安全风险|风险提示|功能受限|当前不可访问/.test(s)
+    const notices=all(document,'[role=dialog],[role=alert],.login-tip,.login-tips,.login-panel,.comment-login,.weui-dialog,.risk-tip,.error-page,.verify-dialog,.access-denied,.security-tip,.comment-tips,.error-tip')
+      .filter(e=>!e.closest(row)&&!e.querySelector(row))
+    if(notices.some(e=>restricted(text(e))))return {status:'restricted'}
     if(all(document,'.login-mask,.login-container,.login-dialog,#captcha_container,iframe[src*="captcha"],.verify-mask').length||
-       all(document,'[role=dialog],.login-tip,.login-tips,.login-panel,.comment-login,.weui-dialog').some(isGate))return {status:'login'}
-    const roots=all(document,'.comment-list,.comment_list,.commentList,.feed-comment-list,.comment-panel,.comment-container,[data-role=comment-list],[aria-label="评论列表"]').filter(e=>!e.closest(row))
+       notices.some(isGate)||/\/(?:login|captcha|verify)(?:\/|$)/.test(u.pathname))return {status:'login'}
+    const list='.comment-list,.comment_list,.commentList,.feed-comment-list,[data-role=comment-list],[aria-label="评论列表"]'
+    const roots=all(document,list+',.comment-panel,.comment-container,[data-role=comment-panel]').filter(e=>!e.closest(row))
     const panels=roots.filter(e=>!roots.some(x=>x!==e&&x.contains(e)))
     if(!panels.length){
-      const msg=text(document.body).slice(0,450)
+      const msg=document.querySelector(row)?'':text(document.body).slice(0,450)
+      if(restricted(msg))return {status:'restricted'}
       return {status:/请先登录|扫码登录|登录后(可)?查看|请完成验证|安全验证|滑块验证/.test(msg)?'login':
         /作品不存在|视频已删除|内容不可见|该内容已被删除/.test(msg)?'unavailable':'loading'}
     }
     if(panels.length!==1)return {status:'other'}
     const root=panels[0]
-    const conflicting=e=>['data-object-id','data-feed-id'].some(a=>e.hasAttribute(a)&&e.getAttribute(a)!==job.item)
+    // The dashboard also has a global comment inbox. Only the currently
+    // mounted, single-work panel can establish identity. Repeat on every call.
+    const detail='.feed-detail,.video-detail,.work-detail,.post-detail,.comment-drawer,.comment-dialog,[role=dialog],[data-role=feed-detail],[data-role=work-detail]'
+    const scope=root.closest(detail)||root
+    const lists=roots.filter(e=>e.matches(list))
+    if(lists.filter(e=>!lists.some(x=>x!==e&&x.contains(e))).length>1)return {status:'other'}
+    if(root.closest('.all-comments,.mixed-comments,[data-scope=all],[data-role=all-comments]'))return {status:'unbound'}
+    const attrs=e=>['data-object-id','data-feed-id'].filter(k=>e.hasAttribute(k)).map(k=>e.getAttribute(k))
+    const evidence=new Set(urlIds)
+    for(const el of [...roots,scope])for(const id of attrs(el))evidence.add(id)
+    const catalogue='.feed-item,.video-item,.work-item,.post-item,.feed-list,.work-list,.video-list,[data-role=work-item]'
+    const inDetail=e=>!e.closest(row+','+catalogue)&&(!e.closest(detail)||e.closest(detail)===scope)
+    const mixed=[]
+    if(creator){
+      for(const a of all(scope,'a[href]')){
+        const perRow=a.closest(row)&&a.matches('.feed-title,.work-title,.feed-cover,.work-cover,[data-role=work-link]')&&
+          !a.closest('.comment-content,.comment-text,.reply-content,.content,[data-role=content]')
+        if(!perRow&&!inDetail(a))continue
+        let href
+        try{href=new URL(a.href,u.href)}catch{continue}
+        if(href.origin!==u.origin||href.username||href.password||
+          !(feed(href.pathname)||platform(href.pathname)&&/\/(?:detail|feed|post|video)\/?$/.test(href.pathname)))continue
+        const ids=idsOf(href)
+        if(ids.length>1)return {status:'other'}
+        if(ids.length){
+          if(perRow)mixed.push(ids[0])
+          else evidence.add(ids[0])
+        }
+      }
+    }
+    if(!evidence.size)return {status:'unbound'}
+    const [item]=evidence
+    if(evidence.size!==1||!valid(item)||job.item&&job.item!==item||mixed.some(id=>id!==item))return {status:'other'}
+    const conflicting=e=>attrs(e).some(id=>id!==item)
     for(let n=root;n;n=n.parentElement)if(conflicting(n))return {status:'other'}
-    if(roots.some(conflicting)||all(root,'[data-object-id],[data-feed-id]').some(conflicting))return {status:'other'}
+    if(all(root,'[data-object-id],[data-feed-id]').some(conflicting))return {status:'other'}
+    if(!job.item){
+      const normalize=s=>s.normalize('NFC').trim().replace(/\s+/g,' ')
+      const titles=all(scope,'.feed-title,.work-title,.post-title,.video-title,.detail-title,[data-role=work-title],[data-role=feed-title]').filter(inDetail)
+      if(typeof job.expectedTitle!=='string'||!normalize(job.expectedTitle)||titles.length!==1||!text(titles[0]))return {status:'unbound'}
+      if(normalize(text(titles[0]))!==normalize(job.expectedTitle))return {status:'other'}
+    }
     const outside=s=>all(root,s).filter(e=>!e.closest(row))
-    if(outside('.empty,.empty-tip,.comment-tips,.no-comment').some(isGate))return {status:'login'}
+    const hints=outside('.empty,.empty-tip,.comment-tips,.no-comment,.comment-empty,.no-comments')
+    if(hints.some(e=>restricted(text(e))))return {status:'restricted'}
+    if(hints.some(isGate))return {status:'login'}
+    if(probe)return {status:'bound',item}
     const nodes=all(root,row)
     const empty=!nodes.length&&outside('.empty,.empty-tip,.comment-empty,.no-comment,.no-comments,[data-role=empty]').some(e=>/^(?:暂无评论|还没有评论|暂无留言|暂时没有评论)(?:[，,。～!！].*)?$/.test(text(e)))
     if(!nodes.length&&!empty)return {status:'loading'}
@@ -199,7 +255,10 @@ function amuScan(job, state) {
       rows.push({key,parent,uid,name,body,mine,likes:/^\d+$/.test(likes)?Number(likes):0,published:text(own(el,'time,.time,.comment-time,.date'))})
     }
     const groups=[],buttons=[]
-    const expand=b=>!b.closest('a,[role=link],.content,.comment-content,.comment-text,.reply-content')&&
+    const avoid='a,[role=link],form,[type=submit],[form],[contenteditable=true],[aria-disabled=true],[disabled],.content,.comment-content,.comment_content,.comment-text,.reply-content,[data-role=content]'
+    const expand=b=>!b.closest(avoid)&&!b.parentElement?.closest('button,[role=button]')&&
+      !b.querySelector('a,button,form,input,textarea,[role=button],[contenteditable=true]')&&
+      !/发送|发表|发布|删除|编辑|点赞|置顶|举报/.test((b.getAttribute('aria-label')||'')+(b.getAttribute('title')||''))&&
       /^(?:(?:展开|查看|加载)(?:全部|更多)?(?:\d+条?)?回复|更多回复|展开更多)$/.test(text(b).replace(/\s/g,''))
     for(const b of all(root,'button,[role=button],.show-more,.more-replies,.reply-more,.expand').filter(expand)){
       const key=keys.get(owner(b))
@@ -226,7 +285,7 @@ function amuScan(job, state) {
     if(state.cooldown)return result
     result.attempt=groups[index]
     const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
-    if(b.isConnected&&visible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'&&expand(b)&&hit&&b.contains(hit)&&!hit.closest('a,[role=link]')){
+    if(b.isConnected&&visible(b)&&!b.disabled&&expand(b)&&hit&&b.contains(hit)&&!hit.closest(avoid)){
       b.click();result.clicked=groups[index]
     }
     return result

@@ -700,13 +700,14 @@ class Desk:
             elif configured:
                 current=''
         note_label=''
-        if platform=='xhs' and not self.demo:
-            job=next((j for j in reversed(self.web.jobs) if isinstance(j,browser.CreatorJob) and j.bound),None)
+        if platform in ('xhs','wxv') and not self.demo:
+            job=next((j for j in reversed(self.web.jobs) if isinstance(j,browser.CreatorJob) and j.platform==platform and j.bound),None)
             if job:
-                current=group_key('xhs','小红书网页',job.item)
-                note_label='最新笔记' if job.by_date else '所选笔记'
+                account=browser.PLATFORMS[platform]+'网页'
+                current=group_key(platform,account,job.item)
+                note_label=('最新' if job.by_date else '所选')+job.noun
                 if current not in options:
-                    options[current]=dict(key=current,platform='xhs',account='小红书网页',vid=job.item,
+                    options[current]=dict(key=current,platform=platform,account=account,vid=job.item,
                         url=job.spec['canonical'],title=job.title or job.item,scope='')
         selected=current if work=='current' else work
         if selected!='all' and selected not in options:selected=''

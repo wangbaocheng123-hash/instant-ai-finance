@@ -1,0 +1,198 @@
+"""Offline tests for verified Channels catalogue tasks. No platform or user files."""
+from concurrent.futures import Future
+import hashlib, hmac, json, sys, tempfile, unittest
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
+from browser import Job, Bridge, DONE, STOP, PARTIAL, LOGIN
+from core import Desk
+
+OLD=dict(item='60001',published='2025-12-30 17:09',title='旧作品')
+NEW=dict(item='18000200030000400005',published='2026-02-18 09:42',title='模拟作品')
+BASE='https://channels.weixin.qq.com/web/pages/feed?objectId='
+ROW=dict(key='id:exam1',parent='',uid='fake',name='访客',body='请问这是什么木料？')
+REPLY=dict(key='id:exam2',parent='id:exam1',uid='fake2',name='读者',body='也想知道')
+READ=dict(status='reading',item=NEW['item'],rows=[ROW,REPLY],groups=[],ended=True,total=2,reader=2)
+
+class ChannelsTests(unittest.TestCase):
+    def setUp(self):
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.d=Desk(Path(folder.name))
+        self.addCleanup(self.d.conn.close)
+        self.addCleanup(self.d.web.close)
+        for guard in [patch.object(Job,'start',lambda j,d:setattr(j,'started',True)),
+                      patch('browser.subprocess.Popen',side_effect=AssertionError('offline only')),
+                      patch('connect.reply',side_effect=AssertionError('no posting'))]:
+            guard.start()
+            self.addCleanup(guard.stop)
+
+    def begin(self,mode='latest',engine='chrome',platform='wxv'):
+        self.d.call('web.notes',dict(platform=platform,mode=mode,engine=engine))
+        return self.d.web.jobs[-1]
+
+    def catalog(self,j,notes=(OLD,NEW),**checks):
+        p=dict(status='catalog',notes=list(notes),canLatest=True,checks=checks)
+        j.accept(self.d,p)
+        self.assertFalse(j.bound)
+        j.accept(self.d,p)
+        return p
+
+    def finish(self,j,event=READ,expected=DONE):
+        for _ in range(18):
+            if j.finished:break
+            j.accept(self.d,event)
+        self.assertEqual(j.status,expected,j.reason)
+
+    def test_latest_drawer_dedup_scope_and_state(self):
+        j=self.begin()
+        self.assertEqual(j.item,'wxv:creator')
+        self.catalog(j)
+        self.assertEqual(j.state()['note'],NEW)
+        self.assertTrue(j.by_date)
+        j.accept(self.d,dict(status='bound',item=NEW['item'],title=NEW['title']))
+        self.finish(j)
+        self.assertEqual((j.stats['main'],j.stats['replies']),(1,1))
+        first=self.d.detail(1)
+        self.assertEqual(first['vid'],'wxv:'+NEW['item'])
+        self.d.call('kb.put',dict(scope=first['scope'],category='木材知识',title='测试',
+                                    questions=ROW['body'],answer='模拟用材',enabled=True))
+        self.d.call('reply.record',dict(self.d.detail(1),action='done',operator='测试',confirmed=True,content='测试回复状态'))
+        self.d.call('save',dict(self.d.detail(2),draft='模拟草稿'))
+        self.assertEqual(self.d.listpage(dict(platform='wxv',work='current'))['total'],2)
+        self.assertEqual(self.d.selection['noteLabel'],'最新作品')
+        self.assertEqual(self.d.listpage(dict(platform='xhs',work='current'))['all'],0)
+        self.assertFalse(self.d.selection['noteLabel'])
+        repeat=self.begin(engine='edge')
+        self.catalog(repeat)
+        repeat.accept(self.d,dict(status='bound',item=NEW['item'],link=BASE+NEW['item']))
+        self.assertEqual(set(repeat.state()['known']),{'exam1','exam2'})
+        known=[dict(key=r['key'],parent=r['parent'],known=True) for r in READ['rows']]
+        self.finish(repeat,dict(READ,rows=known))
+        self.assertEqual((repeat.stats['added'],repeat.stats['duplicate']),(0,2))
+        self.assertEqual(self.d.detail(1)['phase'],'已回复')
+        self.assertEqual(self.d.detail(2)['draft'],'模拟草稿')
+        self.assertEqual(len(self.d.knowledge()),1)
+        newer=dict(item='98765',title='另一作品',published='2026-02-19 08:15')
+        more=self.begin()
+        self.catalog(more,[NEW,newer])
+        more.accept(self.d,dict(status='bound',item=newer['item']))
+        self.finish(more,dict(READ,item=newer['item'],rows=[ROW],total=1))
+        self.assertEqual(more.stats['added'],1)
+        self.assertEqual(self.d.listpage(dict(platform='wxv',work='current'))['total'],1)
+        self.assertEqual(self.d.listpage(dict(platform='wxv',work='all'))['total'],3)
+
+    def test_manual_pick_is_snapshot_bound(self):
+        j=self.begin('choose')
+        self.catalog(j)
+        slot=j.view()['notes'][0]['slot']
+        self.d.call('web.pick',dict(key=j.key,slot=slot))
+        pending=Future()
+        j.inbox.put((dict(status='catalog',notes=[OLD,NEW],canLatest=True),pending))
+        self.d.call('web.poll',{})
+        self.assertEqual(pending.result(timeout=1)['note'],OLD)
+        j.accept(self.d,dict(status='bound',item=OLD['item']))
+        self.finish(j,dict(READ,item=OLD['item'],total=0,rows=[],empty=True))
+        self.d.listpage(dict(platform='wxv',work='current'))
+        self.assertEqual(self.d.selection['noteLabel'],'所选作品')
+        j=self.begin('choose')
+        self.catalog(j)
+        j.pick(j.notes[0]['slot'])
+        j.accept(self.d,dict(status='catalog',notes=[NEW,OLD],canLatest=True))
+        self.assertEqual(j.status,PARTIAL)
+
+    def test_no_guess_when_ambiguous(self):
+        for row,checks in [(dict(NEW,published='昨天'),{}),(dict(NEW,published=OLD['published']),{}),
+                          (NEW,dict(unfiltered=False)),(NEW,dict(first=False))]:
+            j=self.begin()
+            self.catalog(j,[OLD,row],**checks)
+            self.assertEqual(j.status,'请选择作品')
+            self.assertEqual(j.state()['noteIndex'],-1)
+            self.d.call('web.stop',dict(key=j.key))
+            self.assertEqual(j.status,STOP)
+
+    def test_conflicts_and_separate_creator_jobs(self):
+        a=self.begin(platform='xhs')
+        j=self.begin()
+        with self.assertRaises(ValueError):self.begin()
+        with self.assertRaises(ValueError):self.begin(platform='bili')
+        with self.assertRaises(ValueError):self.begin(engine='builtin')
+        with self.assertRaises(ValueError):self.d.call('web.start',dict(engine='chrome',selected=['wxv'],text=BASE+NEW['item']))
+        self.assertFalse(a.finished or j.finished)
+
+    def test_do_not_count_uncertain_as_complete(self):
+        j=self.begin()
+        self.catalog(j)
+        j.accept(self.d,dict(status='bound',item=NEW['item']))
+        self.finish(j,dict(READ,total=3),PARTIAL)
+        self.assertEqual(j.stats['added'],2)
+        self.assertIn('不一致',j.reason)
+
+    def test_unbound_switch_unavailable_login_or_restriction(self):
+        for event in (dict(status='restricted'),dict(status='unbound'),dict(status='noDetail'),
+                      dict(status='wrongPage'),dict(status='closed'),dict(status='noCards'),dict(status='error'),
+                      dict(status='bound',item=OLD['item']),dict(status='bound',item=NEW['item'],link=BASE+OLD['item']),
+                      dict(status='bound',item=NEW['item'],link=BASE+NEW['item']+'&private=ignored'),READ):
+            j=self.begin()
+            self.catalog(j)
+            j.accept(self.d,event)
+            self.assertEqual(j.status,PARTIAL)
+            self.assertTrue(j.reason)
+        j=self.begin()
+        j.accept(self.d,dict(status='login'))
+        self.assertEqual(j.status,LOGIN)
+        self.catalog(j)
+        j.accept(self.d,dict(status='bound',item=NEW['item']))
+        j.accept(self.d,dict(READ,item=OLD['item']))
+        self.assertEqual(j.status,PARTIAL)
+        self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_no_public_id_requires_matching_title(self):
+        for title,status in [('错的标题',False),(NEW['title'],True)]:
+            j=self.begin()
+            self.catalog(j,[OLD,dict(NEW,item='')])
+            j.accept(self.d,dict(status='bound',title=title,item=NEW['item']))
+            self.assertEqual(j.bound,status)
+            if status:self.finish(j)
+
+    def test_step_specific_stops_without_comments(self):
+        for step,hint in [('management','作品管理入口'),('cards','已发表'),('unbound','作品编号'),('detail','评论区')]:
+            j=self.begin()
+            if step in ('detail','unbound'):self.catalog(j)
+            for _ in range(45):
+                j.accept(self.d,dict(status='loading',step=step))
+            self.assertEqual(j.status,PARTIAL)
+            self.assertIn(hint,j.reason)
+            self.assertFalse(j.bound)
+        self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_versions_and_permissions(self):
+        for version in (0,1):
+            j=self.begin()
+            secret='offline-test'
+            b=Bridge(j,secret)
+            host=urlsplit(b.address)
+            conn=HTTPConnection(host.hostname,host.port,timeout=3)
+            try:
+                nonce='a'*64
+                proof=hmac.new(secret.encode(),('hello:'+b.address+':'+nonce).encode(),hashlib.sha256).hexdigest()
+                body=json.dumps(dict(nonce=nonce,proof=proof,sites=1,creator=2,wxvCreator=version))
+                conn.request('POST',host.path,body,{'Origin':'chrome-extension://'+'a'*32})
+                response=conn.getresponse()
+                self.assertEqual(response.status,200 if version else 409)
+                if version:
+                    task=json.loads(json.loads(response.read())['info'])
+                    self.assertEqual(task['sites'],{'wxv':'channels.weixin.qq.com'})
+                    self.assertTrue(task['spec']['creator'])
+                else:
+                    j.tick(self.d)
+                    self.assertIn('过旧',j.reason)
+            finally:
+                conn.close()
+                b.stop()
+                if not j.finished:self.d.call('web.stop',dict(key=j.key))
+
+if __name__=='__main__':unittest.main(verbosity=2)

@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,creator:2,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:1,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -74,11 +74,16 @@ async function collect(url,tabId) {
   const sites=task.sites
   if(!sites||!Object.keys(sites).length)return
   if((await chrome.tabs.get(tabId)).url!==url)return post({status:'other'})
-  if(spec.creator && (spec.platform!=='xhs'||sites.creator!=='creator.xiaohongshu.com'||
-     !chrome.runtime.getManifest().optional_host_permissions?.includes('https://creator.xiaohongshu.com/*')))
-    return post({status:'legacy'})
+  if(spec.creator){
+    const required=spec.platform==='wxv'?'channels.weixin.qq.com':'creator.xiaohongshu.com'
+    const valid=spec.platform==='wxv'?sites.wxv===required&&Object.keys(sites).length===1&&spec.url==='https://'+required+'/platform':
+      spec.platform==='xhs'&&sites.creator===required
+    if(!valid||!chrome.runtime.getManifest().optional_host_permissions?.includes('https://'+required+'/*'))
+      return post({status:'legacy'})
+  }
   const launch=await requireSites(sites,tabId,url,post)
   if(!launch)return
+  if(spec.creator&&spec.platform==='wxv')return collectWxv(tabId,launch,post).catch(()=>post({status:'error'}))
   if(spec.creator)return collectNotes(tabId,launch,post).catch(()=>post({status:'error'}))
   if (spec.platform==='tabs') {
     const patterns=Object.values(sites).map(h=>'https://'+h+'/*')
@@ -130,10 +135,11 @@ async function readWork(tabId,launch,origin,platform,item,state,post,creator=fal
       else if(tab.status==='loading' || tab.url===launch) data={status:'loading'}
       else if(!tab.url)data={status:'login'}
       else if(new URL(tab.url).origin!==origin)data={status:'other'}
-      else if(creator&&tabLink('xhs',new URL(tab.url))!==origin+'/explore/'+item)
+      else if(creator&&platform==='xhs'&&tabLink('xhs',new URL(tab.url))!==origin+'/explore/'+item)
         data={status:/^\/(?:login|verify|captcha)(?:\/|$)/.test(new URL(tab.url).pathname)?'login':'other'}
       else {
-        const [reply]=await chrome.scripting.executeScript({target:{tabId},func:amuScan,args:[{item,platform},state]})
+        const spec=creator&&platform==='wxv'?{item,platform,creator:true}:{item,platform}
+        const [reply]=await chrome.scripting.executeScript({target:{tabId},func:amuScan,args:[spec,state]})
         data=reply.result || {status:'error'}
       }
     } catch {
@@ -144,6 +150,294 @@ async function readWork(tabId,launch,origin,platform,item,state,post,creator=fal
     if(creator)data.item=item
     state=await post(data)
     if(state.done) break
+  }
+}
+
+function amuWxvCatalog(state={}){
+  const page=new URL(location.href), origin='https://channels.weixin.qq.com'
+  const result=(status,step)=>({status,step})
+  if(page.origin!==origin||page.username||page.password)return result('wrongPage','domain')
+  const visible=e=>{
+    if(!e?.isConnected||!e.getClientRects().length||e.closest('[hidden],[aria-hidden="true"],[inert]'))return false
+    const css=getComputedStyle(e)
+    return css.visibility!=='hidden'&&css.display!=='none'&&css.opacity!=='0'
+  }
+  const all=(p,s)=>Array.from(p.querySelectorAll(s)).filter(visible)
+  const text=e=>(e?.innerText||'').replace(/\s+/g,' ').trim()
+  const compact=e=>text(e).replace(/\s/g,'')
+  const first=(p,s)=>all(p,s)[0]
+  const gates=all(document,'[role=dialog],[role=alert],.weui-dialog,.login-panel,.login-box,.tips,.empty,.error-page,.permission-tips,.verify-box')
+  if(/\/(login|captcha|verify)(\/|$)/i.test(page.pathname)||
+     first(document,'.login-container,.login-mask,.login-dialog,.login-qrcode,.scan-login,#captcha_container,.verify-mask,iframe[src*="captcha"]')||
+     gates.some(e=>/登录|扫码|安全验证|滑块|验证码|安全检查/.test(text(e))))return result('login','login')
+  if(gates.some(e=>/访问受限|暂时无法访问|操作频繁|没有权限|无权访问|权限不足|账号异常|帐号异常|访问异常|无权限|限制访问/.test(text(e))))
+    return result('restricted','restricted')
+  if((page.pathname!=='/'&&!/^\/platform(?:\/|$)/.test(page.pathname))||/\/(?:create|edit|upload|delete|publish)(?:\/|$)/i.test(page.pathname))return result('wrongPage','creator')
+  if(first(document,'[aria-busy=true],.loading-mask,.weui-loading-mask,.el-loading-mask'))return result('loading','listBusy')
+  const rowSel='table tbody tr,[role=row],.feed-item,.feed_item,.feedItem,.feed-list-item,.post-item,.post-list-item,.video-item,.video-card,.work-item,.work-card,.content-list-item,[data-role="feed-item"],[data-role="work-item"],[data-role="video-item"]'
+  const bad='input,textarea,form,[contenteditable=true],[disabled],[aria-disabled=true],button[type=submit],button[type=reset],.delete,.edit,.publish,.reply,.like'
+  const danger=/编辑|删除|撤回|撤销|下架|发表作品|发布作品|回复|点赞|设为|取消|分享|推广|置顶|提交|发送|新建|上传|写评论/
+  const safeLink=(e,nav)=>{
+    const a=e.closest('a')
+    if(!a)return true
+    if(a.hasAttribute('download')||!a.getAttribute('href')||nav&&a.target==='_blank')return false
+    let url
+    try{url=new URL(a.href,page)}catch{return false}
+    if(url.origin!==origin||url.username||url.password||url.hash||/edit|delete|publish(?!ed)|upload|remove|like|reply|create|revoke|submit|action=/i.test(url.pathname+url.search))return false
+    if(nav)return /^\/platform\/(?:post|content|video|feed|work|manage)(?:\/(?:list|manage|post|video|published|index))?\/?$/.test(url.pathname)
+    return /^\/web\/pages\/feed\/?$|^\/platform\/(?:post|content|video|feed|work|comment)(?:\/(?:detail|comments?|list|manage|\d+)){0,2}\/?$/.test(url.pathname)
+  }
+  const permitted=(e,nav=false)=>visible(e)&&!e.closest(bad)&&!e.querySelector(bad+',a,button')&&
+    !danger.test([text(e),e.getAttribute('aria-label'),e.title].join(' '))&&safeLink(e,nav)&&
+    !/edit|delete|submit|reply|like-btn|btn-like|remove|publish-btn|btn-publish/i.test(String(e.className))
+  const click=(e,nav=false)=>{
+    if(!permitted(e,nav))return false
+    e.scrollIntoView({block:'center',behavior:'instant'})
+    const r=e.getBoundingClientRect()
+    const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
+    if(!hit||!e.contains(hit)||hit.closest(bad)||!permitted(e,nav))return false
+    e.click()
+    return true
+  }
+  const navs=all(document,'a[href],[role=tab],[role=menuitem],.tab-item,.weui-desktop-tab__nav__item,.menu-item,.el-tabs__item,.ant-tabs-tab,.weui-desktop-menu__name')
+    .filter(e=>!e.closest(rowSel)&&!e.closest('[role=dialog]'))
+  const selected=e=>!!e.closest('.active,.selected,.is-active,.tab-active,.current,.ant-tabs-tab-active,.weui-desktop-tab__nav__item_current,[aria-selected=true],[aria-current=page]')
+  const published=/^已(?:发布|发表|公开)(?:[（(]?[\d,]+[)）]?)?$/
+  const navigate=(choices,marker)=>{
+    if(state.open)return result('changed','sectionChanged')
+    if(state.navigation?.includes(marker))return result('loading',marker)
+    const choicesSafe=choices.filter(e=>permitted(e,true))
+    if(choicesSafe.length===1&&click(choicesSafe[0],true))return {status:'loading',step:marker,navigation:marker}
+    return result('uncertain','navigation')
+  }
+  const tabs=navs.filter(e=>published.test(compact(e)))
+  const active=tabs.some(selected)||all(document,'h1,h2,h3,.page-title').some(e=>/^已(?:发布|发表)(?:的)?(?:视频|作品)$/.test(compact(e)))
+  const possible=all(document,rowSel).filter(e=>!e.closest('thead')&&!e.querySelector('th,[role=columnheader]'))
+  const list=possible.filter(e=>!possible.some(o=>o!==e&&o.contains(e)))
+  const managed=active||navs.some(e=>selected(e)&&/^(?:作品|内容|视频)管理$/.test(compact(e)))||
+    all(document,'h1,h2,h3,.page-title,.list-title').some(e=>/^(?:作品|内容|视频)(?:管理|列表)$/.test(compact(e)))||
+    /^\/platform\/(?:post|feed|video|content|work)\/(?:list|manage|published)\/?$/.test(page.pathname)
+  if(!active&&tabs.length)return navigate(tabs,'published')
+  if(!managed||(!active&&!list.length)){
+    for(const name of ['作品管理','视频管理','内容管理']){
+      const links=navs.filter(e=>compact(e)===name&&!selected(e))
+      if(links.length)return navigate(links,name==='内容管理'?'works':'videos')
+    }
+    if(!managed)return result('loading','management')
+  }
+  if(!list.length){
+    if(all(document,'.empty,.empty-tip,.no-data,[data-role=empty]').some(e=>/暂无(?:视频|作品|内容|数据)|还没有(?:发表|发布)/.test(text(e))))
+      return result('empty','empty')
+    return result('loading','cards')
+  }
+  const stamp=value=>{
+    const m=value.match(/^(?:(?:发布|发表)(?:于|时间)?\s*[:：]?\s*)?(20\d\d)[./年-](\d{1,2})[./月-](\d{1,2})日?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/)
+    if(!m)return ''
+    const [,y,mo,d,h,mi,s]=m,t=new Date(Date.UTC(+y,mo-1,+d,+h,+mi,+(s||0)))
+    const valueISO=y+'-'+mo.padStart(2,'0')+'-'+d.padStart(2,'0')+' '+h.padStart(2,'0')+':'+mi+(s?':'+s:'')
+    return t.toISOString().replace('T',' ').startsWith(valueISO)?valueISO:''
+  }
+  const records=[]
+  let incomplete=false
+  for(const row of list){
+    const table=row.closest('table,[role=table],[role=grid]')
+    const labels=table?all(table,'thead th,[role=columnheader]').map(compact):[]
+    const cells=all(row,'td,[role=cell],[role=gridcell]')
+    const column=re=>labels.length===cells.length?cells[labels.findIndex(v=>re.test(v))]:null
+    const titleCell=column(/^(?:标题|(?:视频|内容|作品)(?:标题|描述|信息|名称)?)$/)
+    const titleEl=first(row,'.video-title,.feed-title,.feed-desc,.feed_desc,.feed-description,.video-desc,.video-name,.post-title,.post-desc,.work-title,.content-title,[data-role=title],.title,.desc,.description')||titleCell
+    const title=text(titleEl)
+    const tags=all(row,'.status,.state,.tag,.badge,.feed-status,.post-status,.video-status,.publish-status,.top-tag,.pin,[data-role=status],[data-role=pin]')
+    const status=column(/^(?:(?:作品|视频|发布|发表)?状态|可见范围)$/)
+    if(status)tags.push(status)
+    const badges=tags.filter(e=>!titleEl?.contains(e)).map(compact)
+    for(const e of all(row,'span,div,em,i,small,b')){
+      if(!e.children.length&&!titleEl?.contains(e)&&!e.closest('a,button,[role=button]')&&
+        /^(?:已置顶|置顶|已发表|已发布|已公开|待发布|待发表|未发布|未发表|草稿|定时发布|定时发表|审核中|待审核|仅自己可见|私密|已删除|已下架)$/.test(compact(e)))badges.push(compact(e))
+    }
+    if(badges.some(v=>/未发表|未发布|审核中|审核失败|未通过|待审|草稿|定时|预约|待发布|待发表|发布中|发表中|失败|私密|仅自己|仅我|不可见|好友可见|已隐藏|下架|已删除|违规|受限|已撤/.test(v)))continue
+    const clock=column(/^(?:发表|发布)时间$/)||first(row,'.publish-time,.post-time,.publish_time,.published-at,.feed-publish-time,[data-role=publish-time],time,.date,.time')
+    if(!active&&!badges.some(t=>published.test(t))&&!/^(?:发布|发表)于/.test(text(clock))){incomplete=true;continue}
+    const publishedAt=stamp(text(clock))
+    if(!title||title.length>300||titleEl.querySelector('button,form')||titleEl.closest('button,form')){incomplete=true;continue}
+    const ids=new Set(),fields=new Set()
+    for(const node of [row,...all(row,'[data-object-id],[data-feed-id]')]){
+      for(const field of ['objectId','feedId']){
+        const id=node.dataset[field]
+        if(/^[1-9]\d{0,23}$/.test(id||'')){ids.add(id);fields.add(field)}
+      }
+    }
+    let url=''
+    for(const a of all(row,'a[href]')){
+      let u
+      try{u=new URL(a.href,page)}catch{continue}
+      if(u.origin!==origin||u.username||u.password||!/^\/web\/pages\/feed\/?$|^\/platform\//.test(u.pathname))continue
+      const keys=['objectId','feedId'].filter(k=>u.searchParams.has(k))
+      if(!keys.length)continue
+      const id=u.searchParams.get(keys[0])
+      if(keys.length!==1||u.searchParams.getAll(keys[0]).length!==1||!/^[1-9]\d{0,23}$/.test(id)){ids.add('invalid');continue}
+      ids.add(id)
+      fields.add(keys[0])
+      if(/^\/web\/pages\/feed\/?$/.test(u.pathname))url=origin+'/web/pages/feed?'+keys[0]+'='+id
+    }
+    if(ids.size>1||ids.has('invalid')){incomplete=true;continue}
+    const item=[...ids][0]||''
+    const actions=all(row,'a[href],button,[role=button],[role=link],.comment-count,.comment-btn,.view-comment,.view-detail,[data-role=comments]').filter(e=>permitted(e))
+    const commentCol=column(/^评论(?:数|量)?$/)
+    const comments=actions.filter(e=>/^(?:查看(?:全部)?评论|(?:查看)?(?:全部)?评论(?:管理|详情|列表|[（(]?\d+[）)]?))$/.test(compact(e))||
+      ((commentCol?.contains(e)||e.matches('.comment-count,[data-role=comments]'))&&/^\d+$/.test(compact(e))))
+    const details=actions.filter(e=>/^(?:(?:查看)?(?:作品|视频)?详情|查看(?:作品|视频))$/.test(compact(e)))
+    const button=comments.length===1?comments[0]:!comments.length&&details.length===1?details[0]:null
+    if(!item&&!button){incomplete=true;continue}
+    const note={item,title,published:publishedAt,url,action:button?'comment':''}
+    if(!url&&!button){
+      if(fields.size!==1){incomplete=true;continue}
+      note.idField=[...fields][0]
+    }
+    records.push({note,button,pin:badges.some(t=>/^(?:已)?置顶$/.test(t))})
+  }
+  if(!records.length)return result(state.open?'changed':'noCards','noPublishedCards')
+  const notes=records.map(r=>r.note)
+  const match=(a,b)=>a&&a.item===b.item&&a.title===b.title&&a.published===b.published
+  if(state.open){
+    if(!Array.isArray(state.notes)||state.notes.length!==notes.length||!notes.every((n,i)=>match(state.notes[i],n)))return result('changed','listChanged')
+    const targets=records.filter(r=>match(state.open,r.note))
+    if(targets.length!==1)return result('changed','ambiguous')
+    const {button,note}=targets[0]
+    if(!button||state.open.action!==note.action||state.open.url!==note.url||!click(button))return result('noDetail','noDetail')
+    return result('opening','detail')
+  }
+  const pages=all(document,'.pagination,.ant-pagination,.el-pagination,.weui-desktop-pagination,[aria-label*="分页"]')
+  const isFirst=pages.every(p=>{
+    const v=first(p,'.active,.current,.is-active,.ant-pagination-item-active,[aria-current=page],.weui-desktop-pagination__num')
+    return v&&/^(?:第)?1(?:页|\/\d+)?$/.test(compact(v))
+  })
+  const filters=all(document,'input[type=search],input[placeholder*="搜索"],input[placeholder*="日期"],input[placeholder*="时间"],select,.filter-selected,.filter .selected,.filter-item.active,.filter-tag')
+  const noFilter=filters.every(e=>e.closest(rowSel)||/^(?:|all|全部|全部视频|全部作品|不限|全部时间)$/.test(e.matches('select,input')?e.value.trim():compact(e)))
+  const sort=all(document,'.sort-selected,.sort-item.active,.sort-label,[aria-sort]').map(e=>compact(e)+(e.getAttribute('aria-sort')||''))
+  const ordinary=records.filter(r=>!r.pin)
+  const newest=notes.map(n=>n.published).sort().reverse()
+  const checks={
+    first:isFirst&&!page.hash&&[...page.searchParams].every(([k,v])=>/^(page|pageNo|pageNum|pageIndex)$/.test(k)&&v==='1'),
+    unfiltered:noFilter,
+    sort:sort.every(s=>/^(默认排序|最新(?:发布|发表)?|按?(?:发布|发表)时间(?:倒序|降序|从新到旧|↓|descending)?)$/.test(s)),
+    ordered:ordinary.every((r,i)=>!i||ordinary[i-1].note.published>=r.note.published),
+    unique:newest.length===1||newest[0].slice(0,Math.min(newest[0].length,newest[1].length))!==newest[1].slice(0,Math.min(newest[0].length,newest[1].length)),
+    complete:!incomplete&&notes.every((n,i)=>!notes.slice(i+1).some(o=>n.item?n.item===o.item:match(n,o))),
+    dated:notes.every(n=>!!n.published),
+    evidence:ordinary.length>=2||sort.some(s=>/最新|降序|倒序|descending|从新到旧|↓/.test(s))||(!pages.length&&notes.length===1&&!records[0].pin)
+  }
+  return {status:'catalog',notes,checks,canLatest:Object.values(checks).every(Boolean)}
+}
+// END_AMU_WXV_CATALOG
+
+// Explicit, single-platform creator job. Only a validated local request can
+// open this dashboard. No authentication state or dashboard URLs are returned.
+async function collectWxv(tabId,launch,post){
+  const origin='https://channels.weixin.qq.com'
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+  const send=(status,step)=>post({status,step})
+  const tab=async id=>{try{return await chrome.tabs.get(id)}catch{return null}}
+  const inject=async(id,func,...args)=>(await chrome.scripting.executeScript({target:{tabId:id},func,args}))[0]?.result
+  const safe=url=>{
+    const u=new URL(url)
+    return u.origin===origin&&!u.username&&!u.password
+  }
+  const stateOf=async t=>{
+    if(!t)return 'closed'
+    if((await chrome.windows.get(t.windowId)).state==='minimized')return 'minimized'
+    if(t.status==='loading'||t.url===launch)return 'loading'
+    if(!t.url)return 'login'
+    if(!safe(t.url))return 'wrongPage'
+    if(/\/(?:login|captcha|verify)(?:\/|$)/i.test(new URL(t.url).pathname))return 'login'
+    return ''
+  }
+  const start=await tab(tabId)
+  if(!start||start.url!==launch)return send('other')
+  await chrome.tabs.update(tabId,{url:origin+'/platform',muted:true})
+  let last='',delay=450,selected,reader=tabId,before,owner
+  const navigation=new Set()
+  while(!selected){
+    await wait(delay)
+    const t=await tab(tabId)
+    const gate=await stateOf(t)
+    const result=gate?{status:gate}:await inject(tabId,amuWxvCatalog,{navigation:[...navigation]})
+    if(result?.status!=='catalog'){
+      if(result?.navigation)navigation.add(result.navigation)
+      if(result?.status==='login')navigation.clear()
+      last=''
+      const ack=await send(result?.status||'error',result?.step)
+      if(ack.done)return
+      delay=ack.delay||650
+      continue
+    }
+    // No share tokens, tracking fields, signed URLs or page HTML on the bridge.
+    const notes=result.notes.map(({item,title,published})=>({item,title,published}))
+    const stamp=JSON.stringify([result.notes,result.canLatest,t.url])
+    const ack=await post({status:'catalog',notes,canLatest:result.canLatest,checks:result.checks})
+    if(ack.done)return
+    delay=ack.delay||450
+    if(!Number.isInteger(ack.noteIndex)||ack.noteIndex<0){last=stamp;continue}
+    selected=result.notes[ack.noteIndex]
+    if(!selected||stamp!==last||!ack.note||['title','item','published'].some(k=>selected[k]!==ack.note[k])||
+       (await tab(tabId))?.url!==t.url)return send('changed')
+    if(!selected.item&&notes.filter(n=>n.title===selected.title).length!==1)return send('uncertain')
+    if(selected.action==='comment'){
+      // Some versions open a side panel instead of a separate detail page.
+      owner=t
+      before=new Set((await chrome.tabs.query({windowId:t.windowId})).map(x=>x.id))
+      const opened=await inject(tabId,amuWxvCatalog,{open:selected,notes})
+      if(opened?.status!=='opening'){
+        // An interrupted click is never repeated. The user can open the
+        // selected work manually after authentication in this same tab.
+        if(opened?.status==='login'){
+          if((await send('login')).done)return
+        }else return send(['changed','restricted','wrongPage','uncertain'].includes(opened?.status)?opened.status:'noDetail')
+      }
+    }else{
+      if(!/^[1-9]\d{0,23}$/.test(selected.item))return send('noDetail')
+      let target=selected.url
+      if(!target&&['objectId','feedId'].includes(selected.idField))target=origin+'/web/pages/feed?'+selected.idField+'='+selected.item
+      if(!target||!safe(target))return send('noDetail')
+      const url=new URL(target)
+      if(tabLink('wxv',url)!==target||!['objectId','feedId'].some(k=>url.searchParams.get(k)===selected.item))return send('mismatch')
+      await chrome.tabs.update(tabId,{url:target,muted:true})
+    }
+  }
+  for(;;){
+    await wait(550)
+    if(before){
+      const children=(await chrome.tabs.query({windowId:owner.windowId,url:[origin+'/*']}))
+        .filter(t=>!before.has(t.id)&&t.openerTabId===tabId&&t.url&&safe(t.url))
+      if(children.length>1)return send('uncertain')
+      if(children.length===1){
+        if((await tab(tabId))?.url!==owner.url)return send('changed')
+        reader=children[0].id
+        before=null
+      }
+    }
+    const t=await tab(reader)
+    let status=await stateOf(t),step='detail'
+    if(!status){
+      // Require the visible comment panel itself to establish its association.
+      // Probe never returns comments or presses a control.
+      const probe=await inject(reader,amuScan,{platform:'wxv',creator:true,probe:true,item:selected.item,expectedTitle:selected.title},{})
+      status=probe?.status||'error'
+      if(status==='bound'){
+        const item=probe.item
+        if(!/^[1-9]\d{0,23}$/.test(item)||selected.item&&selected.item!==item)return send('mismatch')
+        const link=tabLink('wxv',new URL(t.url))
+        if(link&&!(new URL(link).searchParams.get('objectId')===item||new URL(link).searchParams.get('feedId')===item))return send('mismatch')
+        if((await tab(reader))?.url!==t.url)return send('changed')
+        const ack=await post({status:'bound',item,title:selected.title,link})
+        if(ack.done)return
+        return readWork(reader,'',origin,'wxv',item,ack,post,true)
+      }
+      if(status==='other')return send('mismatch')
+      if(status==='unbound'){status='awaitWork';step='unbound'}
+    }
+    const ack=await send(status,step)
+    if(ack.done)return
   }
 }
 

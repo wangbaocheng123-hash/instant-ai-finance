@@ -270,7 +270,7 @@ class Job:
                     **self.stats)
 
     def index_existing(self,desk):
-        if self.platform=='tabs' or not self.spec.get('canonical'):return
+        if self.platform=='tabs' or not (self.spec.get('canonical') or getattr(self,'bound',False)):return
         # Only send native IDs for this specific work to the isolated scanner.
         self.prior={r['cid']:r for r in desk.conn.execute("""SELECT cid,parent,uid,name,body FROM comments
             WHERE account=? AND row_group(account,vid,source,url)=row_group(account,?,source,url)
@@ -445,6 +445,8 @@ class Job:
             self.discovered=list(found.values())
             self.finish('已连接','已找到 '+str(len(found))+' 个作品。' if found else '未找到所选平台的作品，请先在浏览器中打开作品详情。')
             return
+        if self.platform=='wxv' and phase in ('restricted','unbound'):
+            return self.finish(PARTIAL,WXV_ISSUES[phase])
         if phase in ('closed','error','unavailable'):
             self.finish(PARTIAL,{'closed':'窗口已关闭','error':'网页无法读取，请检查浏览器或重新获取','unavailable':'作品不可用，请核对链接'}[phase])
             return
@@ -477,7 +479,7 @@ class Job:
         else:
             self.idle += 1
             if self.idle>=32:
-                self.finish(PARTIAL,'未识别到网页评论区。请检查登录，打开对应作品并展开评论，或改用导入。')
+                self.finish(PARTIAL,WXV_ISSUES['noPanel'] if self.platform=='wxv' else '未识别到网页评论区。请检查登录，打开对应作品并展开评论，或改用导入。')
 
     def tick(self, desk):
         if self.finished or not self.started:
@@ -775,10 +777,32 @@ CREATOR_ISSUES={
 }
 
 
+WXV_CREATOR_URL='https://channels.weixin.qq.com/platform'
+WXV_ISSUES={
+    'noCards':'已进入视频号助手，但未识别到已发表的作品。请在后台打开作品管理并核对列表。',
+    'noDetail':'已选中作品，但未找到可核实的评论入口。可打开该作品详情后选择已打开的作品。',
+    'changed':'作品列表发生变化，已停止。请重新选择作品。',
+    'mismatch':'作品编号或标题与所选作品不符，已停止，未混入其他作品。',
+    'unbound':'评论区没有可核实的作品编号，无法确认评论归属。请打开这条作品的独立详情。',
+    'wrongPage':'未进入视频号助手的作品管理页。请确认当前账号和打开的页面。',
+    'uncertain':'无法唯一核实这条视频号作品，请从已发表列表中重新选择。',
+    'other':'页面或作品已变化，已停止读取。请重新选择作品。',
+    'noPanel':'已打开视频号作品，但没有找到可读的评论区。只有播放器或分享卡片时不能核实评论数。',
+    'restricted':'视频号页面提示访问受限。已停止，请在平台确认访问权限后再试。',
+    'error':'浏览器助手无法读取当前页面，请核对视频号授权、登录和助手版本。',
+}
+
+
 class CreatorJob(Job):
-    """One explicit click, one creator session and at most one verified note."""
+    """One explicit click, one creator session and at most one verified work."""
+    site='xhs'
+    manager=CREATOR_URL
+    noun='笔记'
+    item_pattern=r'[a-f0-9]{16,32}'
+    issues=CREATOR_ISSUES
+
     def __init__(self,engine,mode):
-        super().__init__(dict(platform='xhs',item='creator',url=CREATOR_URL,canonical='',creator=True),engine)
+        super().__init__(dict(platform=self.site,item='creator',url=self.manager,canonical='',creator=True),engine)
         self.mode=mode
         self.notes=[]
         self.pending=None
@@ -801,45 +825,51 @@ class CreatorJob(Job):
     def choose(self,n):
         self.index=n
         self.title=self.notes[n]['title']
-        self.status='正在打开笔记'
+        self.status='正在打开'+self.noun
         self.reason=''
         self.idle=0
 
     def pick(self,slot):
-        if not self.finished and self.index<0 and self.status=='请选择笔记':
+        if not self.finished and self.index<0 and self.status=='请选择'+self.noun:
             for i,n in enumerate(self.notes):
                 if n['slot']==slot:
                     self.choose(i)
                     return
-        raise ValueError('笔记列表已变化，请在当前列表重新选择。')
+        raise ValueError(self.noun+'列表已变化，请在当前列表重新选择。')
 
     def catalog(self,p):
         raw=p.get('notes')
         if not isinstance(raw,list) or not 1<=len(raw)<=300:
-            return self.finish(PARTIAL,'未能核实笔记列表，请在后台打开「已发布」后重试。')
+            return self.finish(PARTIAL,'未能核实'+self.noun+'列表，请在后台打开已发表内容后重试。')
         items=[]
         for r in raw:
-            if not isinstance(r,dict):return self.finish(PARTIAL,'笔记列表格式异常。')
+            if not isinstance(r,dict):return self.finish(PARTIAL,self.noun+'列表格式异常。')
             item,title,when=(r.get(k,'') for k in ('item','title','published'))
             if (not all(isinstance(v,str) for v in (item,title,when)) or
-                (item and not re.fullmatch('[a-f0-9]{16,32}',item)) or not (item or title.strip()) or len(title)>300):
-                return self.finish(PARTIAL,'无法核实笔记编号或标题。')
+                (item and not re.fullmatch(self.item_pattern,item)) or not (item or title.strip()) or len(title)>300):
+                return self.finish(PARTIAL,'无法核实'+self.noun+'编号或标题。')
             try:
                 if not re.fullmatch(r'20\d\d-\d\d-\d\d \d\d:\d\d(?::\d\d)?',when):raise ValueError
                 datetime.fromisoformat(when)
             except ValueError:when=''
             items.append(dict(item=item,title=title,published=when))
-        snapshot=(items,p.get('canLatest') is True)
+        checks=p.get('checks') if isinstance(p.get('checks'),dict) else {}
+        verified=p.get('canLatest') is True
+        if self.site=='wxv':
+            ids=[r['item'] for r in items if r['item']]
+            if len(ids)!=len(set(ids)):return self.finish(PARTIAL,self.issues['uncertain'])
+            verified=verified and all(v is True for v in checks.values())
+        snapshot=(items,verified)
         # A manual pick happens between polls. The next catalog packet must
         # match the displayed list before the worker can act on the selection.
         if self.index>=0:
             if snapshot!=self.pending:
-                self.finish(PARTIAL,CREATOR_ISSUES['changed'])
+                self.finish(PARTIAL,self.issues['changed'])
             return
         if snapshot!=self.pending:
             self.pending=snapshot
             self.notes=[]
-            self.status='正在核对已发布笔记'
+            self.status='正在核对已发布'+self.noun
             self.reason=''
             return
         if not self.notes:
@@ -854,22 +884,21 @@ class CreatorJob(Job):
                 self.by_date=True
                 self.choose(n)
                 return
-        self.status='请选择笔记'
-        self.reason='请选择要获取评论的笔记。可在后台翻页或滚动后再选。'
+        self.status='请选择'+self.noun
+        self.reason='请选择要获取评论的'+self.noun+'。可在后台翻页或滚动后再选。'
         if self.mode=='latest':
-            checks=p.get('checks') if isinstance(p.get('checks'),dict) else {}
             issues={'first':'当前可能不在第一页','unfiltered':'后台存在筛选条件','sort':'无法确认后台排序',
-                    'dated':'发布时间不完整','unique':'笔记发布时间并列','ordered':'笔记顺序与发布时间不一致',
-                    'complete':'有未能核对的笔记','covered':'无法核对全部发布时间','evidence':'缺少排序依据'}
-            hint=next((v for k,v in issues.items() if checks.get(k) is False),'不能唯一确认最新笔记')
+                    'dated':'发布时间不完整','unique':self.noun+'发布时间并列','ordered':self.noun+'顺序与发布时间不一致',
+                    'complete':'有未能核对的'+self.noun,'covered':'无法核对全部发布时间','evidence':'缺少排序依据'}
+            hint=next((v for k,v in issues.items() if checks.get(k) is False),'不能唯一确认最新'+self.noun)
             self.reason=hint+'，请从已发布列表中选择。'
 
     def accept(self,desk,p):
         if self.finished:return
         self.last=time.monotonic()
         phase=p.get('status')
-        if not self.bound and phase in CREATOR_ISSUES:
-            return self.finish(PARTIAL,CREATOR_ISSUES[phase])
+        if not self.bound and phase in self.issues:
+            return self.finish(PARTIAL,self.issues[phase])
         if phase in ('login','access','minimized','closed','error','unavailable','other','legacy','retry'):
             if self.index<0:
                 self.notes=[]
@@ -885,14 +914,16 @@ class CreatorJob(Job):
             self.reason=''
         if self.bound:
             if phase=='reading':
-                if p.get('item')!=self.spec['item']:return self.finish(PARTIAL,'笔记已切换，停止读取。')
+                if p.get('item')!=self.spec['item']:return self.finish(PARTIAL,self.noun+'已切换，停止读取。')
                 p=dict(p,title=self.title or p.get('title',''))
             return super().accept(desk,p)
-        if phase=='empty':return self.finish(PARTIAL,'当前登录账号没有可见的已发布笔记，请核对账号。')
+        if phase=='empty':return self.finish(PARTIAL,'当前登录账号没有可见的已发布'+self.noun+'，请核对账号。')
         if phase=='catalog':
             self.idle=0
             return self.catalog(p)
-        if phase=='waitCover' and self.index>=0:
+        if self.site=='wxv' and phase in ('loading','opening','awaitWork','awaitNote'):
+            return self.open_status(phase,p.get('step'))
+        if self.site=='xhs' and phase=='waitCover' and self.index>=0:
             self.status='等待点击封面'
             self.reason='未检测到详情页，浏览器可能拦截了弹窗。请在两分钟内到小红书后台，点所选笔记的封面，打开后会继续。'
             self.idle=0
@@ -913,18 +944,61 @@ class CreatorJob(Job):
         if phase=='bound' and self.index>=0:
             item=p.get('item')
             expected=self.notes[self.index]
-            if (isinstance(item,str) and re.fullmatch('[a-f0-9]{16,32}',item) and
-                (expected['item']==item or (not expected['item'] and expected['title'] and p.get('title')==expected['title']))):
-                self.spec=work_url('https://www.xiaohongshu.com/explore/'+item)
-                self.item='xhs:'+item
-                self.index_existing(desk)
+            if (isinstance(item,str) and re.fullmatch(self.item_pattern,item) and
+                (expected['item']==item or (not expected['item'] and expected['title'] and p.get('title')==expected['title']
+                  and sum(n['title']==expected['title'] for n in self.notes)==1)) and self.bind(p,item)):
+                self.item=self.site+':'+item
                 self.bound=True
-                self.status='已确认笔记，正在获取'
+                self.index_existing(desk)
+                self.status='已确认'+self.noun+'，正在获取'
                 self.reason=''
                 self.idle=0
                 return
-            return self.finish(PARTIAL,CREATOR_ISSUES['mismatch'])
-        self.finish(PARTIAL,CREATOR_ISSUES['uncertain'])
+            return self.finish(PARTIAL,self.issues['mismatch'])
+        self.finish(PARTIAL,self.issues['uncertain'])
+
+    def bind(self,packet,item):
+        self.spec=work_url('https://www.xiaohongshu.com/explore/'+item)
+        return True
+
+
+class ChannelsJob(CreatorJob):
+    """Use the same stable catalogue and per-work storage as other creator jobs."""
+    site='wxv'
+    manager=WXV_CREATOR_URL
+    noun='作品'
+    item_pattern=r'[1-9][0-9]{0,23}'
+    issues=WXV_ISSUES
+
+    def open_status(self,phase,step):
+        self.idle+=1
+        if self.index<0:
+            self.notes,self.pending=[],None
+            stages={'management':'未找到作品管理入口','works':'正在进入内容管理','videos':'正在进入作品管理',
+                    'published':'正在切换到已发表作品','cards':'正在等待作品列表','listBusy':'正在加载作品列表'}
+            self.status=stages.get(step,'正在进入视频号助手')
+            self.reason='请保持视频号助手打开。如列表没有出现，请进入「内容管理」或「作品管理」。'
+            if self.idle>=45:
+                self.finish(PARTIAL, '未找到作品管理入口，请在视频号助手中打开作品管理后重试。'
+                            if step=='management' else self.issues['noCards'])
+        else:
+            self.status='正在核对作品和评论区'
+            self.reason='已选中作品。若未自动显示评论，请在视频号助手中打开该作品的评论。'
+            if self.idle>=45:
+                self.finish(PARTIAL,self.issues['unbound' if step=='unbound' else 'noPanel'])
+
+    def bind(self,packet,item):
+        # A dashboard drawer may have a stable work ID without a public URL.
+        # Never invent a permalink or save the creator's private URL.
+        link=packet.get('link','')
+        if link:
+            try:spec=work_url(link)
+            except ValueError:return False
+            if spec['platform']!='wxv' or spec['item']!=item or spec['canonical']!=link:return False
+            self.spec=spec
+        else:
+            self.spec=dict(platform=self.site,item=item,url='',canonical='',creator=True)
+        return True
 
 
 class Bridge:
@@ -981,11 +1055,12 @@ class Bridge:
                             used=True
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
-                                or (isinstance(job,CreatorJob) and data.get('creator')!=2)):
+                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=1)
+                                or (isinstance(job,CreatorJob) and job.platform=='xhs' and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)
                         sites={k:WEB_SITES[k]['host'] for k in job.spec.get('selected',[job.platform])}
-                        if isinstance(job,CreatorJob):sites['creator']=CREATOR_HOST
+                        if isinstance(job,CreatorJob) and job.platform=='xhs':sites['creator']=CREATOR_HOST
                         info = json.dumps(dict(spec=job.spec, sites=sites, known=list(job.prior), session=session),ensure_ascii=True)
                         return self.reply(dict(info=info,proof=mac(nonce+':'+info)))
                     if not used or not hmac.compare_digest(session,self.headers.get('X-Amu','')):
@@ -1079,14 +1154,16 @@ class Tasks:
             return [j.view() for j in self.jobs]
         if op=='web.notes':
             engine,mode=p.get('engine'),p.get('mode','latest')
-            if engine not in BROWSERS or mode not in ('latest','choose'):raise ValueError('请使用 Chrome 或 Edge 连接小红书后台。')
-            if any(j.platform=='xhs' and not j.finished for j in self.jobs):raise ValueError('小红书已有任务，请先完成或停止。')
+            platform=p.get('platform','xhs')
+            if platform not in ('wxv','xhs'):raise ValueError('该平台暂不支持从创作者后台选择作品。')
+            if engine not in BROWSERS or mode not in ('latest','choose'):raise ValueError('请使用 Chrome 或 Edge 连接创作者后台。')
+            if any(j.platform==platform and not j.finished for j in self.jobs):raise ValueError(PLATFORMS[platform]+'已有任务，请先完成或停止。')
             if sum(not j.finished for j in self.jobs)>=30:raise ValueError('请等待已有任务完成。')
-            self.jobs=[j for j in self.jobs if not j.finished or j.platform not in ('tabs','xhs')]
-            self.jobs.append(CreatorJob(engine,mode))
+            self.jobs=[j for j in self.jobs if not j.finished or j.platform not in ('tabs',platform)]
+            self.jobs.append((ChannelsJob if platform=='wxv' else CreatorJob)(engine,mode))
         elif op=='web.pick':
             job=next((j for j in self.jobs if isinstance(j,CreatorJob) and j.key==p.get('key')),None)
-            if not job:raise ValueError('笔记列表已失效，请重新选择。')
+            if not job:raise ValueError('作品列表已失效，请重新选择。')
             job.pick(p.get('slot'))
         elif op=='web.start':
             engine=p.get('engine')
@@ -1097,8 +1174,9 @@ class Tasks:
                 raise ValueError('所选平台需要使用 Chrome 或 Edge 和浏览器助手。')
             if any(w['platform']=='dy' for w in works) and any(isinstance(j,LatestJob) and not j.finished for j in self.jobs):
                 raise ValueError('最新作品正在核对，请完成后再添加其他抖音作品。')
-            if any(w['platform']=='xhs' for w in works) and any(isinstance(j,CreatorJob) and not j.finished for j in self.jobs):
-                raise ValueError('小红书后台任务尚未结束，请先完成或停止。')
+            for job in self.jobs:
+                if isinstance(job,CreatorJob) and not job.finished and any(w['platform']==job.platform for w in works):
+                    raise ValueError(PLATFORMS[job.platform]+'后台任务尚未结束，请先完成或停止。')
             existing={j.item for j in self.jobs if not j.finished}
             jobs=[Job(w,engine) for w in works]
             jobs=[j for j in jobs if j.item not in existing]
