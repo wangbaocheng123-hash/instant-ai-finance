@@ -1000,6 +1000,10 @@ class ChannelsJob(CreatorJob):
         'published':'正在切换到已发表作品','cards':'正在等待作品列表','listBusy':'正在加载作品列表'}
     manager_steps={
         'managerLoading':('正在加载评论管理','请保持「评论管理」打开，等待左侧视频列表和右侧评论区加载。'),
+        'managerMatch':('正在核对左侧作品','正在按标题和发布时间查找视频。确认唯一匹配后会自动选中。'),
+        'managerOpening':('等待评论区打开','已点击左侧作品，正在等待右侧显示评论。请保持页面打开，无需重复点击。'),
+        'managerManual':('请手动选中视频','请在「评论管理」左侧点击{target}的标题。右侧显示评论后会继续核对。'),
+        'managerAmbiguous':('请核对目标视频','无法唯一确定视频。请核对发布时间，在「评论管理」左侧手动选择{target}。'),
         'managerSelect':('等待选中作品','请在「评论管理」左侧选择上方作品。右侧标题和发布时间与所选作品一致后继续核对。'),
         'managerId':('等待作品编号','标题和发布时间相符，但未找到可核实的作品编号。请在同一标签页打开带编号的作品详情和评论区。'),
         'commentRows':('等待评论内容','已打开评论区，暂未识别到可读评论。请确认「全部评论」下已显示评论或明确的空列表提示。'),
@@ -1007,6 +1011,7 @@ class ChannelsJob(CreatorJob):
         'managerFilter':('等待切换到全部评论','请在「评论管理」右侧切到「全部评论」，保持页面打开。')}
     diag_counts=('recent','articles','dates','cards','frames','openRoots','unreadable',
                  'managerCards','matchedCards','headers','ids','commentRows','managerCount')
+    diag_flags=('selectionClicks','emptyPanel')
 
     def __init__(self,engine,mode):
         super().__init__(engine,mode)
@@ -1021,6 +1026,7 @@ class ChannelsJob(CreatorJob):
         diag=p.get('diag')
         if isinstance(diag,dict):
             self.diag={k:diag[k] for k in self.diag_counts if type(diag.get(k)) is int and 0<=diag[k]<=1000000}
+            self.diag.update({k:diag[k] for k in self.diag_flags if type(diag.get(k)) is int and diag[k] in (0,1)})
         if p.get('status')=='managerUnsupported':
             self.diag_step='managerUnsupported'
             return self.finish(PARTIAL,self.issues['managerUnsupported'])
@@ -1101,7 +1107,13 @@ class ChannelsJob(CreatorJob):
             if step in self.manager_steps:
                 self.diag_step=step
                 self.status,self.reason=self.manager_steps[step]
-                if self.idle>=220:self.finish(PARTIAL,'等待超时。'+self.reason+' 请重新获取。')
+                if step in ('managerManual','managerAmbiguous'):
+                    title=' '.join(self.notes[self.index]['title'].split())
+                    self.reason=self.reason.format(target='《'+title+'》' if title else '上方作品')
+                if self.idle>=220:
+                    if step in ('managerMatch','managerOpening','managerManual','managerAmbiguous'):
+                        self.finish(PARTIAL,'等待选中视频超时。请重新获取，若右侧仍为空，请在「评论管理」左侧点击目标视频标题。')
+                    else:self.finish(PARTIAL,'等待超时。'+self.reason+' 请重新获取。')
                 return
             self.diag_step=step if step in ('manual','unbound') else 'detail'
             recent=self.notes[self.index].get('source')=='recent'
@@ -1191,7 +1203,7 @@ class Bridge:
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
                                 or (job.platform=='bili' and data.get('biliAuthor')!=1)
-                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=4)
+                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=5)
                                 or (isinstance(job,CreatorJob) and job.platform=='xhs' and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)

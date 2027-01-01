@@ -799,13 +799,16 @@ function wxvDiagnostic(j){
  const steps={management:'查找入口',works:'内容管理',videos:'作品管理',recent:'切换最近视频',
    recentCards:'识别最近视频',recentLabels:'核对视频标签',multipleLists:'多个列表',frameUnavailable:'内嵌页不可读',
    managerLoading:'加载评论管理',managerSelect:'选择视频',managerId:'管理页核对编号',managerMode:'切换到视频',
+   managerMatch:'核对左侧作品',managerOpening:'等待右侧评论区',managerManual:'手动选中视频',managerAmbiguous:'核对目标视频',
    managerFilter:'切换到全部评论',commentRows:'读取评论内容',managerUnsupported:'管理页参数不支持',
    published:'已发表',cards:'等待列表',listBusy:'列表加载',manual:'等待打开评论',unbound:'核对作品编号',detail:'核对评论区'}
  const labels={recent:'视频标签',articles:'图文标签',dates:'日期',cards:'识别作品',frames:'可见内嵌页',openRoots:'开放组件',unreadable:'不可读内嵌页',
-   managerCards:'管理页作品',matchedCards:'匹配作品',headers:'详情标题',ids:'编号个数',commentRows:'评论行',managerCount:'管理页计数'}
+   managerCards:'管理页作品',matchedCards:'匹配作品',headers:'详情标题',ids:'编号个数',commentRows:'评论行',managerCount:'管理页计数',
+   selectionClicks:'自动点击次数',emptyPanel:'右栏空白'}
  const counts=Object.entries(labels).flatMap(([k,label])=>{
    const n=j.diag[k]
-   return Number.isInteger(n)&&n>=0&&n<=1000000?[label+' '+n]:[]
+   const limit=k==='selectionClicks'||k==='emptyPanel'?1:1000000
+   return Number.isInteger(n)&&n>=0&&n<=limit?[label+' '+n]:[]
  })
  const stage=Object.hasOwn(steps,j.diagStep)?steps[j.diagStep]:'选择作品'
  return counts.length?'视频号 · '+stage+(j.bound||j.diagStep?.startsWith('manager')||j.diagStep==='commentRows'?'　评论诊断　':'　列表诊断　')+counts.join('　'):''

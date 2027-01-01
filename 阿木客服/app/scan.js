@@ -174,6 +174,7 @@ function amuScan(job, state) {
   function amuWxv(job,state){
     const u=new URL(location.href)
     const creator=job.creator===true, probe=creator&&job.probe===true
+    const picking=creator&&!probe&&typeof job.managerPick==='string'
     const feed=path=>/^\/web\/pages\/feed\/?$/.test(path)
     const home=path=>/^\/platform\/(?:home|index)\/?$/.test(path)
     const platform=path=>home(path)||/^\/platform(?:\/(?:post|content|video|feed|work|comment|manage)(?:\/(?:detail|comments?|list|manage|published|post|video|index|\d+)){0,2})?\/?$/.test(path)
@@ -196,9 +197,10 @@ function amuScan(job, state) {
          (feed(url.pathname)&&ids.length!==1)||ids.length>1||
          ids.some(id=>!valid(id)||job.item&&id!==job.item))return 'other'
     }
-    if(job.platform!=='wxv'||!valid(job.item)&&!(probe&&(job.item==null||job.item==='')))return {status:'other'}
+    if(job.platform!=='wxv'||!valid(job.item)&&!((probe||picking)&&(job.item==null||job.item==='')))return {status:'other'}
+    if(picking&&(!management(u)||job.managerPage!==u.href))return {status:'other'}
     const gate=check(u)
-    if(gate==='managerMode')return probe?{status:'awaitWork',step:'managerMode'}:{status:'other'}
+    if(gate==='managerMode')return probe||picking?{status:'awaitWork',step:'managerMode'}:{status:'other'}
     if(gate)return {status:gate}
     let styles=new WeakMap()
     const rendered=e=>{
@@ -373,7 +375,7 @@ function amuScan(job, state) {
     // the inbox, never the work. Resolve the rail and the header separately.
     function manager(){
       const diag={managerCards:0,matchedCards:0,headers:0,ids:0,commentRows:0}
-      const wait=step=>probe?{status:'awaitWork',step,diag}:{status:'other'}
+      const wait=step=>probe||picking?{status:'awaitWork',step,diag}:{status:'other'}
       const normalize=s=>String(s||'').normalize('NFC').replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim()
       const label=e=>normalize(text(e))
       const target=normalize(job.expectedTitle)
@@ -401,29 +403,46 @@ function amuScan(job, state) {
         if(all(node,'[aria-busy=true],.loading-mask,.weui-loading-mask,.el-loading-mask').length)return wait('managerLoading')
         const videos=elements(node,/^全部视频(?:\s*[（(]?\d+[)）]?)?$/)
         const tabs=elements(node,/^全部评论(?:\s*[（(]?\d+[)）]?)?$/)
-        if(!videos.length&&!tabs.length)continue
+        const empty=elements(node,/^(?:视频号助手\s*[·•・]\s*评论|请(?:在左侧|先)?选择(?:一个|一条)?(?:视频|作品)(?:查看评论)?)$/)
+        if(!videos.length&&!tabs.length&&!empty.length)continue
         if(!videos.length)return wait('managerSelect')
-        if(!tabs.length)return wait('managerFilter')
-        if(tabs.length!==1||videos.length!==1)return wait('managerLoading')
+        if(videos.length!==1||tabs.length+empty.length>1)return wait('managerLoading')
         const [v]=videos,[tab]=tabs
-        if(tabOff(tab))return wait('managerFilter')
+        if(tab&&tabOff(tab))return wait('managerFilter')
         const [video]=elements(node,/^视频$/),[pictures]=elements(node,/^图文$/)
         if(video&&tabOff(video)||pictures&&active(pictures.closest('[role=tab]')||pictures)||
            !u.searchParams.has('isImageMode')&&(!video||!active(video.closest('[role=tab]')||video)))return wait('managerMode')
-        const filters=all(node,'[role=tab]')
-        if(filters.some(e=>active(e)&&/^(?:未回复|已回复|精选|已精选|待处理|未读)(?:评论)?$/.test(label(e))))return wait('managerFilter')
-        let common=tab.parentElement
+        const filters=elements(node,/^(?:仅未回复|未回复|已回复|精选|已精选|待处理|未读)(?:评论)?$/)
+        if(filters.some(e=>!tab||active(e.closest('[role=tab]')||e)))return wait('managerFilter')
+        // Without a selection the right pane is just a watermark. The
+        // "all comments" tab does not exist until a video has been chosen.
+        let marker=tab||empty[0]
+        if(!marker&&elements(node,/^评论管理$/).length){
+          // A decorative watermark can be rendered by CSS. Accept a
+          // genuinely empty adjacent pane only in a visible two-column layout.
+          for(let rail=v.parentElement;rail&&rail.parentElement;rail=rail.parentElement){
+            const pane=rail.nextElementSibling
+            if(!pane||!visible(pane)||label(pane)||!rail.querySelector('img,video,[class*="cover"]')||
+               pane.querySelector('input,button,a,form,textarea,iframe,[aria-busy=true],.loading,'+row))continue
+            const a=rail.getBoundingClientRect(),b=pane.getBoundingClientRect()
+            if(a.width>120&&a.height>150&&b.width>=a.width&&b.height>150&&b.left>=a.right-2&&
+               Math.abs(a.top-b.top)<32){marker=pane;break}
+          }
+        }
+        if(!marker)return wait('managerLoading')
+        let common=marker.parentElement
         while(common&&!common.contains(v))common=common.parentElement
         if(!common)return wait('managerLoading')
         const branch=e=>{
           while(e.parentElement&&e.parentElement!==common)e=e.parentElement
           return e
         }
-        regions.push({left:branch(v),right:branch(tab),tab})
+        regions.push({left:branch(v),right:branch(marker),tab,marker})
       }
       if(regions.length!==1)return wait('managerLoading')
-      const [{left,right,tab}]=regions
-      if(!left||!right||left===right||left.contains(tab)||right.contains(left))return wait('managerLoading')
+      const [{left,right,tab,marker}]=regions
+      if(!left||!right||left===right||left.contains(marker)||right.contains(left))return wait('managerLoading')
+      diag.emptyPanel=tab?0:1
       const clocks=part=>elements(part,/^20\d\d[./年-].*\d:\d\d(?::\d\d)?$/).filter(n=>stamp(label(n)))
       // In compact cards the timestamp is sometimes a text node
       // immediately followed by a counter in the same container.
@@ -431,19 +450,22 @@ function amuScan(job, state) {
         .filter(n=>n.nodeType===3).map(n=>n.textContent).join(' ').replace(/[|｜]\s*$/,''))
       const times=leaves(Array.from(left.querySelectorAll('*')).filter(e=>
         /^20\d\d[./年-]/.test(normalize(e.textContent))&&visible(e)&&!e.closest(excluded)&&whenOf(e)))
-      const heads=clocks(right).filter(n=>after(n,tab))
+      const heads=tab?clocks(right).filter(n=>after(n,tab)):[]
       diag.managerCards=times.length
       diag.headers=heads.length
-      if(!times.length||heads.length!==1)return wait('managerLoading')
+      if(!times.length||tab&&heads.length!==1)return wait('managerLoading')
       const titles=part=>leaves(Array.from(part.querySelectorAll('*')).filter(el=>
         normalize(el.textContent)===target&&visible(el)&&!el.closest(excluded)&&label(el)===target))
-      // The header must have its own title and time, outside comment rows.
-      const head=heads[0],names=titles(right).filter(e=>after(e,head)&&!e.contains(head))
-      if(names.length!==1||!sameTime(stamp(label(head))))return wait('managerSelect')
-      let header=head.parentElement
-      while(header&&header!==right&&!header.contains(names[0]))header=header.parentElement
-      if(!header||header===right||header.contains(tab))return wait('managerLoading')
-      while(header.parentElement!==right&&!header.parentElement.contains(tab))header=header.parentElement
+      let header
+      if(tab){
+        // The header must have its own title and time, outside comment rows.
+        const head=heads[0],names=titles(right).filter(e=>after(e,head)&&!e.contains(head))
+        if(names.length!==1||!sameTime(stamp(label(head))))return wait('managerSelect')
+        header=head.parentElement
+        while(header&&header!==right&&!header.contains(names[0]))header=header.parentElement
+        if(!header||header===right||header.contains(tab))return wait('managerLoading')
+        while(header.parentElement!==right&&!header.parentElement.contains(tab))header=header.parentElement
+      }
       const cardFor=clock=>{
         let card=clock.parentElement,found
         while(card&&card!==left){
@@ -460,9 +482,9 @@ function amuScan(job, state) {
       const matches=times.filter((time,i)=>sameTime(whenOf(time))&&cards[i]&&
         titles(cards[i]).filter(n=>after(n,time)&&!n.contains(time)).length===1)
       diag.matchedCards=matches.length
-      if(matches.length!==1)return wait('managerSelect')
+      if(matches.length!==1)return wait(tab?'managerSelect':matches.length?'managerAmbiguous':'managerManual')
       const clock=matches[0],card=cards[times.indexOf(clock)]
-      if(card.getAttribute('aria-selected')==='false'||cards.some(e=>e&&e!==card&&active(e)))return wait('managerSelect')
+      if(tab&&(card.getAttribute('aria-selected')==='false'||cards.some(e=>e&&e!==card&&active(e))))return wait('managerSelect')
       const counters=elements(card,/^(?:(?:全部)?评论(?:数)?\s*[:：]?\s*)?[\d,]+$/).filter(n=>after(clock,n)&&
         !n.closest('a,button,[role=button]')&&!n.contains(clock)&&!n.closest('.like,.share,.views,.play-count'))
       const count=n=>Number(label(n).replace(/^(?:全部)?评论(?:数)?\s*[:：]?\s*/,'').replace(/,/g,''))
@@ -475,7 +497,7 @@ function amuScan(job, state) {
       // Only the selected rail entry and the independent work header may
       // provide a work ID. Never use comment links, an index or the total.
       const ids=new Set()
-      for(const block of [card,header]){
+      for(const block of header?[card,header]:[card]){
         for(const node of [block,...all(block,'[data-feed-id],[data-object-id],a[href]')]){
           if(node.closest(excluded))continue
           for(const name of ['data-feed-id','data-object-id'])if(node.hasAttribute(name))ids.add(node.getAttribute(name))
@@ -490,9 +512,54 @@ function amuScan(job, state) {
         }
       }
       diag.ids=ids.size
-      diag.commentRows=all(right,row).filter(e=>after(tab,e)).length
+      diag.commentRows=tab?all(right,row).filter(e=>after(tab,e)).length:0
       const [id]=ids
       if(ids.size>1||ids.size&&(!valid(id)||id[0]==='0'||job.item&&id!==job.item))return {status:'other'}
+      if(!tab){
+        // This action is separate from both the read-only probe and the
+        // verified comment reader. Never select from an active detail pane.
+        if(!probe&&!picking)return {status:'other'}
+        if(!after(left,right)||label(right)!==label(marker)||all(right,row+','+list+',form,button,textarea').length||
+           cards.some(e=>e&&active(e)))return wait('managerManual')
+        const title=titles(card).find(e=>after(e,clock)&&!e.contains(clock))
+        const blocked='a,button,input,select,textarea,label,form,[form],[role=link],[role=menuitem],[role=dialog],[disabled],[aria-disabled=true],[contenteditable],.delete,.edit,.publish,.like,.share,.reply'
+        const danger=/删除|回复|发送|写评论|发表评论|发表视频|点赞|分享|编辑|提交|置顶|评论权限|取消|下架|举报|delete|submit|publish(?!ed)|reply|remove|like-btn/i
+        const canSelect=()=>{
+          if(!title||!visible(title)||title.ownerDocument!==document||typeof title.click!=='function'||
+             !card.contains(title)||!left.contains(card)||!visible(card)||!visible(clock)||title.closest(blocked)||
+             title.querySelector(blocked+',svg,img,[role=button],[hidden],[aria-hidden=true],[inert]')||
+             Array.from(title.children).some(e=>!visible(e))||label(title)!==target||!sameTime(whenOf(clock)))return false
+          for(let e=title;e&&e!==left;e=e.parentElement){
+            if(danger.test([e.getAttribute('aria-label'),e.title,e.getAttribute('data-action'),e.className].join(' ')))return false
+          }
+          return true
+        }
+        if(!canSelect())return wait('managerManual')
+        // No URLs, text or identifiers in the diagnostic sent to the client.
+        // The selection stamp is kept only inside the extension for this job.
+        const candidate=JSON.stringify([times.length,times.indexOf(clock),whenOf(clock),id||''])
+        if(probe)return {...wait('managerMatch'),candidate}
+        if(job.managerPick!==candidate)return wait('managerManual')
+        title.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})
+        // Scrolling may recycle virtualized rows or bring up an overlay.
+        const fresh=amuWxv({...job,probe:true},state)
+        if(fresh.status!=='awaitWork'||fresh.candidate!==candidate){
+          if(fresh.status==='bound')return wait('managerLoading')
+          return fresh.step==='managerMatch'?wait('managerManual'):fresh
+        }
+        styles=new WeakMap()
+        if(!canSelect()||location.href!==u.href)return wait('managerManual')
+        const r=title.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2
+        for(let el=title;el;){
+          const scope=el.getRootNode(),hit=scope.elementFromPoint?.(x,y)
+          if(!hit||!el.contains(hit)||hit.closest(blocked))return wait('managerManual')
+          el=scope.host
+        }
+        title.click()
+        diag.selectionClicks=1
+        return {...wait('managerOpening'),clicked:true,clickedItem:id||''}
+      }
+      if(picking)return wait('managerLoading')
       if(!ids.size&&(!job.item||job.requireTitle||!active(card)))return wait('managerId')
       const item=id||job.item
       if(all(right,'[data-feed-id],[data-object-id]').some(el=>['data-feed-id','data-object-id'].some(k=>

@@ -224,6 +224,20 @@ async function run(){
  assert.ok(diagnostic().open)
  await act('wxvDiag',diagnostic().querySelector('button').dataset.arg)
  assert.equal(clip[2],'视频号 · 管理页核对编号　评论诊断　管理页作品 5　匹配作品 1　详情标题 1　编号个数 0　评论行 4　管理页计数 5')
+ for(const [diagStep,label] of [['managerMatch','核对左侧作品'],['managerOpening','等待右侧评论区'],
+                               ['managerAmbiguous','核对目标视频'],['managerManual','手动选中视频']]){
+  pollJobs=[pollJobs[0],{...pollJobs[1],diagStep,finished:false,status:'等待选中作品',
+   reason:'请在左侧点击《模拟标题 <img>》的标题。',diag:{selectionClicks:1,emptyPanel:1,account:42,body:'私有内容'}}]
+  await desk.webPoll()
+  assert.ok(diagnostic().open)
+  assert.match(doc.querySelector('#webJobs').textContent,/模拟标题 <img>/)
+  assert.equal(doc.querySelector('#webJobs img'),null)
+  await act('wxvDiag',diagnostic().querySelector('button').dataset.arg)
+  assert.equal(clip.at(-1),'视频号 · '+label+'　评论诊断　自动点击次数 1　右栏空白 1')
+ }
+ pollJobs=[pollJobs[0],{...pollJobs[1],finished:true,status:'需核对',diag:{matchedCards:0,selectionClicks:3,emptyPanel:true}}]
+ await desk.webPoll()
+ assert.doesNotMatch(diagnostic().textContent,/自动点击次数|右栏空白/)
  await act('noteList')
  assert.equal(diagnostic(),null)
  await assert.rejects(act('wxvDiag','wxv-session'),/任务已变化/)
@@ -277,7 +291,7 @@ async function run(){
  await act('site','all')
  await act('lane','')
  assert.equal(doc.querySelectorAll('#items .entry').length,3)
- assert.equal(clip.length,3)
+ assert.equal(clip.length,7)
  const currentSection=()=>doc.querySelector('#menu [aria-pressed=true]').dataset.arg
  const selectedSite=()=>doc.querySelector('#sites [aria-pressed=true]').dataset.arg
  assert.equal(currentSection(),'comments')

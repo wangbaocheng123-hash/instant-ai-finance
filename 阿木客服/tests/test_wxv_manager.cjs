@@ -93,5 +93,71 @@ assert.equal(load('<div class="empty">暂无评论</div>').empty,true)
 assert.equal(load('<div>全部评论</div><button>写评论</button>').status,'loading')
 assert.equal(load('<div>全部评论</div><time>2026/06/22 11:00</time>').status,'loading')
 assert.equal(clicks,0)
-console.log('Management rows offline fixtures OK')
+// The initial screen has no comment filter at all. A probe must not
+// click anything, and a request to pick a candidate must recheck the DOM.
+const unselected=card('1212','手作（二）',false)
+const rail=card('888','手作',false)+unselected+card('999','手作（二）',false).replace('10:17','10:16')
+const placeholder='<section><span>视频号助手 · 评论</span></section>'
+const idle=items=>shell('',items).replace(/<\/section><section>.*<\/section>/,'</section>'+placeholder)
+const blank=idle(rail)
+const choice=run(blank)
+assert.equal(choice.step,'managerMatch')
+assert.equal(choice.diag.emptyPanel,1)
+assert.equal(choice.diag.managerCards,3)
+assert.equal(choice.diag.matchedCards,1)
+assert.equal(choice.diag.headers,0)
+assert.ok(!choice.rows&&!choice.clicked)
+assert.equal(run(blank,bound).status,'other')
+const pick={probe:false,managerPick:choice.candidate,managerPage:url}
+let center,mutate
+const hit=[]
+doc.addEventListener('click',e=>{e.preventDefault();hit.push(e.target.closest('[data-object-id]')?.dataset.objectId)})
+proto.scrollIntoView=function(){center=this;mutate?.()}
+doc.elementFromPoint=()=>center
+assert.equal(run(blank,{...pick,probe:true}).step,'managerMatch')
+assert.equal(run(blank,{...pick,managerPage:'different'}).status,'other')
+assert.equal(run(blank,{...pick,item:'555'}).status,'other')
+assert.equal(run(blank,{...pick,expectedPublished:'2026-07-09 10:18'}).step,'managerManual')
+assert.equal(run(blank.replace('1212','3333'),pick).step,'managerManual')
+assert.equal(run(idle(rail+unselected),pick).step,'managerAmbiguous')
+assert.equal(run(idle(rail.replace('class="normal"','class="selected"')),pick).step,'managerManual')
+assert.equal(run(valid,pick).step,'managerLoading')
+assert.equal(run(valid.replace('全部评论','仅未回复'),pick).step,'managerFilter')
+assert.equal(run(blank.replace(placeholder,'<section>加载中</section>'),pick).step,'managerLoading')
+assert.equal(run(blank+'<div class="login-mask">登录</div>',pick).status,'login')
+assert.equal(run(blank+'<div role="alert">访问受限</div>',pick).status,'restricted')
+assert.equal(run(blank+'<div aria-busy="true"></div>',pick).step,'managerLoading')
+for(const tag of ['a href="/platform/post/edit"','button type="submit"','button aria-label="回复"',
+                  'span class="delete"','span aria-label="赞与分享"','div role="link"','span data-action="remove"',
+                  'div aria-disabled="true"','span hidden','span contenteditable="true"']){
+  const fake='<'+tag+'>手作（二）</'+tag.split(' ')[0]+'>'
+  const page=blank.replace('手作（二）',fake)
+  assert.ok(!run(page,pick).clicked,tag)
+}
+doc.elementFromPoint=()=>doc.body
+assert.equal(run(blank,pick).step,'managerManual')
+doc.elementFromPoint=()=>center
+mutate=()=>center.closest('[data-object-id]').setAttribute('data-object-id','3322')
+assert.ok(!run(blank,pick).clicked)
+mutate=()=>doc.body.insertAdjacentHTML('beforeend','<div role="dialog">扫码登录</div>')
+assert.equal(run(blank,pick).status,'login')
+mutate=null
+assert.equal(clicks,0)
+const selected=run(blank,pick)
+assert.equal(selected.step,'managerOpening')
+assert.equal(selected.clicked,true)
+assert.equal(selected.clickedItem,'1212')
+assert.equal(selected.diag.selectionClicks,1)
+assert.deepEqual(hit,['1212'])
+const cssBlank=blank.replace(placeholder,'<section></section>')
+const rect=proto.getBoundingClientRect
+proto.getBoundingClientRect=function(){
+  return this.matches('section:first-child')?{left:0,right:200,width:200,height:300,top:0}:
+    this.matches('section:last-child')?{left:200,width:400,height:300,top:0}:rect.call(this)
+}
+assert.equal(run(cssBlank).step,'managerMatch')
+assert.equal(run(cssBlank.replace('<section></section>','<section><button>写评论</button></section>')).step,'managerLoading')
+proto.getBoundingClientRect=rect
+assert.equal(clicks,1)
+console.log('Management rows and one-shot selection offline fixtures OK')
 w.close()

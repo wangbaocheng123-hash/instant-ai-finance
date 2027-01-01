@@ -282,7 +282,7 @@ class ChannelsTests(unittest.TestCase):
         self.assertNotIn('diag',x.view())
 
     def test_versions_and_permissions(self):
-        for version in (0,1,2,3,4):
+        for version in (0,1,2,3,4,5):
             j=self.begin()
             secret='offline-test'
             b=Bridge(j,secret)
@@ -299,8 +299,8 @@ class ChannelsTests(unittest.TestCase):
                 body=json.dumps(dict(nonce=nonce,proof=proof,sites=1,creator=2,wxvCreator=version))
                 conn.request('POST',host.path,body,{'Origin':'chrome-extension://'+'a'*32})
                 response=conn.getresponse()
-                self.assertEqual(response.status,200 if version==4 else 409)
-                if version==4:
+                self.assertEqual(response.status,200 if version==5 else 409)
+                if version==5:
                     task=json.loads(json.loads(response.read())['info'])
                     self.assertEqual(task['sites'],{'wxv':'channels.weixin.qq.com'})
                     self.assertTrue(task['spec']['creator'])
@@ -337,6 +337,38 @@ class ChannelsTests(unittest.TestCase):
         self.assertEqual(j.status,PARTIAL)
         self.assertEqual(j.view()['diag'],dict(ids=0))
         self.assertIn('参数',j.reason)
+        self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_blank_manager_panel_and_manual_selection(self):
+        j=self.begin()
+        self.catalog(j,[dict(NEW,source='recent',item='')])
+        for step,hint,clicks in [('managerMatch','发布时间',0),('managerAmbiguous','无法唯一',0),
+                                 ('managerOpening','已点击',1),('managerManual','左侧点击',1)]:
+            counts=dict(managerCards=3,selectionClicks=clicks,emptyPanel=1)
+            j.accept(self.d,dict(status='awaitWork',step=step,diag=dict(counts,title='私有',body='原文')))
+            self.assertFalse(j.bound or j.finished)
+            self.assertEqual(j.view()['diagStep'],step)
+            self.assertEqual(j.view()['diag'],counts)
+            self.assertIn(hint,j.reason)
+            self.assertNotIn('全部评论',j.reason)
+            if step in ('managerManual','managerAmbiguous'):self.assertIn('《模拟作品》',j.reason)
+        self.assertEqual(self.d.listpage({})['all'],0)
+        j.accept(self.d,dict(status='awaitWork',step='managerManual',diag=dict(managerCards=2,emptyPanel=True,selectionClicks=2)))
+        self.assertEqual(j.view()['diag'],dict(managerCards=2))
+        j.accept(self.d,dict(status='bound',item=NEW['item'],title=NEW['title']))
+        self.assertTrue(j.bound)
+        self.assertNotIn('diag',j.view())
+        self.finish(j)
+
+    def test_manager_selection_timeout_does_not_claim_filter_or_repeat_click(self):
+        j=self.begin()
+        self.catalog(j)
+        for _ in range(220):
+            j.accept(self.d,dict(status='awaitWork',step='managerManual',diag=dict(selectionClicks=1,emptyPanel=1)))
+        self.assertEqual(j.status,PARTIAL)
+        self.assertEqual(j.view()['diag']['selectionClicks'],1)
+        self.assertIn('超时',j.reason)
+        self.assertNotIn('全部评论',j.reason)
         self.assertEqual(self.d.listpage({})['all'],0)
 
     def test_manager_count_never_binds_a_work_or_proves_completeness(self):

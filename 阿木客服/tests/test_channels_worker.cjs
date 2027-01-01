@@ -37,12 +37,33 @@ const managerHTML='<main><h1>评论管理</h1><section><p>全部视频</p><artic
   '<img><p>新作品</p><time>2026/12/20 15:21</time><span><i></i>3</span></article></section>'+
   '<section><header><div>新作品</div><time>2026年12月20日 15:21</time></header><div role="tab">全部评论</div>'+
   '<button>写评论</button>'+comments+'</section></main>'
+// A newly opened manager can have no current video or filter tab. A
+// matching title or timestamp alone cannot identify the correct rail row.
+const railRow=(key,title,day,active=false)=>'<article data-feed-id="'+key+'"'+(active?' class="active"':'')+'>'+
+  '<img alt="封面"><p>'+title+'</p><time>2026/12/'+day+' 15:21</time><span><i></i>3</span></article>'
+const blankManager=(mode,opened)=>'<main><h1>评论管理</h1><section>'+
+  '<div><span role="tab" aria-selected="true">视频</span><span>图文</span></div>'+
+  '<div><span>全部视频</span><span>共 30 个</span></div><div>'+
+  railRow('100','新作品（二）','20')+
+  railRow(id,'新作品',mode==='recentManagerBlankMissing'?'18':'20',opened)+
+  railRow('101','新作品',mode==='recentManagerBlankAmbiguous'?'20':'19')+
+  '</div></section>'+(opened?
+    '<section><header><div>新作品</div><time>2026年12月20日 15:21</time></header>'+
+    '<div role="tab">全部评论</div><button>评论权限</button><button>写评论</button>'+comments+'</section>':
+    '<section>视频号助手 · 评论</section>')+'</main>'
 async function run(mode){
   let location=address,html='',child=null,granted=!['allow','deny'].includes(mode),round=0
   const recent=mode.startsWith('recent')
   const automatic=recent&&!['recentManual','recentWrong'].includes(mode)
   const framed=mode==='recentFrame',component=mode==='recentComponent'
   const manager=mode.startsWith('recentManager')
+  const blank=mode.startsWith('recentManagerBlank')
+  const fallback=mode.endsWith('Fallback')
+  const popup=mode.endsWith('Child')
+  const stalled=mode==='recentManagerBlankStalled'
+  const cancelled=['recentManagerBlankCancel','recentManagerBlankCancelLate'].includes(mode)
+  const noPick=cancelled||['recentManagerBlankMissing','recentManagerBlankAmbiguous','recentManagerBlankStale'].includes(mode)
+  let picked=false,afterPick=0
   const actions=[],moves=[],posted=[]
   const chrome={
     runtime:{getURL:()=>access,getManifest:()=>({optional_host_permissions:[site+'/*']}),onMessage:{addListener(){}}},
@@ -63,7 +84,18 @@ async function run(mode){
     windows:{get:async()=>({state:'normal'})},
     scripting:{executeScript:async({target:where,func,args})=>{
       assert.ok(granted)
-      const {window:w}=new JSDOM(where.tabId===2?(child===managerURL?managerHTML:comments):html,{url:where.tabId===2?child:location,runScripts:'outside-only'})
+      const url=where.tabId===2?child:location
+      let page=where.tabId===2?(child===managerURL?managerHTML:comments):html
+      if(blank&&url===managerURL){
+        assert.equal(where.tabId,popup?2:1)
+        // Each injection gets a new document. An acknowledged click must
+        // not be repeated while the page still shows the placeholder.
+        if(picked)afterPick++
+        const changed=mode==='recentManagerBlankStale'&&posted.some(p=>p.step==='managerMatch')
+        page=blankManager(changed?'recentManagerBlankMissing':mode,!stalled&&afterPick>2)
+        if(mode==='recentManagerBlankReplaced'&&afterPick>2)page=page.replace(id,'999')
+      }
+      const {window:w}=new JSDOM(page,{url,runScripts:'outside-only'})
       let inner=w.document
       if(framed||component){
         const top=w.document
@@ -90,10 +122,16 @@ async function run(mode){
       inner.addEventListener('click',ev=>{
         ev.preventDefault()
         const label=ev.target.textContent
+        if(blank&&url===managerURL){
+          const row=ev.target.closest('article[data-feed-id]')
+          actions.push([row?.dataset.feedId,label])
+          if(row?.dataset.feedId===id&&label==='新作品')picked=true
+          return
+        }
         actions.push(label)
         if(manager&&label==='2'){
-          if(mode==='recentManagerChild')child=managerURL
-          else if(mode!=='recentManagerFallback'){
+          if(popup)child=managerURL
+          else if(!fallback){
             location=managerURL
             html=mode==='recentManagerNoId'?managerHTML.replace('data-feed-id','data-other'):managerHTML
           }
@@ -114,12 +152,12 @@ async function run(mode){
       const p=JSON.parse(options.body)
       const ack=v=>({ok:true,json:()=>v})
       if(p.nonce){
-        assert.equal(p.wxvCreator,4)
+        assert.equal(p.wxvCreator,5)
         const info=JSON.stringify({spec,sites:{wxv:host},known:[],session:'testing'})
         return ack({info,proof:await ctx.sign(p.nonce+':'+info)})
       }
       assert.equal(options.headers['X-Amu'],'testing')
-      assert.ok(posted.length<12,'bounded task')
+      assert.ok(posted.length<(blank?40:12),'bounded task')
       posted.push(p)
       if(p.status==='access'){granted=mode==='allow';return ack({done:!granted})}
       if(p.status==='loading')return ack({done:false})
@@ -142,6 +180,16 @@ async function run(mode){
       }
       if(manager&&p.status==='awaitWork'){
         if(p.step==='managerId')return ack({done:true})
+        if(blank){
+          assert.ok(['managerLoading','managerMatch','managerOpening','managerSelect','managerManual','managerAmbiguous'].includes(p.step),mode+' '+p.step)
+          assert.ok(!('candidate' in p)&&!JSON.stringify(p).includes(id))
+          if(cancelled&&p.step==='managerMatch'){
+            const count=posted.filter(packet=>packet.step==='managerMatch').length
+            return ack({done:count===(mode==='recentManagerBlankCancel'?1:2)})
+          }
+          if(['managerSelect','managerManual','managerAmbiguous'].includes(p.step))return ack({done:true})
+          return ack({done:false})
+        }
         assert.equal(p.step,'managerLoading')
         return ack({done:false})
       }
@@ -171,16 +219,22 @@ async function run(mode){
   await ctx.collect(address,1)
   assert.doesNotMatch(JSON.stringify(posted),/private=|\/platform\/post|\/platform\?/)
   if(recent){
-    assert.deepEqual(moves,mode==='recentManagerFallback'?[home,managerURL]:[home])
+    assert.deepEqual(moves,fallback?[home,managerURL]:[home])
     if(manager)assert.ok(!JSON.stringify(posted).includes('interaction/comment'))
-    assert.deepEqual(actions,automatic?['2']:[])
+    if(blank&&!noPick){
+      assert.deepEqual(actions,['2',[id,'新作品']],mode)
+      assert.ok(posted.some(p=>p.step==='managerMatch'&&p.diag?.emptyPanel===1&&p.diag?.matchedCards===1),mode)
+      assert.ok(posted.some(p=>p.step==='managerOpening'&&p.diag?.selectionClicks===1),mode)
+      assert.ok(afterPick>=2,mode)
+    }else assert.deepEqual(actions,automatic?['2']:[],mode)
     assert.equal(round,2)
     assert.equal(posted.some(p=>p.status==='awaitWork'&&p.step==='manual'),!automatic)
   }else assert.ok(actions.every(x=>x==='作品管理'||x==='查看评论'))
   return {actions,posted,moves,last:posted.at(-1)}
 }
 async function main(){
-  for(const mode of ['allow','direct','field','drawer','child','noId','recent','recentManual','recentFrame','recentComponent','recentManager','recentManagerChild','recentManagerFallback']){
+  for(const mode of ['allow','direct','field','drawer','child','noId','recent','recentManual','recentFrame','recentComponent',
+                    'recentManager','recentManagerChild','recentManagerFallback','recentManagerBlank','recentManagerBlankChild','recentManagerBlankFallback']){
     const {moves,last,actions}=await run(mode)
     assert.equal(last.status,'reading',mode)
     assert.equal(last.item,id)
@@ -193,13 +247,25 @@ async function main(){
       assert.deepEqual(moves,[home,target])
     }else assert.deepEqual(actions,['作品管理','查看评论'])
   }
-  const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other',recentWrong:'mismatch',recentSwitch:'other',recentURL:'other',recentManagerSwitch:'other',recentManagerNoId:'awaitWork'}
+  for(const [mode,expected] of [['recentManagerBlankCancel','managerMatch'],['recentManagerBlankCancelLate','managerMatch'],
+                                ['recentManagerBlankStalled','managerManual'],
+                                ['recentManagerBlankMissing','managerManual'],['recentManagerBlankStale','managerManual'],
+                                ['recentManagerBlankAmbiguous','managerAmbiguous']]){
+    const {last,posted}=await run(mode)
+    assert.equal(last.status,'awaitWork',mode)
+    assert.equal(last.step,expected,mode)
+    if(mode==='recentManagerBlankStale')assert.ok(posted.some(p=>p.step==='managerMatch'))
+    if(mode==='recentManagerBlankStalled')assert.equal(last.diag.selectionClicks,1)
+    assert.ok(!posted.some(p=>p.status==='bound'||p.rows),mode)
+  }
+  const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other',recentWrong:'mismatch',
+    recentSwitch:'other',recentURL:'other',recentManagerSwitch:'other',recentManagerNoId:'awaitWork',recentManagerBlankReplaced:'mismatch'}
   for(const [mode,status] of Object.entries(failures)){
     const {last,posted}=await run(mode)
     assert.equal(last.status,status,mode)
     assert.ok(!posted.some(p=>p.rows))
-    if(mode==='recentWrong')assert.ok(!posted.some(p=>p.status==='bound'))
+    if(mode==='recentWrong'||mode==='recentManagerBlankReplaced')assert.ok(!posted.some(p=>p.status==='bound'))
   }
-  console.log('Channels offline worker: home, manual selection, creator navigation, approval, links, drawer, child, resume, mixed and switched works passed')
+  console.log('Channels offline worker: home, manager selection, delayed pane, cancellation, navigation, approval, links, drawer, child, mixed and switched works passed')
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

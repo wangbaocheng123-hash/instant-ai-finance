@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:4,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:5,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -596,6 +596,7 @@ async function collectWxv(tabId,launch,post){
   await chrome.tabs.update(tabId,{url:origin+'/platform',muted:true})
   let last='',delay=450,selected,reader=tabId,before,owner,manual=false,probes=0
   let managerStamp='',fallback=false
+  let pendingChoice='',attempted=false,clicked=false,clickedItem='',openWait=0
   const navigation=new Set()
   while(!selected){
     await wait(delay)
@@ -660,15 +661,47 @@ async function collectWxv(tabId,launch,post){
     }
     const t=await tab(reader)
     let status=await stateOf(t),step='detail',diag
-    if(status)managerStamp=''
+    if(status){managerStamp='';pendingChoice=''}
     if(!status){
       // Require the visible comment panel itself to establish its association.
       // Probe never returns comments or presses a control.
-      const probe=await inject(reader,amuScan,{platform:'wxv',creator:true,probe:true,item:selected.item,
-        expectedTitle:selected.title,expectedPublished:selected.published},{})
+      const target={platform:'wxv',creator:true,item:selected.item,expectedTitle:selected.title,expectedPublished:selected.published}
+      const probe=await inject(reader,amuScan,{...target,probe:true},{})
       status=probe?.status||'error'
       if(probe?.step)step=probe.step
       diag=probe?.diag
+      // The empty manager has no comment tab. Act only when two probes
+      // agree, and only if the desktop job is still running. A stale tab,
+      // a cancelled task or an inconclusive click must never trigger a retry.
+      if(status==='awaitWork'&&step==='managerMatch'&&probe.candidate){
+        const stamp=JSON.stringify([reader,t.url,probe.candidate])
+        if(!attempted&&stamp===pendingChoice){
+          const ack=await send('awaitWork','managerMatch',{...diag,selectionClicks:0})
+          if(ack.done)return
+          const current=await tab(reader)
+          if(current?.url!==t.url||current.pendingUrl)return send('changed')
+          const gate=await stateOf(current)
+          pendingChoice=''
+          if(gate){
+            if((await send(gate)).done)return
+            continue
+          }
+          attempted=true
+          const picked=await inject(reader,amuScan,{...target,managerPick:probe.candidate,managerPage:t.url},{})
+          if(picked?.status==='other')return send('changed')
+          if(picked?.status!=='awaitWork'){
+            if((await send(picked?.status||'error',picked?.step,picked?.diag)).done)return
+            continue
+          }
+          clicked=picked.clicked===true
+          if(clicked)clickedItem=picked.clickedItem||''
+          diag=picked.diag
+          step=clicked?'managerOpening':picked.step==='managerMatch'?'managerManual':picked.step
+        }else if(attempted)step=clicked&&++openWait<=8?'managerOpening':'managerManual'
+        else pendingChoice=stamp
+      }else pendingChoice=''
+      if(diag)diag.selectionClicks=+clicked
+      if(status==='bound'&&clickedItem&&clickedItem!==probe.item)return send('mismatch')
       if(status==='bound'&&probe.manager){
         // Ignore mutable counts. Require stable identity across two polls
         // while a newly selected video's header and comments settle.
