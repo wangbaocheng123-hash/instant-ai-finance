@@ -175,52 +175,97 @@ function amuScan(job, state) {
     const u=new URL(location.href)
     const creator=job.creator===true, probe=creator&&job.probe===true
     const feed=path=>/^\/web\/pages\/feed\/?$/.test(path)
-    const platform=path=>/^\/platform(?:\/|$)/.test(path)&&!/(?:^|\/)(?:create|edit|publish|draft|upload)(?:\/|$)/.test(path)
+    const home=path=>/^\/platform\/(?:home|index)\/?$/.test(path)
+    const platform=path=>home(path)||/^\/platform(?:\/(?:post|content|video|feed|work|comment|manage)(?:\/(?:detail|comments?|list|manage|published|post|video|index|\d+)){0,2})?\/?$/.test(path)
     const idsOf=url=>['objectId','feedId'].flatMap(k=>url.searchParams.getAll(k))
     const valid=id=>typeof id==='string'&&/^\d{1,24}$/.test(id)
-    const urlIds=idsOf(u)
-    if(job.platform!=='wxv'||u.origin!=='https://channels.weixin.qq.com'||u.username||u.password||
-       !(feed(u.pathname)||creator&&platform(u.pathname))||!valid(job.item)&&!(probe&&(job.item==null||job.item===''))||
-       (feed(u.pathname)&&urlIds.length!==1)||urlIds.length>1||
-       urlIds.some(id=>!valid(id)||job.item&&id!==job.item))return {status:'other'}
-    const visible=e=>e.getClientRects().length&&!e.closest('[hidden],[aria-hidden=true],[inert]')&&
-      getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none'
+    const check=url=>{
+      if(url.origin!=='https://channels.weixin.qq.com'||url.username||url.password)return 'other'
+      if(/\/(?:login|captcha|verify)(?:\/|$)/i.test(url.pathname))return 'login'
+      const ids=idsOf(url)
+      if(!(feed(url.pathname)||creator&&platform(url.pathname))||url.hash||home(url.pathname)&&url.search||
+         Array.from(url.searchParams.keys()).some(k=>/^action$/i.test(k))||
+         (feed(url.pathname)&&ids.length!==1)||ids.length>1||
+         ids.some(id=>!valid(id)||job.item&&id!==job.item))return 'other'
+    }
+    if(job.platform!=='wxv'||!valid(job.item)&&!(probe&&(job.item==null||job.item==='')))return {status:'other'}
+    const gate=check(u)
+    if(gate)return {status:gate}
+    let styles=new WeakMap()
+    const rendered=e=>{
+      if(!e)return true
+      if(!styles.has(e)){
+        const css=e.ownerDocument.defaultView.getComputedStyle(e)
+        styles.set(e,css.visibility!=='hidden'&&css.display!=='none'&&css.opacity!=='0'&&
+          css.contentVisibility!=='hidden'&&rendered(e.parentElement))
+      }
+      return styles.get(e)
+    }
+    const visible=e=>e.isConnected&&e.getClientRects().length&&!e.closest('[hidden],[aria-hidden=true],[inert]')&&rendered(e)
     const all=(node,s)=>Array.from(node.querySelectorAll(s)).filter(visible)
     const text=e=>(e?.innerText||'').trim()
     const row='.comment-item,.comment_item,.commentItem,.comment-list-item,.reply-item,.reply_item,.sub-comment-item,li[data-comment-id],[data-role=comment-item]'
     const thread='.comment-thread,.parent-comment,.comment-group', children='.reply-list,.reply-container,.sub-comments,.sub-comment-list'
     const isGate=e=>/登录|扫码|验证|安全检查|滑块/.test(text(e))
-    const restricted=s=>/访问受限|访问异常|操作频繁|访问频繁|操作过于频繁|请求频繁|无权(?:限)?查看|没有权限|暂无权限|权限不足|账号(?:存在风险|异常|受限|被封)|安全风险|风险提示|功能受限|当前不可访问/.test(s)
-    const notices=all(document,'[role=dialog],[role=alert],.login-tip,.login-tips,.login-panel,.comment-login,.weui-dialog,.risk-tip,.error-page,.verify-dialog,.access-denied,.security-tip,.comment-tips,.error-tip')
-      .filter(e=>!e.closest(row)&&!e.querySelector(row))
-    if(notices.some(e=>restricted(text(e))))return {status:'restricted'}
-    if(all(document,'.login-mask,.login-container,.login-dialog,#captcha_container,iframe[src*="captcha"],.verify-mask').length||
-       notices.some(isGate)||/\/(?:login|captcha|verify)(?:\/|$)/.test(u.pathname))return {status:'login'}
+    const restricted=s=>/访问受限|访问异常|操作频繁|访问频繁|操作过于频繁|请求频繁|无权(?:限)?(?:访问|查看)|没有权限|暂无权限|权限不足|无权限|限制访问|[账帐][号户](?:存在风险|异常|受限|被封)|安全风险|风险提示|功能受限|当前不可访问|暂时无法访问/.test(s)
     const list='.comment-list,.comment_list,.commentList,.feed-comment-list,[data-role=comment-list],[aria-label="评论列表"]'
     // Some dashboard cards wrap their speech-bubble number in a
     // comment-container. It is neither a second drawer nor an empty list.
-    const counter=e=>creator&&/^\/platform\/?$/.test(u.pathname)&&e.matches('.comment-container')&&
+    const counter=e=>creator&&/^\/platform(?:\/(?:home|index))?\/?$/.test(e.ownerDocument.location.pathname)&&e.matches('.comment-container')&&
       /^[\d,]+$/.test(text(e))&&!e.querySelector(row+','+list+',.comment-panel,[data-role=comment-panel]')&&
       !e.closest('.comment-drawer,.comment-dialog,[role=dialog]')
-    const roots=all(document,list+',.comment-panel,.comment-container,[data-role=comment-panel]').filter(e=>!e.closest(row)&&!counter(e))
-    const panels=roots.filter(e=>!roots.some(x=>x!==e&&x.contains(e)))
-    if(!panels.length){
-      const msg=document.querySelector(row)?'':text(document.body).slice(0,450)
-      if(restricted(msg))return {status:'restricted'}
-      return {status:/请先登录|扫码登录|登录后(可)?查看|请完成验证|安全验证|滑块验证/.test(msg)?'login':
-        /作品不存在|视频已删除|内容不可见|该内容已被删除/.test(msg)?'unavailable':'loading'}
+    // Rebuild the visible trees each pass. Never request access to another
+    // origin, inspect a closed root, or use the outer page to bind an iframe.
+    const trees=[{node:document,hosts:[],page:u,outer:[]}], panels=[]
+    for(const tree of trees){
+      const {node,hosts,page,outer}=tree
+      const notices=all(node,'[role=dialog],[role=alert],.login-tip,.login-tips,.login-panel,.comment-login,.weui-dialog,.risk-tip,.error-page,.verify-dialog,.access-denied,.security-tip,.comment-tips,.error-tip')
+        .filter(e=>!e.closest(row)&&!e.querySelector(row))
+      if(notices.some(e=>restricted(text(e))))return {status:'restricted'}
+      if(all(node,'.login-mask,.login-container,.login-dialog,.login-qrcode,.scan-login,#captcha_container,iframe[src*="captcha"],.verify-mask').length||
+         notices.some(isGate))return {status:'login'}
+      const roots=all(node,list+',.comment-panel,.comment-container,[data-role=comment-panel]').filter(e=>!e.closest(row)&&!counter(e))
+      for(const root of roots)if(!roots.some(x=>x!==root&&x.contains(root)))panels.push({root,roots,tree})
+      if(!roots.length&&!node.querySelector(row)){
+        const msg=(node.host?Array.from(node.children).filter(visible).map(text).join(' '):text(node.body)).slice(0,450)
+        if(restricted(msg))return {status:'restricted'}
+        if(/请先登录|扫码登录|登录后(可)?查看|请完成验证|安全验证|滑块验证/.test(msg))return {status:'login'}
+        if(/作品不存在|视频已删除|内容不可见|该内容已被删除/.test(msg))return {status:'unavailable'}
+      }
+      if(!creator)continue
+      for(const host of node.querySelectorAll('*')){
+        if(!(host.shadowRoot||host.tagName==='IFRAME')||!visible(host)||host.closest(row))continue
+        if(host.shadowRoot){
+          trees.push({...tree,node:host.shadowRoot,hosts:[...hosts,host]})
+          continue
+        }
+        if(!host.getAttribute('src')||host.hasAttribute('srcdoc')||host.hasAttribute('sandbox'))continue
+        let src
+        try{src=new URL(host.src)}catch{continue}
+        if(src.origin!==u.origin)continue
+        const blocked=check(src)
+        if(blocked)return {status:blocked}
+        let child
+        try{child=host.contentDocument}catch{return {status:'restricted'}}
+        if(!child||child.URL==='about:blank')return {status:'loading'}
+        const actual=new URL(child.URL), status=check(actual)
+        if(status)return {status}
+        trees.push({node:child,hosts:[...hosts,host],page:actual,outer:[...outer,...idsOf(page),...idsOf(src)]})
+      }
     }
+    if(!panels.length)return {status:'loading'}
     if(panels.length!==1)return {status:'other'}
-    const root=panels[0]
+    const {root,roots,tree:{hosts,page,outer}}=panels[0]
     // The dashboard also has a global comment inbox. Only the currently
     // mounted, single-work panel can establish identity. Repeat on every call.
     const detail='.feed-detail,.video-detail,.work-detail,.post-detail,.comment-drawer,.comment-dialog,[role=dialog],[data-role=feed-detail],[data-role=work-detail]'
     const scope=root.closest(detail)||root
     const lists=roots.filter(e=>e.matches(list))
     if(lists.filter(e=>!lists.some(x=>x!==e&&x.contains(e))).length>1)return {status:'other'}
-    if(root.closest('.all-comments,.mixed-comments,[data-scope=all],[data-role=all-comments]'))return {status:'unbound'}
+    const inbox='.all-comments,.mixed-comments,[data-scope=all],[data-role=all-comments]'
+    if([root,...hosts].some(e=>e.closest(inbox))||all(root,inbox).length)return {status:'unbound'}
     const attrs=e=>['data-object-id','data-feed-id'].filter(k=>e.hasAttribute(k)).map(k=>e.getAttribute(k))
-    const evidence=new Set(urlIds)
+    const evidence=new Set(idsOf(page))
     for(const el of [...roots,scope])for(const id of attrs(el))evidence.add(id)
     const catalogue='.feed-item,.video-item,.work-item,.post-item,.feed-list,.work-list,.video-list,[data-role=work-item]'
     const inDetail=e=>!e.closest(row+','+catalogue)&&(!e.closest(detail)||e.closest(detail)===scope)
@@ -247,20 +292,29 @@ function amuScan(job, state) {
     }
     if(!evidence.size)return {status:'unbound'}
     const [item]=evidence
-    if(evidence.size!==1||!valid(item)||job.item&&job.item!==item||mixed.some(id=>id!==item))return {status:'other'}
+    if(evidence.size!==1||!valid(item)||job.item&&job.item!==item||[...mixed,...outer].some(id=>id!==item))return {status:'other'}
     const conflicting=e=>attrs(e).some(id=>id!==item)
-    for(let n=root;n;n=n.parentElement)if(conflicting(n))return {status:'other'}
+    for(const el of [root,...hosts])for(let n=el;n;n=n.parentElement)if(conflicting(n))return {status:'other'}
     if(all(root,'[data-object-id],[data-feed-id]').some(conflicting))return {status:'other'}
-    if(!job.item){
+    const titleRequired=!job.item||job.requireTitle
+    if(titleRequired||job.expectedTitle){
       const normalize=s=>s.normalize('NFC').trim().replace(/\s+/g,' ')
-      const titles=all(scope,'.feed-title,.work-title,.post-title,.video-title,.detail-title,[data-role=work-title],[data-role=feed-title]').filter(inDetail)
+      const titleSel='.feed-title,.work-title,.post-title,.video-title,.detail-title,[data-role=work-title],[data-role=feed-title]'
+      const titles=all(scope,titleSel).filter(inDetail)
       if(!titles.length&&scope!==root){
         // Only fall back to the detail's own link, already verified to
         // identify this single work. Card titles and comment text cannot bind.
         titles.push(...workLinks)
       }
-      if(typeof job.expectedTitle!=='string'||!normalize(job.expectedTitle)||titles.length!==1||!text(titles[0]))return {status:'unbound'}
-      if(normalize(text(titles[0]))!==normalize(job.expectedTitle))return {status:'other'}
+      const expected=typeof job.expectedTitle==='string'&&normalize(job.expectedTitle)
+      if(!expected||titles.length>1||titleRequired&&!titles.length||titles.length&&!text(titles[0]))return {status:'unbound'}
+      if(titles.length&&normalize(text(titles[0]))!==expected)return {status:'other'}
+      // A surrounding detail header can contradict, but cannot supply, the
+      // embedded panel's own title.
+      for(const host of hosts){
+        const wrapper=host.closest(detail)
+        if(wrapper&&all(wrapper,titleSel).some(e=>!e.closest(row+','+catalogue)&&normalize(text(e))!==expected))return {status:'other'}
+      }
     }
     const outside=s=>all(root,s).filter(e=>!e.closest(row))
     const hints=outside('.empty,.empty-tip,.comment-tips,.no-comment,.comment-empty,.no-comments')
@@ -341,6 +395,10 @@ function amuScan(job, state) {
     b.scrollIntoView({block:'center',behavior:'instant'})
     if(state.cooldown)return result
     result.attempt=groups[index]
+    // Embedded panels are read-only. Keep collapsed replies outstanding for
+    // the existing manual expansion prompt, never treat them as collected.
+    if(hosts.length)return result
+    styles=new WeakMap()
     const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
     if(b.isConnected&&visible(b)&&!b.disabled&&expand(b)&&hit&&b.contains(hit)&&!hit.closest(avoid)){
       b.click();result.clicked=groups[index]

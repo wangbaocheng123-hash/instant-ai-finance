@@ -229,8 +229,60 @@ class ChannelsTests(unittest.TestCase):
             self.assertFalse(j.bound)
         self.assertEqual(self.d.listpage({})['all'],0)
 
+    def test_home_wait_is_actionable_and_long_enough(self):
+        counts=dict(recent=1,articles=1,dates=4,cards=0,frames=2,openRoots=1,unreadable=1)
+        for step,hint in [('management','最近视频'),('recentLabels','最近视频'),
+                          ('recentCards','最近视频'),('multipleLists','列表'),('frameUnavailable','内嵌页')]:
+            with self.subTest(step=step):
+                j=self.begin()
+                delay=0
+                for _ in range(44):
+                    j.accept(self.d,dict(status='loading',step=step,diag=counts))
+                    delay+=j.state()['delay']
+                self.assertFalse(j.finished)
+                self.assertGreaterEqual(delay,120000)
+                self.assertIn(hint,j.reason)
+                self.assertEqual(j.view()['diag'],counts)
+                self.assertEqual(j.view()['diagStep'],step)
+                j.accept(self.d,dict(status='loading',step=step))
+                self.assertEqual(j.status,PARTIAL)
+                self.assertIn(hint,j.reason)
+                self.assertEqual(j.view()['diag'],counts)
+                self.assertIsNone(j.total)
+        self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_diagnostics_are_counts_only_scoped_to_unresolved_creator_job(self):
+        j=self.begin('choose')
+        raw=dict(recent=True,articles='1',dates=2.5,frames=-1,openRoots=2,cards=0,
+                 unreadable=10**14,href='private-link',title='private-title',nested={'item':1})
+        j.accept(self.d,dict(status='loading',step='private-data',diag=raw))
+        self.assertEqual(j.view()['diag'],dict(openRoots=2,cards=0))
+        self.assertNotIn('private',json.dumps(j.view()))
+        self.assertNotIn('diag',j.state())
+        for malformed in ('private-link',[],{'cards':False},None):
+            j.accept(self.d,dict(status='loading',step=[],diag=malformed))
+            self.assertNotIn('private',json.dumps(j.view()))
+        j.accept(self.d,dict(status='loading',step='management',diag=dict(cards=2)))
+        self.catalog(j,[dict(NEW,source='recent')])
+        self.assertNotIn('diag',j.view())
+        j.pick(j.notes[0]['slot'])
+        j.accept(self.d,dict(status='awaitWork',step='manual'))
+        self.assertEqual(j.view()['diagStep'],'manual')
+        self.assertEqual(j.view()['diag'],dict(cards=2))
+        j.accept(self.d,dict(status='bound',item=NEW['item']))
+        self.finish(j)
+        self.assertNotIn('diag',j.view())
+        j=self.begin()
+        self.assertNotIn('diag',j.view())
+        j.accept(self.d,dict(status='loading',step='management',diag=dict(dates=8)))
+        self.d.call('web.stop',dict(key=j.key))
+        self.assertNotIn('diag',j.view())
+        x=self.begin(platform='xhs')
+        x.accept(self.d,dict(status='loading',step='management',diag=dict(dates=8)))
+        self.assertNotIn('diag',x.view())
+
     def test_versions_and_permissions(self):
-        for version in (0,1,2):
+        for version in (0,1,2,3):
             j=self.begin()
             secret='offline-test'
             b=Bridge(j,secret)
@@ -242,8 +294,8 @@ class ChannelsTests(unittest.TestCase):
                 body=json.dumps(dict(nonce=nonce,proof=proof,sites=1,creator=2,wxvCreator=version))
                 conn.request('POST',host.path,body,{'Origin':'chrome-extension://'+'a'*32})
                 response=conn.getresponse()
-                self.assertEqual(response.status,200 if version==2 else 409)
-                if version==2:
+                self.assertEqual(response.status,200 if version==3 else 409)
+                if version==3:
                     task=json.loads(json.loads(response.read())['info'])
                     self.assertEqual(task['sites'],{'wxv':'channels.weixin.qq.com'})
                     self.assertTrue(task['spec']['creator'])

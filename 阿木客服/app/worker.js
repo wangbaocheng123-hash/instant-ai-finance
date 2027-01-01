@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:2,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:3,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -124,7 +124,7 @@ async function collect(url,tabId) {
   return readWork(tabId,launch,src.origin,platform,item,{skip:-1,known:task.known||[]},post)
 }
 
-async function readWork(tabId,launch,origin,platform,item,state,post,creator=false){
+async function readWork(tabId,launch,origin,platform,item,state,post,creator=false,bound=null){
   for (;;) {
     await new Promise(ok=>setTimeout(ok,state.delay || 450))
     let data
@@ -135,12 +135,15 @@ async function readWork(tabId,launch,origin,platform,item,state,post,creator=fal
       else if(tab.status==='loading' || tab.url===launch) data={status:'loading'}
       else if(!tab.url)data={status:'login'}
       else if(new URL(tab.url).origin!==origin)data={status:'other'}
+      else if(bound&&tab.url!==bound.url)
+        data={status:/\/(?:login|verify|captcha)(?:\/|$)/.test(new URL(tab.url).pathname)?'login':'other'}
       else if(creator&&platform==='xhs'&&tabLink('xhs',new URL(tab.url))!==origin+'/explore/'+item)
         data={status:/^\/(?:login|verify|captcha)(?:\/|$)/.test(new URL(tab.url).pathname)?'login':'other'}
       else {
-        const spec=creator&&platform==='wxv'?{item,platform,creator:true}:{item,platform}
+        const spec=creator&&platform==='wxv'?{item,platform,creator:true,expectedTitle:bound?.title,requireTitle:bound?.requireTitle}:{item,platform}
         const [reply]=await chrome.scripting.executeScript({target:{tabId},func:amuScan,args:[spec,state]})
         data=reply.result || {status:'error'}
+        if(bound&&(await chrome.tabs.get(tabId)).url!==bound.url)data={status:'other'}
       }
     } catch {
       try { await chrome.tabs.get(tabId); data={status:'retry'} }
@@ -154,26 +157,70 @@ async function readWork(tabId,launch,origin,platform,item,state,post,creator=fal
 }
 
 function amuWxvCatalog(state={}){
-  const page=new URL(location.href), origin='https://channels.weixin.qq.com'
-  const result=(status,step)=>({status,step})
-  if(page.origin!==origin||page.username||page.password)return result('wrongPage','domain')
-  const visible=e=>{
-    if(!e?.isConnected||!e.getClientRects().length||e.closest('[hidden],[aria-hidden="true"],[inert]'))return false
-    const css=getComputedStyle(e)
-    return css.visibility!=='hidden'&&css.display!=='none'&&css.opacity!=='0'
+  const topPage=new URL(location.href),origin='https://channels.weixin.qq.com'
+  const diag={recent:0,articles:0,dates:0,cards:0,frames:0,openRoots:0,unreadable:0}
+  const result=(status,step)=>['loading','uncertain','noCards'].includes(status)?{status,step,diag}:{status,step}
+  const own=u=>u.origin===origin&&!u.username&&!u.password
+  const creator=u=>/^\/platform(?:\/(?:home|index|(?:post|content|video|feed|work|comment|manage)(?:\/(?:detail|comments?|list|manage|published|post|video|index|\d+)){0,2}))?\/?$/.test(u.pathname)&&
+    ![...u.searchParams.keys()].some(k=>/^action$/i.test(k))
+  const auth=u=>/\/(?:login|captcha|verify)(\/|$)/i.test(u.pathname)
+  if(!own(topPage))return result('wrongPage','domain')
+  if(auth(topPage))return result('login','login')
+  if(topPage.pathname!=='/'&&!creator(topPage))return result('wrongPage','creator')
+  const style=e=>e.ownerDocument.defaultView.getComputedStyle(e)
+  const rendered=new WeakMap()
+  const shown=e=>{
+    if(!e)return true
+    if(!rendered.has(e)){
+      const css=style(e)
+      rendered.set(e,css.visibility!=='hidden'&&css.display!=='none'&&css.opacity!=='0'&&
+        css.contentVisibility!=='hidden'&&shown(e.parentElement))
+    }
+    return rendered.get(e)
   }
+  const visible=e=>e?.isConnected&&e.getClientRects().length&&!e.closest('[hidden],[aria-hidden="true"],[inert]')&&shown(e)
   const all=(p,s)=>Array.from(p.querySelectorAll(s)).filter(visible)
-  const text=e=>(e?.innerText||'').replace(/\s+/g,' ').trim()
+  const text=e=>(e?.innerText??e?.textContent??'').replace(/\s+/g,' ').trim()
   const compact=e=>text(e).replace(/\s/g,'')
   const first=(p,s)=>all(p,s)[0]
-  const gates=all(document,'[role=dialog],[role=alert],.weui-dialog,.login-panel,.login-box,.tips,.empty,.error-page,.permission-tips,.verify-box')
-  if(/\/(login|captcha|verify)(\/|$)/i.test(page.pathname)||
-     first(document,'.login-container,.login-mask,.login-dialog,.login-qrcode,.scan-login,#captcha_container,.verify-mask,iframe[src*="captcha"]')||
-     gates.some(e=>/登录|扫码|安全验证|滑块|验证码|安全检查/.test(text(e))))return result('login','login')
-  if(gates.some(e=>/访问受限|暂时无法访问|操作频繁|没有权限|无权访问|权限不足|账号异常|帐号异常|访问异常|无权限|限制访问/.test(text(e))))
-    return result('restricted','restricted')
-  if((page.pathname!=='/'&&!/^\/platform(?:\/|$)/.test(page.pathname))||/\/(?:create|edit|upload|delete|publish)(?:\/|$)/i.test(page.pathname))return result('wrongPage','creator')
-  if(first(document,'[aria-busy=true],.loading-mask,.weui-loading-mask,.el-loading-mask'))return result('loading','listBusy')
+  // Each visible creator document or open component is a separate list.
+  // Never inspect a foreign frame, load a URL from it or merge its counters.
+  const surfaces=[{root:document,page:topPage}]
+  let busy=false
+  for(const {root,page} of surfaces){
+    if(surfaces.length>48)return result('uncertain','multipleLists')
+    const gates=all(root,'[role=dialog],[role=alert],.weui-dialog,.login-panel,.login-box,.tips,.empty,.error-page,.permission-tips,.verify-box')
+    if(first(root,'.login-container,.login-mask,.login-dialog,.login-qrcode,.scan-login,#captcha_container,.verify-mask,iframe[src*="captcha"]')||
+       gates.some(e=>/登录|扫码|安全验证|滑块|验证码|安全检查/.test(text(e))))return result('login','login')
+    if(gates.some(e=>/访问受限|暂时无法访问|操作频繁|没有权限|无权访问|权限不足|账号异常|帐号异常|访问异常|无权限|限制访问/.test(text(e))))
+      return result('restricted','restricted')
+    if(first(root,'[aria-busy=true],.loading-mask,.weui-loading-mask,.el-loading-mask'))busy=true
+    for(const el of root.querySelectorAll('*')){
+      if(el.shadowRoot&&visible(el)){
+        surfaces.push({root:el.shadowRoot,page})
+        diag.openRoots++
+      }
+      if(el.localName!=='iframe'||!visible(el))continue
+      diag.frames++
+      try{
+        if(!el.getAttribute('src')||el.hasAttribute('srcdoc')||el.hasAttribute('sandbox')){diag.unreadable++;continue}
+        const src=new URL(el.src)
+        if(own(src)&&auth(src))return result('login','login')
+        if(!own(src)||!creator(src)){diag.unreadable++;continue}
+        const child=el.contentDocument
+        if(child){
+          const url=new URL(child.location.href)
+          if(own(url)&&auth(url))return result('login','login')
+          if(own(url)&&creator(url)){
+            surfaces.push({root:child,page:url})
+            continue
+          }
+        }
+      }catch{}
+      diag.unreadable++
+    }
+  }
+  if(busy)return result('loading','listBusy')
   const rowSel='table tbody tr,[role=row],.feed-item,.feed_item,.feedItem,.feed-list-item,.post-item,.post-list-item,.video-item,.video-card,.work-item,.work-card,.content-list-item,[data-role="feed-item"],[data-role="work-item"],[data-role="video-item"]'
   const bad='input,textarea,form,[form],[contenteditable=true],[disabled],[aria-disabled=true],button[type=submit],button[type=reset],.delete,.edit,.publish,.reply,.like'
   const danger=/编辑|删除|撤回|撤销|下架|发表作品|发布作品|发表视频|发布视频|发表评论|发布评论|回复|点赞|设为|取消|分享|推广|置顶|提交|发送|新建|上传|写评论/
@@ -194,20 +241,76 @@ function amuWxvCatalog(state={}){
     if(!permitted(e,nav))return false
     e.scrollIntoView({block:'center',behavior:'instant'})
     const r=e.getBoundingClientRect()
-    const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
-    if(!hit||!e.contains(hit)||hit.closest(bad)||!permitted(e,nav))return false
+    let target=e,x=r.left+r.width/2,y=r.top+r.height/2
+    // A drawer or login overlay can cover a frame or a component from
+    // outside. Check the hit at every boundary before a read-only click.
+    while(target){
+      const parent=target.getRootNode()
+      const hit=parent.elementFromPoint?.(x,y)
+      if(!hit||!target.contains(hit)||hit.closest(bad))return false
+      if(parent.host){target=parent.host;continue}
+      target=parent.defaultView?.frameElement
+      if(target){
+        const box=target.getBoundingClientRect()
+        x+=box.left+target.clientLeft
+        y+=box.top+target.clientTop
+      }
+    }
+    if(!permitted(e,nav)||typeof e.click!=='function')return false
     e.click()
     return true
   }
-  const navs=all(document,'a[href],[role=tab],[role=menuitem],.tab-item,.weui-desktop-tab__nav__item,.menu-item,.el-tabs__item,.ant-tabs-tab,.weui-desktop-menu__name')
-    .filter(e=>!e.closest(rowSel)&&!e.closest('[role=dialog]'))
   const selected=e=>!!e.closest('.active,.selected,.is-active,.tab-active,.current,.ant-tabs-tab-active,.weui-desktop-tab__nav__item_current,[aria-selected=true],[aria-current=page]')
   const published=/^已(?:发布|发表|公开)(?:[（(]?[\d,]+[)）]?)?$/
+  const management=/^(?:作品|内容|视频)管理$/
+  const heading='h1,h2,h3,.page-title,.list-title'
+  const tabSel='button,a,[role=tab],.tab-item,li'
+  const recentLabel=/^最近(视频|图文)(?:[（(]?[\d,]+[）)]?)?$/
+  const homePath=/^\/(?:platform(?:\/(?:home|index))?\/?)?$/
+  const titleSel='.video-title,.feed-title,.feed-desc,.feed_desc,.feed-description,.video-desc,.video-name,.post-title,.post-desc,.work-title,.content-title,[data-role=title],.title,.desc,.description'
+  const describe=({root,page})=>{
+    const navs=all(root,'a[href],[role=tab],[role=menuitem],.tab-item,.weui-desktop-tab__nav__item,.menu-item,.el-tabs__item,.ant-tabs-tab,.weui-desktop-menu__name,nav button,[role=navigation] button,[role=menu] button,aside button')
+      .filter(e=>!e.closest(rowSel+',article,form,[role=dialog],.comment-list'))
+    const tabs=navs.filter(e=>published.test(compact(e)))
+    const headers=all(root,heading).map(compact)
+    const active=tabs.some(selected)||headers.some(s=>/^已(?:发布|发表)(?:的)?(?:视频|作品)$/.test(s))
+    const managed=active||navs.some(e=>selected(e)&&management.test(compact(e)))||
+      headers.some(s=>/^(?:作品|内容|视频)(?:管理|列表)$/.test(s))||
+      /^\/platform\/(?:post|feed|video|content|work)\/(?:list|manage|published)\/?$/.test(page.pathname)&&
+        !!first(root,rowSel+',.no-data,.empty-tip,[data-role=empty]')
+    const recent=[],articles=[]
+    if(homePath.test(page.pathname)){
+      // Prefer semantic tab controls. Do not treat a work with the same
+      // title as a tab, or promote a whole section wrapped in a list item.
+      const labels=Array.from(root.querySelectorAll('*')).filter(e=>
+        recentLabel.test((e.textContent||'').replace(/\s/g,''))&&visible(e)&&
+        !e.closest(rowSel+',form,[role=dialog],.comment-list,[role=tabpanel]')&&recentLabel.test(compact(e)))
+      for(const label of labels){
+        if(labels.some(e=>e!==label&&label.contains(e)))continue
+        const control=label.closest(tabSel)
+        const tab=control&&recentLabel.test(compact(control))?control:label
+        if(!tab.matches('button,[role=tab],.tab-item')&&!tab.closest('header,nav,[role=tablist]')&&
+           tab.closest('article,aside,.work-title,.video-title,.feed-title,[data-role=title]'))continue
+        const group=compact(tab).startsWith('最近视频')?recent:articles
+        if(!group.includes(tab))group.push(tab)
+      }
+    }
+    diag.recent+=recent.length
+    diag.articles+=articles.length
+    const rank=recent.length||managed||tabs.length?2:navs.some(e=>management.test(compact(e)))?1:0
+    return {root,page,navs,tabs,active,managed,recent,articles,rank}
+  }
+  const candidates=surfaces.map(describe)
+  const best=Math.max(...candidates.map(s=>s.rank))
+  const choices=candidates.filter(s=>s.rank===best)
+  if(!best)return result('loading',diag.unreadable?'frameUnavailable':diag.articles?'recentLabels':'management')
+  if(choices.length!==1)return result('loading','multipleLists')
+  const {root,page,navs,tabs,active,managed,recent,articles}=choices[0]
   const navigate=(choices,marker)=>{
     if(state.open)return result('changed','sectionChanged')
     if(state.navigation?.includes(marker))return result('loading',marker)
     const choicesSafe=choices.filter(e=>permitted(e,true))
-    if(choicesSafe.length===1&&click(choicesSafe[0],true))return {status:'loading',step:marker,navigation:marker}
+    if(choicesSafe.length===1&&click(choicesSafe[0],true))return {status:'loading',step:marker,navigation:marker,diag}
     return result('uncertain','navigation')
   }
   const stamp=value=>{
@@ -220,22 +323,36 @@ function amuWxvCatalog(state={}){
   // The creator home has its own published-video list, separate from
   // management, the account-wide daily totals and the neighbouring posts tab.
   const clockSel='.publish-time,.post-time,.publish_time,.published-at,.feed-publish-time,[data-role=publish-time],time,.date,.time'
-  const titleSel='.video-title,.feed-title,.feed-desc,.feed_desc,.feed-description,.video-desc,.video-name,.post-title,.post-desc,.work-title,.content-title,[data-role=title],.title,.desc,.description'
   const homeCards=()=>{
-    if(!/^\/platform\/?$/.test(page.pathname))return null
-    const labels=all(document,'span,div,p,li,a,button,h2,h3,h4,[role=tab]').filter(e=>
-      !e.closest(rowSel+',form,[role=dialog],nav,aside')&&/^最近(?:视频|图文)$/.test(compact(e)))
-    const leaves=labels.filter(e=>!labels.some(o=>o!==e&&e.contains(o)))
-    const video=leaves.filter(e=>compact(e)==='最近视频'),post=leaves.filter(e=>compact(e)==='最近图文')
-    if(video.length!==1||post.length>1)return null
-    const tab=e=>e.closest('button,a,[role=tab],.tab-item,li')||e
-    const current=tab(video[0]),other=post.length?tab(post[0]):null
-    if(compact(current)!=='最近视频'||!other&&!selected(current)&&!current.matches('h2,h3,h4'))return null
+    if(!recent.length)return null
+    const prefer=group=>{
+      const tabs=group.filter(e=>e.matches('[role=tab],button,.tab-item')||e.closest('[role=tablist],header,nav'))
+      return tabs.length?tabs:group
+    }
+    const video=prefer(recent),post=prefer(articles)
+    if(video.length!==1||post.length>1)return {pause:result('loading','recentLabels')}
+    const current=video[0],other=post[0]
     const marked=e=>e&&(selected(e)||[e,e.parentElement].some(n=>n&&
       [...n.classList].some(c=>/(?:^|[-_])(?:active|selected|current)$/i.test(c))))
+    if(!other&&!marked(current)&&!current.matches('h2,h3,h4'))return {pause:result('loading','recentLabels')}
     const switched=state.navigation?.includes('recent')
-    if(marked(post[0])||current.getAttribute('aria-selected')==='false'||other&&!marked(video[0])&&!switched)
+    if(marked(other)||current.getAttribute('aria-selected')==='false'||other&&!marked(current)&&!switched){
+      const bar=current.closest('header,nav,[role=tablist]')
+      if(!current.matches('button,a,[role=tab],.tab-item')&&!(bar&&other&&bar.contains(other)))
+        return {pause:result('loading','recentLabels')}
       return {pause:navigate([current],'recent')}
+    }
+    // Stay within the selected panel even when it contains no cards yet.
+    // In particular, dates from a neighbouring recommendation feed or
+    // the articles tab must not become candidates for "latest video".
+    const pending={pause:result('loading','recentCards')}
+    const group=current.closest('section,article,main,[role=region]')||root
+    const controls=current.getAttribute('aria-controls')
+    const panels=all(group,'[role=tabpanel]')
+    const linked=panels.filter(p=>current.id&&p.getAttribute('aria-labelledby')===current.id)
+    const panel=controls?root.getElementById(controls):linked.length===1?linked[0]:null
+    if(controls&&(!visible(panel)||!group.contains(panel))||panels.length&&!panel)return pending
+    const area=panel||group
     // Limit extraction to a single block containing the tab and its cards.
     // Site builds may use generated class names. Locate the date line first,
     // then the nearest one-work ancestor with a title and media or metrics.
@@ -245,14 +362,19 @@ function amuWxvCatalog(state={}){
     const within=(node,elements)=>elements.filter(e=>node.contains(e))
     const after=(a,b)=>!!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING)
     const clockLike=e=>dates.test(text(e))||e.matches(clockSel)&&!/^\d{1,2}:\d\d(?::\d\d)?$/.test(compact(e))
-    const candidates=all(document,fields).filter(e=>after(current,e)&&!e.contains(current)&&
-      !e.closest('nav,aside,form,[role=dialog],[role=tabpanel][aria-hidden=true]')&&clockLike(e))
+    const candidates=all(area,fields).filter(e=>(panel||after(current,e))&&!e.contains(current)&&
+      !e.closest('aside,form,[role=dialog],[role=tabpanel][aria-hidden=true]')&&clockLike(e))
     const exact=candidates.filter(e=>stamp(text(e)))
     const clocks=candidates.filter(e=>!exact.some(o=>o!==e&&o.contains(e)&&!stamp(text(e)))&&
       !candidates.some(o=>o!==e&&e.contains(o)&&(exact.includes(o)||!exact.includes(e))))
-    let section=current.parentElement
-    while(section&&((other&&!section.contains(other))||!within(section,clocks).length))section=section.parentElement
-    if(!section||section===document.documentElement)return {pause:result('loading','recentCards')}
+    diag.dates=clocks.length
+    if(!clocks.length)return pending
+    let section=panel||current.parentElement
+    if(!panel){
+      while(section&&section!==group&&((other&&!section.contains(other))||!within(section,clocks).length))section=section.parentElement
+      if(!section&&root.host)section=root
+      if(!section||section===root.documentElement||section===root.body||other&&!section.contains(other))return pending
+    }
     const items=new Map()
     let missing=false
     for(const clock of within(section,clocks)){
@@ -282,18 +404,15 @@ function amuWxvCatalog(state={}){
           (node.matches(rowSel)||node.tagName===row.tagName&&first(node,cardMedia)))missing=true
       }
     }
+    diag.cards=items.size
     if(!items.size)return {pause:result('loading','recentCards')}
     return {items,missing,section}
   }
   const home=homeCards()
   if(home?.pause)return home.pause
-  const tabs=navs.filter(e=>published.test(compact(e)))
-  const active=tabs.some(selected)||all(document,'h1,h2,h3,.page-title').some(e=>/^已(?:发布|发表)(?:的)?(?:视频|作品)$/.test(compact(e)))
-  const possible=all(document,rowSel).filter(e=>!e.closest('thead')&&!e.querySelector('th,[role=columnheader]'))
+  const possible=home?[]:all(root,rowSel).filter(e=>!e.closest('thead')&&!e.querySelector('th,[role=columnheader]'))
   const list=home?[...home.items.keys()]:possible.filter(e=>!possible.some(o=>o!==e&&o.contains(e)))
-  const managed=active||navs.some(e=>selected(e)&&/^(?:作品|内容|视频)管理$/.test(compact(e)))||
-    all(document,'h1,h2,h3,.page-title,.list-title').some(e=>/^(?:作品|内容|视频)(?:管理|列表)$/.test(compact(e)))||
-    /^\/platform\/(?:post|feed|video|content|work)\/(?:list|manage|published)\/?$/.test(page.pathname)
+  if(!home)diag.cards=list.length
   if(!home&&!active&&tabs.length)return navigate(tabs,'published')
   if(!home&&(!managed||(!active&&!list.length))){
     for(const name of ['作品管理','视频管理','内容管理']){
@@ -303,7 +422,7 @@ function amuWxvCatalog(state={}){
     if(!managed)return result('loading','management')
   }
   if(!list.length){
-    if(all(document,'.empty,.empty-tip,.no-data,[data-role=empty]').some(e=>/暂无(?:视频|作品|内容|数据)|还没有(?:发表|发布)/.test(text(e))))
+    if(all(root,'.empty,.empty-tip,.no-data,[data-role=empty]').some(e=>/暂无(?:视频|作品|内容|数据)|还没有(?:发表|发布)/.test(text(e))))
       return result('empty','empty')
     return result('loading','cards')
   }
@@ -322,7 +441,7 @@ function amuWxvCatalog(state={}){
       if(Array.from(e.children).filter(n=>visible(n)&&/\d/.test(text(n))).length>1)continue
       const names=[e.getAttribute('aria-label'),e.title].filter(Boolean).map(s=>s.replace(/\s/g,''))
       const icons=Array.from(e.querySelectorAll('svg,use,i,img,span')).filter(icon=>
-        !icon.closest('[hidden]')&&getComputedStyle(icon).display!=='none')
+        !icon.closest('[hidden]')&&style(icon).display!=='none')
       const kind=n=>['class','data-role','href','xlink:href'].some(k=>token.test(n.getAttribute(k)||''))
       const semantic=kind(e)||names.some(s=>label.test(s))||label.test(v)||
         icons.some(i=>kind(i)||['aria-label','title','alt'].some(k=>label.test(i.getAttribute(k)||'')))
@@ -335,7 +454,7 @@ function amuWxvCatalog(state={}){
       numbers.add(Number(value.replace(/,/g,'')))
       if(!row.contains(el)||!permitted(el)||el.closest('[form],.share,.forward,.send,.submit')||
         !/^(?:[\d,]+|(?:查看)?(?:全部)?评论(?:数|量)?[:：]?[（(]?[\d,]+[）)]?)$/.test(compact(el)))continue
-      if(!el.matches(op)&&getComputedStyle(el).cursor!=='pointer'&&!el.matches('.comment-count,[data-role=comments]'))continue
+      if(!el.matches(op)&&style(el).cursor!=='pointer'&&!el.matches('.comment-count,[data-role=comments]'))continue
       controls.add(el)
     }
     const buttons=[...controls].filter(e=>![...controls].some(o=>o!==e&&e.contains(o)))
@@ -364,6 +483,7 @@ function amuWxvCatalog(state={}){
     const clock=card?.clock||column(/^(?:发表|发布)时间$/)||first(row,clockSel)
     if(!card&&!active&&!badges.some(t=>published.test(t))&&!/^(?:发布|发表)于/.test(text(clock))){incomplete=true;continue}
     const publishedAt=stamp(text(clock))
+    if(!home&&publishedAt)diag.dates++
     if(!title||title.length>300||titleEl.querySelector('button,form')||titleEl.closest('button,form')){incomplete=true;continue}
     const ids=new Set(),fields=new Set()
     for(const node of [row,...all(row,'[data-object-id],[data-feed-id]')]){
@@ -425,7 +545,7 @@ function amuWxvCatalog(state={}){
     if(!button||!click(button))return home?result('opening','manual'):result('noDetail','noDetail')
     return result('opening','detail')
   }
-  const scope=home?.section||document
+  const scope=home?.section||root
   const pages=all(scope,'.pagination,.ant-pagination,.el-pagination,.weui-desktop-pagination,[aria-label*="分页"]')
   const isFirst=pages.every(p=>{
     const v=first(p,'.active,.current,.is-active,.ant-pagination-item-active,[aria-current=page],.weui-desktop-pagination__num')
@@ -437,7 +557,7 @@ function amuWxvCatalog(state={}){
   const ordinary=records.filter(r=>!r.pin)
   const newest=notes.map(n=>n.published).sort().reverse()
   const checks={
-    first:isFirst&&!page.hash&&[...page.searchParams].every(([k,v])=>/^(page|pageNo|pageNum|pageIndex)$/.test(k)&&v==='1'),
+    first:isFirst&&[page,topPage].every(u=>!u.hash&&[...u.searchParams].every(([k,v])=>/^(page|pageNo|pageNum|pageIndex)$/.test(k)&&v==='1')),
     unfiltered:noFilter,
     sort:sort.every(s=>/^(默认排序|最新(?:发布|发表)?|按?(?:发布|发表)时间(?:倒序|降序|从新到旧|↓|descending)?)$/.test(s)),
     ordered:ordinary.every((r,i)=>!i||ordinary[i-1].note.published>=r.note.published),
@@ -446,7 +566,7 @@ function amuWxvCatalog(state={}){
     dated:notes.every(n=>!!n.published),
     evidence:ordinary.length>=2||sort.some(s=>/最新|降序|倒序|descending|从新到旧|↓/.test(s))||(!pages.length&&notes.length===1&&!records[0].pin)
   }
-  return {status:'catalog',notes,checks,canLatest:Object.values(checks).every(Boolean)}
+  return {status:'catalog',notes,checks,diag,canLatest:Object.values(checks).every(Boolean)}
 }
 // END_AMU_WXV_CATALOG
 
@@ -455,7 +575,7 @@ function amuWxvCatalog(state={}){
 async function collectWxv(tabId,launch,post){
   const origin='https://channels.weixin.qq.com'
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
-  const send=(status,step)=>post({status,step})
+  const send=(status,step,diag)=>post({status,step,diag})
   const tab=async id=>{try{return await chrome.tabs.get(id)}catch{return null}}
   const inject=async(id,func,...args)=>(await chrome.scripting.executeScript({target:{tabId:id},func,args}))[0]?.result
   const safe=url=>{
@@ -485,7 +605,7 @@ async function collectWxv(tabId,launch,post){
       if(result?.navigation)navigation.add(result.navigation)
       if(result?.status==='login')navigation.clear()
       last=''
-      const ack=await send(result?.status||'error',result?.step)
+      const ack=await send(result?.status||'error',result?.step,result?.diag)
       if(ack.done)return
       delay=ack.delay||650
       continue
@@ -493,7 +613,7 @@ async function collectWxv(tabId,launch,post){
     // No share tokens, tracking fields, signed URLs or page HTML on the bridge.
     const notes=result.notes.map(({item,title,published,source,commentCount})=>({item,title,published,source,commentCount}))
     const stamp=JSON.stringify([result.notes.map(({commentCount,...work})=>work),result.canLatest,t.url])
-    const ack=await post({status:'catalog',notes,canLatest:result.canLatest,checks:result.checks})
+    const ack=await post({status:'catalog',notes,canLatest:result.canLatest,checks:result.checks,diag:result.diag})
     if(ack.done)return
     delay=ack.delay||450
     if(!Number.isInteger(ack.noteIndex)||ack.noteIndex<0){last=stamp;continue}
@@ -552,7 +672,7 @@ async function collectWxv(tabId,launch,post){
         if((await tab(reader))?.url!==t.url)return send('changed')
         const ack=await post({status:'bound',item,title:selected.title,link})
         if(ack.done)return
-        return readWork(reader,'',origin,'wxv',item,ack,post,true)
+        return readWork(reader,'',origin,'wxv',item,ack,post,true,{url:t.url,title:selected.title,requireTitle:!selected.item})
       }
       if(status==='other')return send('mismatch')
       if(status==='unbound'){status='awaitWork';step='unbound'}

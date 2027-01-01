@@ -35,6 +35,8 @@ const dashboard=mode=>'<section>昨日数据<div>新增评论<span>56</span></di
 async function run(mode){
   let location=address,html='',child=null,granted=!['allow','deny'].includes(mode),round=0
   const recent=mode.startsWith('recent')
+  const automatic=recent&&!['recentManual','recentWrong'].includes(mode)
+  const framed=mode==='recentFrame',component=mode==='recentComponent'
   const actions=[],moves=[],posted=[]
   const chrome={
     runtime:{getURL:()=>access,getManifest:()=>({optional_host_permissions:[site+'/*']}),onMessage:{addListener(){}}},
@@ -46,7 +48,7 @@ async function run(mode){
         assert.equal(n,1)
         location=url;moves.push(url)
         if(url===home)html=mode==='login'?'<div class="login-mask">请登录</div>':mode==='blocked'?'<div role="alert">访问受限</div>':
-          recent?dashboard(mode):'<a href="/platform/post/list">作品管理</a>'
+          recent?dashboard(automatic?'recent':mode):'<a href="/platform/post/list">作品管理</a>'
         else if(url===target)html=comments
         else assert.equal(url,access+'?sites=wxv')
       }
@@ -55,13 +57,30 @@ async function run(mode){
     scripting:{executeScript:async({target:where,func,args})=>{
       assert.ok(granted)
       const {window:w}=new JSDOM(where.tabId===2?comments:html,{url:where.tabId===2?child:location,runScripts:'outside-only'})
-      const proto=w.HTMLElement.prototype
+      let inner=w.document
+      if(framed||component){
+        const top=w.document
+        top.body.innerHTML=framed?'<iframe src="/platform/home"></iframe>':'<div id="widget"></div>'
+        const host=top.body.firstElementChild
+        top.elementFromPoint=()=>host
+        w.HTMLElement.prototype.getClientRects=()=>[{}]
+        if(framed){
+          inner=host.contentDocument
+          inner.open()
+          inner.write('<body>'+html+'</body>')
+          inner.close()
+        }else{
+          inner=host.attachShadow({mode:'open'})
+          inner.innerHTML=html
+        }
+      }
+      const proto=(inner.defaultView||w).HTMLElement.prototype
       Object.defineProperty(proto,'innerText',{get(){return this.textContent}})
       proto.getClientRects=()=>[{}]
       let center
       proto.scrollIntoView=function(){center=this}
-      w.document.elementFromPoint=()=>center
-      w.document.addEventListener('click',ev=>{
+      inner.elementFromPoint=()=>center
+      inner.addEventListener('click',ev=>{
         ev.preventDefault()
         const label=ev.target.textContent
         actions.push(label)
@@ -82,7 +101,7 @@ async function run(mode){
       const p=JSON.parse(options.body)
       const ack=v=>({ok:true,json:()=>v})
       if(p.nonce){
-        assert.equal(p.wxvCreator,2)
+        assert.equal(p.wxvCreator,3)
         const info=JSON.stringify({spec,sites:{wxv:host},known:[],session:'testing'})
         return ack({info,proof:await ctx.sign(p.nonce+':'+info)})
       }
@@ -98,7 +117,8 @@ async function run(mode){
           assert.equal(p.notes[0].item,'')
           assert.equal(p.notes[0].published,'2026-12-20 15:21')
           assert.equal(p.notes[0].source,'recent')
-          assert.equal(p.notes[0].commentCount,mode==='recent'?2:undefined)
+          assert.deepEqual(p.diag,{recent:1,articles:1,dates:2,cards:2,frames:+framed,openRoots:+component,unreadable:0})
+          assert.equal(p.notes[0].commentCount,automatic?2:undefined)
           assert.equal(p.notes[1].commentCount,12)
           return ack(++round===1?{noteIndex:-1}:{noteIndex:0,note:p.notes[0]})
         }
@@ -117,6 +137,8 @@ async function run(mode){
       if(p.status==='bound'){
         assert.equal(p.item,id)
         if(mode==='switch')html=panel('555')
+        if(mode==='recentSwitch')html=panel(id).replace('新作品','其他作品')
+        if(mode==='recentURL')location=list
         return ack({known:['k1'],skip:-2})
       }
       return ack({done:true})
@@ -126,14 +148,14 @@ async function run(mode){
   assert.doesNotMatch(JSON.stringify(posted),/private=|\/platform\/post|\/platform\?/)
   if(recent){
     assert.deepEqual(moves,[home])
-    assert.deepEqual(actions,mode==='recent'?['2']:[])
+    assert.deepEqual(actions,automatic?['2']:[])
     assert.equal(round,2)
-    assert.equal(posted.some(p=>p.status==='awaitWork'&&p.step==='manual'),mode!=='recent')
+    assert.equal(posted.some(p=>p.status==='awaitWork'&&p.step==='manual'),!automatic)
   }else assert.ok(actions.every(x=>x==='作品管理'||x==='查看评论'))
   return {actions,posted,moves,last:posted.at(-1)}
 }
 async function main(){
-  for(const mode of ['allow','direct','field','drawer','child','noId','recent','recentManual']){
+  for(const mode of ['allow','direct','field','drawer','child','noId','recent','recentManual','recentFrame','recentComponent']){
     const {moves,last,actions}=await run(mode)
     assert.equal(last.status,'reading',mode)
     assert.equal(last.item,id)
@@ -146,7 +168,7 @@ async function main(){
       assert.deepEqual(moves,[home,target])
     }else assert.deepEqual(actions,['作品管理','查看评论'])
   }
-  const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other',recentWrong:'mismatch'}
+  const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other',recentWrong:'mismatch',recentSwitch:'other',recentURL:'other'}
   for(const [mode,status] of Object.entries(failures)){
     const {last,posted}=await run(mode)
     assert.equal(last.status,status,mode)

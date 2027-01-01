@@ -201,7 +201,26 @@ async function run(){
  assert.equal(doc.querySelector('#noteLinks').open,false)
  assert.equal(doc.querySelector('#notePanel [data-act=noteLatest]').disabled,false)
  assert.doesNotMatch(doc.querySelector('#webJobs').textContent,/跨平台|另一平台/)
+ // Diagnostics must stay scoped to this job, visible across progress updates,
+ // and copy only explicit numeric counts after the user's click.
+ const diagnostic=()=>doc.querySelector('#webJobs details[data-wxv]')
+ assert.equal(diagnostic(),null)
+ pollJobs=[pollJobs[0],{...pollJobs[1],title:'模拟标题',finished:false,status:'等待列表',reason:'请在本页点击最近视频',
+  diagStep:'management',diag:{recent:1,articles:'2',dates:4,cards:0,frames:-1,openRoots:true,unreadable:3.5,url:'模拟私有链接'}}]
+ await desk.webPoll()
+ assert.ok(diagnostic())
+ diagnostic().open=true
+ pollJobs=[pollJobs[0],{...pollJobs[1],finished:true,status:'需核对',reason:'未找到作品管理入口',diagStep:'frameUnavailable'}]
+ await desk.webPoll()
+ assert.ok(diagnostic().open)
+ assert.match(doc.querySelector('#webJobs').textContent,/未找到作品管理入口/)
+ assert.doesNotMatch(diagnostic().textContent,/模拟|图文标签|开放组件|可见内嵌页|不可读内嵌页/)
+ assert.equal(clip.length,1)
+ await act('wxvDiag',diagnostic().querySelector('button').dataset.arg)
+ assert.equal(clip[1],'视频号 · 内嵌页不可读　列表诊断　视频标签 1　日期 4　识别作品 0')
  await act('noteList')
+ assert.equal(diagnostic(),null)
+ await assert.rejects(act('wxvDiag','wxv-session'),/任务已变化/)
  assert.equal(requests.at(-1).p.platform,'wxv')
  assert.equal(requests.at(-1).p.mode,'choose')
  assert.match(doc.querySelector('#webBar').textContent,/等待选择作品/)
@@ -246,7 +265,7 @@ async function run(){
  await act('site','all')
  await act('lane','')
  assert.equal(doc.querySelectorAll('#items .entry').length,3)
- assert.equal(clip.length,1)
+ assert.equal(clip.length,2)
  const currentSection=()=>doc.querySelector('#menu [aria-pressed=true]').dataset.arg
  const selectedSite=()=>doc.querySelector('#sites [aria-pressed=true]').dataset.arg
  assert.equal(currentSection(),'comments')

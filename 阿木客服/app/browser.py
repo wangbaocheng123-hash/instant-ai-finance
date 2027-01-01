@@ -990,6 +990,35 @@ class ChannelsJob(CreatorJob):
     noun='作品'
     item_pattern=r'[1-9][0-9]{0,23}'
     issues=WXV_ISSUES
+    list_steps={
+        'management':'正在查找最近视频或作品管理入口',
+        'works':'正在进入内容管理','videos':'正在进入作品管理',
+        'recent':'正在切换到最近视频','recentCards':'正在识别最近视频',
+        'recentLabels':'正在核对最近视频标签','multipleLists':'发现多个作品列表',
+        'frameUnavailable':'暂时无法读取内嵌页面',
+        'published':'正在切换到已发表作品','cards':'正在等待作品列表','listBusy':'正在加载作品列表'}
+    diag_counts=('recent','articles','dates','cards','frames','openRoots','unreadable')
+
+    def __init__(self,engine,mode):
+        super().__init__(engine,mode)
+        self.diag={}
+        self.diag_step=''
+
+    def accept(self,desk,p):
+        if self.finished:return
+        # Keep only the latest structural counts on this job, never the raw
+        # page, frame URLs or arbitrary diagnostic fields from the extension.
+        diag=p.get('diag')
+        if not self.bound and isinstance(diag,dict):
+            self.diag={k:diag[k] for k in self.diag_counts if type(diag.get(k)) is int and 0<=diag[k]<=1000000}
+        super().accept(desk,p)
+
+    def state(self):
+        out=super().state()
+        if not self.bound and self.index<0 and self.idle>=5 and self.paused_at is None:
+            # 40 remaining polls at 3 s give time for a manual tab switch.
+            out['delay']=3000
+        return out
 
     def catalog(self,p):
         super().catalog(p)
@@ -1005,6 +1034,9 @@ class ChannelsJob(CreatorJob):
 
     def view(self):
         out=super().view()
+        if (self.diag and not self.bound and self.reason and
+            (self.status==PARTIAL or (not self.finished and (self.index>=0 or not self.notes)))):
+            out.update(diag=self.diag.copy(),diagStep=self.diag_step)
         if self.index>=0:
             picked=self.notes[self.index]
             if picked.get('source')=='recent':
@@ -1020,20 +1052,29 @@ class ChannelsJob(CreatorJob):
                 self.reason='最近视频卡片显示 %d 条评论，评论区显示 %d 条，数量不一致。请核对两处统计范围和更新时间。'%(count,self.total)
 
     def open_status(self,phase,step):
+        if not isinstance(step,str):step=''
         self.idle+=1
         if self.index<0:
             self.notes,self.pending=[],None
-            stages={'management':'正在查找最近视频或作品管理入口','works':'正在进入内容管理','videos':'正在进入作品管理',
-                    'recent':'正在切换到最近视频','recentCards':'正在识别最近视频',
-                    'published':'正在切换到已发表作品','cards':'正在等待作品列表','listBusy':'正在加载作品列表'}
-            self.status=stages.get(step,'正在进入视频号助手')
-            self.reason='请保持视频号助手打开，等待「最近视频」或已发表作品列表加载。'
+            if step in self.list_steps:self.diag_step=step
+            self.status=self.list_steps.get(step,'正在进入视频号助手')
+            self.reason={
+                'management':'请在刚打开的视频号助手中点「最近视频」，或进入作品管理的已发表列表，识别后自动继续。',
+                'recent':'请在当前视频号助手首页点「最近视频」，切换后自动继续。',
+                'recentLabels':'请点「最近视频」，让视频标题和发布时间同时显示。',
+                'recentCards':'请确认「最近视频」下能看到标题和发布时间。也可在本页进入作品管理。',
+                'multipleLists':'暂时无法确定要读取哪个列表。请在当前页打开作品管理，只保留一个已发表视频列表。',
+                'frameUnavailable':'当前内嵌页不可读。请在同一标签页进入作品管理，打开已发表视频列表。',
+            }.get(step,'请保持视频号助手打开，等待「最近视频」或已发表作品列表加载。')
             if self.idle>=45:
                 if step=='management':reason='未找到「最近视频」或作品管理入口，请核对视频号助手首页后重试。'
-                elif step in ('recent','recentCards'):reason='未能识别「最近视频」列表。请确认当前显示视频、标题和发布时间，或打开作品详情后选择已打开的作品。'
+                elif step in ('recent','recentCards','recentLabels'):reason='未能识别「最近视频」列表。请确认能看到标题和发布时间，或打开作品详情后点「选择已打开的作品」。'
+                elif step=='multipleLists':reason='检测到多个作品列表，无法确认评论归属。请只打开一个已发表视频列表后重试。'
+                elif step=='frameUnavailable':reason='视频号助手的内嵌页不可读。请打开作品独立详情后点「选择已打开的作品」。'
                 else:reason=self.issues['noCards']
                 self.finish(PARTIAL,reason)
         else:
+            self.diag_step=step if step in ('manual','unbound') else 'detail'
             recent=self.notes[self.index].get('source')=='recent'
             self.status='正在核对作品和评论区'
             self.reason='已选中作品。若未自动显示评论，请在视频号助手中打开该作品的评论。'
@@ -1116,7 +1157,7 @@ class Bridge:
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
                                 or (job.platform=='bili' and data.get('biliAuthor')!=1)
-                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=2)
+                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=3)
                                 or (isinstance(job,CreatorJob) and job.platform=='xhs' and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)

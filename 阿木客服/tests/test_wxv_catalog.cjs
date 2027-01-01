@@ -160,5 +160,145 @@ load(section(photo('<a href="/platform/post/detail">测试视频</a>','2026年8�
 const linked=scan()
 assert.equal(scan(pick(linked)).status,'opening')
 assert.equal(clicks.at(-1),'测试视频')
+// Synthetic home with a nested tab bar, similar titles and equal counts.
+// The fourth card must be targeted by its identity, never its counter.
+const titles=['样例甲','样例乙','样例丙','折纸小船（二）','折纸小船']
+const cards=titles.map((title,i)=>photo(title,'2026年08月'+(25-i)+'日 10:00',
+  '<button type="button" data-index="'+i+'" aria-label="评论数">'+[0,22,3,1,1][i]+'</button>')).join('')
+const tabbed=(rows,video='最近视频',posts='最近图文',which='video')=>
+  '<section><nav><button type="button" role="tab" '+(which==='video'?'aria-selected="true"':'')+'>'+video+'</button>'+
+  '<button type="button" role="tab" '+(which==='posts'?'aria-selected="true"':'')+'>'+posts+'</button></nav>'+
+  '<div>'+rows+'</div></section>'
+const listHome=home+'/home'
+const assertRecent=(expected=titles)=>{
+  const c=scan()
+  assert.equal(c.status,'catalog')
+  assert.equal(c.canLatest,true)
+  assert.deepEqual(c.notes.map(n=>n.title),expected)
+  return c
+}
+const bar=tabbed(cards)
+load(bar,home)
+const five=assertRecent()
+assert.deepEqual(five.notes.map(n=>n.commentCount),[0,22,3,1,1])
+const selectedCards=[]
+doc.querySelectorAll('[data-index]').forEach(b=>b.addEventListener('click',()=>selectedCards.push(b.dataset.index)))
+assert.equal(scan(pick(five,3)).status,'opening')
+assert.deepEqual(selectedCards,['3'])
+load(bar.replace('折纸小船（二）','折纸小船（三）'),home)
+assert.equal(scan(pick(five,3)).status,'changed')
+load('<ul><li>'+dashboard+'</li></ul>',home)
+assertRecent(['新样例','旧样例'])
+load(dashboard,listHome)
+assertRecent(['新样例','旧样例'])
+load(tabbed(cards,'最 近 视频 （5）','最近 图文 (2)'),home)
+assertRecent()
+load(section(cards.replace('样例甲','最近图文')),home)
+assertRecent(['最近图文',...titles.slice(1)])
+load('<div hidden>'+bar+'</div>'+dashboard,home)
+assertRecent(['新样例','旧样例'])
+const beforeTab=clicks.length
+load(tabbed('')+'<section><h2>热门推荐</h2>'+cards+'</section>',home)
+assert.equal(scan().step,'recentCards')
+const controlled=tabbed('<div id="video" role="tabpanel"></div><div role="tabpanel" id="articles">'+cards+'</div>')
+  .replace('aria-selected="true"','aria-selected="true" aria-controls="video"')
+load(controlled,home)
+assert.equal(scan().step,'recentCards')
+load(controlled.replace('id="video" role="tabpanel">','id="video" role="tabpanel">'+newest),home)
+assertRecent(['新样例'])
+load('<section><div>最近视频</div><div>最近图文</div></section>',home)
+assert.equal(scan().step,'recentLabels')
+load(fixture+'<div class="badge-root"></div>')
+doc.querySelector('.badge-root').attachShadow({mode:'open'}).innerHTML='<span>标识</span>'
+assert.deepEqual(scan().notes,catalog.notes)
+load('<div style="opacity:0">'+bar+'</div>'+dashboard,home)
+assertRecent(['新样例','旧样例'])
+load(bar+bar,home)
+assert.notEqual(scan().status,'catalog')
+assert.equal(clicks.length,beforeTab)
+load(tabbed(cards,'最近视频','最近图文','posts'),home)
+assert.equal(scan().navigation,'recent')
+assert.notEqual(scan({navigation:['recent']}).status,'catalog')
+assert.deepEqual(clicks.slice(beforeTab),['最近视频'])
+load(tabbed(cards,'最近视频','最近图文',''),listHome)
+assert.equal(scan().navigation,'recent')
+assert.equal(scan({navigation:['recent']}).status,'catalog')
+assert.deepEqual(clicks.slice(beforeTab),['最近视频','最近视频'])
+for(const menu of ['<nav><button type="button">作品管理</button></nav>',
+  '<div role="menu"><div role="menuitem"><span>作品管理</span></div></div>']){
+  load(menu,home)
+  const before=clicks.length
+  const moved=scan()
+  assert.ok(moved.navigation)
+  scan({navigation:[moved.navigation]})
+  assert.deepEqual(clicks.slice(before),['作品管理'])
+}
+const safeClicks=clicks.length
+for(const unsafe of ['<div>作品管理</div>','<article><button type="button">作品管理</button></article>',
+  '<nav><button disabled>作品管理</button></nav>','<nav><form><button>作品管理</button></form></nav>',
+  '<nav><a href="https://example.org/platform/post/list">作品管理</a></nav>',
+  '<div aria-hidden="true">'+bar+'</div>','<div hidden>'+bar+'</div>']){
+  load(unsafe,home)
+  assert.notEqual(scan().status,'catalog')
+  assert.equal(clicks.length,safeClicks,unsafe)
+}
+// Only visible, accessible roots are eligible. No external resources
+// are fetched. The frame document is supplied entirely in memory.
+const shadow=(mode='open',hidden='')=>{
+  load('<div id="host" '+hidden+'></div>',home)
+  const root=doc.querySelector('#host').attachShadow({mode})
+  root.innerHTML=bar
+  root.elementFromPoint=()=>center
+  return root
+}
+shadow('closed')
+assert.notEqual(scan().status,'catalog')
+shadow('open','hidden')
+assert.notEqual(scan().status,'catalog')
+const openRoot=shadow()
+assertRecent()
+openRoot.innerHTML+='<div role="alert">没有权限</div>'
+assert.equal(scan().status,'restricted')
+const frame=(src,attrs='')=>{
+  load('<iframe '+attrs+'></iframe>',home)
+  const el=doc.querySelector('iframe')
+  el.setAttribute('src',src)
+  const child=el.contentDocument,childProto=el.contentWindow.HTMLElement.prototype
+  Object.defineProperty(childProto,'innerText',{get(){return this.textContent}})
+  childProto.getClientRects=proto.getClientRects
+  childProto.scrollIntoView=proto.scrollIntoView
+  child.elementFromPoint=()=>center
+  child.open()
+  child.write('<body>'+bar+'</body>')
+  child.close()
+  child.addEventListener('click',e=>{e.preventDefault();clicks.push(e.target.textContent)})
+  return child
+}
+frame(listHome,'hidden')
+assert.notEqual(scan().status,'catalog')
+frame('https://example.org/platform/home')
+assert.notEqual(scan().status,'catalog')
+for(const [src,attrs] of [['https://example.org/platform/home',''],[listHome,'sandbox'],[listHome,'srcdoc="x"']]){
+  frame(src,attrs)
+  // jsdom's built-in focus CSS reads contentDocument when computing
+  // iframe styles. Isolate calls from the injected reader itself.
+  const css=w.getComputedStyle
+  w.getComputedStyle=el=>el.tagName==='IFRAME'?{display:'block',visibility:'visible',opacity:'1'}:css.call(w,el)
+  let access=0
+  Object.defineProperty(doc.querySelector('iframe'),'contentDocument',{get(){access++;return null}})
+  const info=scan()
+  w.getComputedStyle=css
+  assert.equal(access,0)
+  assert.equal(info.step,'frameUnavailable')
+  assert.equal(info.diag.unreadable,1)
+}
+const inside=frame(listHome)
+assertRecent()
+doc.body.insertAdjacentHTML('afterbegin',bar)
+assert.equal(scan().step,'multipleLists')
+doc.querySelector('section').remove()
+inside.body.innerHTML+='<div role="dialog">扫码登录</div>'
+assert.equal(scan().status,'login')
+assert.equal(clicks.length,safeClicks)
 w.close()
 console.log('WeChat Channels creator fixtures: navigation, publication, pinning, filters, stale selections, detail actions and gates passed')

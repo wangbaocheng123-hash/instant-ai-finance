@@ -790,13 +790,30 @@ async function requestNotes(mode){
  tasks=await call('web.notes',{platform,engine,mode})
  showJobs();webSchedule()
 }
+function wxvDiagnostic(j){
+ if(!j?.creator||j.item!=='wxv:creator'||j.bound||!j.diag||j.finished&&j.status!=='需核对')return ''
+ // Only fixed labels and integer counts can reach the clipboard. Never use
+ // the title, free-form reason, page address, job key or full task object.
+ const steps={management:'查找入口',works:'内容管理',videos:'作品管理',recent:'切换最近视频',
+   recentCards:'识别最近视频',recentLabels:'核对视频标签',multipleLists:'多个列表',frameUnavailable:'内嵌页不可读',
+   published:'已发表',cards:'等待列表',listBusy:'列表加载',manual:'等待打开评论',unbound:'核对作品编号',detail:'核对评论区'}
+ const labels={recent:'视频标签',articles:'图文标签',dates:'日期',cards:'识别作品',frames:'可见内嵌页',openRoots:'开放组件',unreadable:'不可读内嵌页'}
+ const counts=Object.entries(labels).flatMap(([k,label])=>{
+   const n=j.diag[k]
+   return Number.isInteger(n)&&n>=0&&n<=1000000?[label+' '+n]:[]
+ })
+ const stage=Object.hasOwn(steps,j.diagStep)?steps[j.diagStep]:'选择作品'
+ return counts.length?'视频号 · '+stage+'　列表诊断　'+counts.join('　'):''
+}
 function notePicker(j){
  const notes=j.notes||[]
+ const diagnostic=wxvDiagnostic(j)
  const label=platform==='all'?platforms[j.item.split(':')[0]]+' · ':''
  return '<article class="job"><div class="row spread"><b class="clip">'+esc(label+(j.title||j.status))+'</b>'+
    (j.title?latestStatus(j):'')+(j.finished?'':btn('webStop','停止','link',j.key))+'</div>'+
    (recentCard(j)?'<p class="small">'+recentCard(j)+'　'+esc(j.published||'')+'</p>':'')+
    (j.reason?'<p class="'+(j.finished?'jobAlert':'small')+'">'+esc(j.reason)+'</p>':'')+
+   (diagnostic?'<details data-wxv="'+esc(j.key)+'"><summary>查看诊断（仅步骤和数量）</summary><p class="small">'+esc(diagnostic)+'</p>'+btn('wxvDiag','复制诊断','link',j.key)+'</details>':'')+
    (notes.length?'<div class="noteOptions">'+notes.map(n=>btn('notePick','<span class="clip">'+esc(n.title||n.item)+'</span><small>'+esc(n.published||'时间未显示')+(recentCard(n)?'<br>'+recentCard(n):'')+'</small>'+icon('chevron'),'block',n.slot)).join('')+'</div>':'')+'</article>'
 }
 function showJobs(){
@@ -834,7 +851,12 @@ function showJobs(){
     (j.retry?btn('webRetry','重试展开','primary',j.key):'')+(n?btn('webResult','查看评论','link',j.item):'')+(j.finished?(j.url?btn('useLink','再获取','link',j.url):''):btn('webStop','停止','link',j.key))+'</span></div>'+
     (note?'<div class="'+(good?'small':'jobAlert')+'" role="status">'+esc(note)+'</div>':'')+'</article>'
  }).join('')
- const container=$('webJobs'); if(container._markup!==html){container._markup=html;container.innerHTML=html}
+ const container=$('webJobs')
+ if(container._markup!==html){
+  const expanded=new Set([...container.querySelectorAll('details[data-wxv][open]')].map(el=>el.dataset.wxv))
+  container._markup=html;container.innerHTML=html
+  for(const el of container.querySelectorAll('details[data-wxv]'))el.open=expanded.has(el.dataset.wxv)
+ }
 }
 function webDialog(currentOnly=false){
  if(list.demo)return toast('请先退出示例。')
@@ -1035,6 +1057,13 @@ async function action(a,v){
  case 'web':if(inComments())webDialog();break
  case 'noteLatest':await requestNotes('latest');break
  case 'noteList':await requestNotes('choose');break
+ case 'wxvDiag':{
+  const text=wxvDiagnostic(tasks.find(j=>j.key===v))
+  if(!text)throw Error('任务已变化，请查看当前进度。')
+  await call('clipboard',{text})
+  toast('已复制视频号诊断，仅含步骤和数量。')
+  break
+ }
  case 'notePick':{
   const job=tasks.find(j=>j.creator&&!j.finished&&(platform==='all'||j.item.startsWith(platform+':'))&&j.notes?.some(n=>n.slot===v))
   if(!job)throw Error((creatorSite()?.kind||'作品')+'列表已变化，请重新选择。')

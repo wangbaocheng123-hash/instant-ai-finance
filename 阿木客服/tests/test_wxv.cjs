@@ -178,5 +178,161 @@ for(const unsafe of ['<form><button>展开回复</button></form>','<button type=
   assert.equal(run({},target).clicked,undefined,unsafe)
 }
 assert.deepEqual(clicks,['展开 1 条回复'])
+
+// Each injected read must resolve its own visible panel, including after
+// navigation. All iframe documents below are separate offline jsdom objects.
+const pinned={expectedTitle:expected.expectedTitle,requireTitle:true}
+const mount=(node,markup=drawer,mode='open')=>{
+  const host=node.ownerDocument.createElement('section')
+  node.append(host)
+  const shadow=host.attachShadow({mode})
+  shadow.innerHTML=markup
+  return {host,shadow}
+}
+route('/platform')
+load(counters)
+const first=mount(doc.body)
+for(const path of ['/platform','/platform/home','/platform/index']){
+  route(path)
+  assert.deepEqual(probe(expected),confirmed)
+  assert.equal(run(pinned).rows.length,2)
+}
+assert.equal(run({expectedTitle:'另一条'}).status,'other')
+first.shadow.querySelector('a').textContent='已切换'
+assert.deepEqual(run(pinned),{status:'other'})
+first.shadow.querySelector('a').textContent='样例作品'
+first.host.setAttribute('data-feed-id','111')
+assert.deepEqual(probe(expected),{status:'other'})
+first.host.removeAttribute('data-feed-id')
+first.host.className='mixed-comments'
+assert.deepEqual(probe(),{status:'unbound'})
+first.host.className=''
+first.host.style.opacity='0'
+assert.equal(probe().status,'loading')
+first.host.style.opacity='1'
+const other=mount(doc.body,html)
+assert.equal(probe().status,'other')
+other.host.hidden=true
+assert.deepEqual(probe(),confirmed)
+doc.body.insertAdjacentHTML('beforeend',html)
+assert.equal(probe().status,'other')
+load('')
+mount(doc.body,html,'closed')
+assert.deepEqual(probe(),{status:'loading'})
+
+const inner=new JSDOM('<body>'+drawer+'</body>',{url:portal,runScripts:'outside-only'}).window
+Object.defineProperty(inner.HTMLElement.prototype,'innerText',{get(){return this.textContent}})
+inner.HTMLElement.prototype.getClientRects=proto.getClientRects
+inner.HTMLElement.prototype.scrollIntoView=proto.scrollIntoView
+const child=inner.document
+const embeddedClicks=[]
+child.addEventListener('click',e=>embeddedClicks.push(e.target.textContent))
+const frame=doc.createElement('iframe')
+// jsdom's CSS :focus matcher itself reads contentDocument. Isolate our
+// access counter from that internal query when checking frame visibility.
+const css=w.getComputedStyle.bind(w)
+w.getComputedStyle=e=>e===frame?frame.style:css(e)
+let accesses=0, frameDoc=child
+Object.defineProperty(frame,'contentDocument',{get(){accesses++;if(frameDoc===false)throw new Error('denied');return frameDoc}})
+const frameSrc=(src=portal)=>{frame.src=src;accesses=0}
+load('<div id="container"></div>')
+const holder=doc.querySelector('#container')
+holder.append(frame)
+frameSrc()
+assert.deepEqual(probe(expected),confirmed)
+assert.equal(accesses,1)
+const nested=run(pinned,target)
+assert.equal(nested.total,3)
+assert.equal(nested.rows.length,2)
+assert.equal(nested.rows[1].parent,'id:head')
+assert.equal(nested.rows[1].mine,true)
+assert.equal(nested.attempt,'id:head')
+assert.equal(nested.clicked,undefined)
+assert.deepEqual(run(pinned,{known:['head']}).rows[0],{key:'id:head',uid:'u1',parent:'',known:true})
+holder.className='all-comments'
+assert.equal(probe().status,'unbound')
+holder.className='comment-drawer'
+holder.insertAdjacentHTML('afterbegin','<h2 class="work-title">另一条作品</h2>')
+assert.deepEqual(run(pinned),{status:'other'})
+holder.querySelector('h2').remove()
+holder.className=''
+holder.setAttribute('aria-hidden','true')
+accesses=0
+assert.equal(probe().status,'loading')
+assert.equal(accesses,0)
+holder.removeAttribute('aria-hidden')
+holder.style.display='none'
+assert.equal(probe().status,'loading')
+assert.equal(accesses,0)
+holder.style.display='block'
+const outerNotice=doc.createElement('div')
+outerNotice.className='login-mask'
+doc.body.append(outerNotice)
+assert.deepEqual(run(pinned),{status:'login'})
+assert.equal(accesses,0)
+outerNotice.remove()
+for(const [src,status] of [['https://example.org/platform','loading'],['http://channels.weixin.qq.com/platform','loading'],
+   ['/platform/post/create','other'],['/platform/private','other'],['/platform/login','login'],['/platform/verify','login'],
+   ['/platform/index?feedId=888','other'],['/platform/home?action=edit','other'],['/platform/post/list?action=delete','other'],
+   ['/platform/post/list?feedId=111','other'],['/web/pages/feed','other']]){
+  frameSrc(src)
+  assert.deepEqual(run(pinned),{status},src)
+  assert.equal(accesses,0,src)
+}
+frameSrc()
+for(const name of ['sandbox','srcdoc']){
+  frame.setAttribute(name,'')
+  assert.equal(probe().status,'loading')
+  assert.equal(accesses,0)
+  frame.removeAttribute(name)
+}
+frameDoc=null
+assert.equal(probe().status,'loading')
+frameDoc=false
+assert.deepEqual(run(),{status:'restricted'})
+frameDoc=child
+assert.deepEqual(probe(expected),confirmed)
+for(const path of ['/platform/home','/platform/index']){
+  frameSrc(path)
+  inner.history.replaceState({},'',path)
+  child.body.innerHTML=counters+drawer
+  assert.deepEqual(probe(expected),confirmed)
+  assert.equal(run(pinned).rows.length,2)
+}
+frameSrc()
+child.body.innerHTML=drawer
+for(const [path,status] of [['/platform/upload','other'],['/platform/login','login'],[portal+'?objectId=888','other']]){
+  inner.history.replaceState({},'',path)
+  assert.deepEqual(run(pinned),{status})
+}
+inner.history.replaceState({},'',portal)
+assert.equal(run(pinned).rows.length,2)
+route('/platform/post/edit')
+assert.deepEqual(run(pinned),{status:'other'})
+route(portal+'?objectId=888')
+assert.deepEqual(probe(expected),{status:'other'})
+route(portal+'?objectId='+item)
+child.body.innerHTML=panel
+assert.equal(probe().status,'unbound') // Outer URL alone cannot bind a frame.
+inner.history.replaceState({},'',url)
+assert.deepEqual(probe(),confirmed)
+assert.equal(run(pinned).status,'unbound')
+child.body.innerHTML='<div role="alert">访问受限</div>'+html
+assert.deepEqual(run(),{status:'restricted'})
+child.body.innerHTML='<div class="verify-mask"></div>'+html
+assert.deepEqual(probe(),{status:'login'})
+child.body.innerHTML=''
+const deeper=mount(child.body,drawer)
+assert.deepEqual(probe(expected),confirmed)
+assert.equal(run(pinned).rows.length,2)
+deeper.shadow.querySelector('a').href=url+'9'
+assert.deepEqual(run(pinned),{status:'other'})
+deeper.shadow.innerHTML='<div role="alert">安全验证</div>'+drawer
+assert.deepEqual(run(pinned),{status:'login'})
+deeper.shadow.innerHTML=drawer
+doc.body.insertAdjacentHTML('beforeend',html)
+assert.deepEqual(run(),{status:'other'})
+assert.deepEqual(embeddedClicks,[])
+inner.close()
 w.close()
-console.log('WeChat Channels: feed, creator panel binding, replies, gates, totals and unsupported players passed')
+console.log('WeChat Channels: feed, creator binding, same-origin frames, open shadow roots, gates, switches, replies and totals passed')
