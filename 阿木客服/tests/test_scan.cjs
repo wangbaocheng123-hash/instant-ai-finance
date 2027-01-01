@@ -126,6 +126,8 @@ console.log('DOM assertions passed')
   const scanX=(opts={})=>JSON.parse(JSON.stringify(reader({platform:'xhs',item:note},{skip:-2,...opts})))
   const pick=s=>d.querySelector('#noteContainer '+s)
   const noteEl=d.getElementById('noteContainer')
+  // A recommendation carousel can precede the actual detail heading.
+  noteEl.insertAdjacentHTML('afterbegin','<aside><span class="note-title">相邻的推荐作品</span><div class="comment-total">共 27 条评论</div></aside>')
   d.querySelectorAll('button').forEach(b=>b.onclick=()=>actions.push(b.textContent))
   pick('.show-more').onclick=function(){
     actions.push('展开')
@@ -190,6 +192,24 @@ console.log('DOM assertions passed')
   pick('.comment-item').remove()
   assert.equal(scanX().invalid,1)
   const container=pick('.comments-container')
+  container.innerHTML='<div class="new-heading">共 <span>1</span> 条评论</div>'+
+    '<button><span>共 17 条评论</span></button><div hidden>共 18 条评论</div>'+
+    '<div class="comment-item" id="comment-main4">'+
+    '<div class="author"><a class="name" href="/user/profile/test4">访客</a></div>'+
+    '<div class="content"><span class="total">共 29 条评论</span></div></div>'+
+    '<div>共 30 条评论</div>'
+  const single=scanX()
+  assert.equal(single.title,'木作测试')
+  assert.equal(single.total,1)
+  assert.equal(single.rows.length,1)
+  assert.equal(single.rows[0].body,'共 29 条评论')
+  container.insertAdjacentHTML('afterbegin','<div class="total">共 2 条评论</div>')
+  assert.equal(scanX().total,null)
+  container.firstElementChild.remove()
+  pick('.new-heading').textContent='共 1.2 万条评论'
+  assert.equal(scanX().total,null)
+  pick('.new-heading').remove()
+  assert.equal(scanX().total,null)
   container.innerHTML='<div class="total">共 0 条评论</div>'
   assert.equal(scanX().status,'loading')
   container.innerHTML='<div class="empty">还没有评论哦</div>'

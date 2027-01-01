@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from browser import DONE, LOGIN, PARTIAL, STOP, Job
+from browser import DONE, LOGIN, PARTIAL, STOP, Bridge, Job
 from core import Desk
 
 OLD=dict(title='置顶的旧笔记',published='2026-11-10 12:00',item='a'*24)
@@ -125,6 +125,88 @@ class CreatorTests(unittest.TestCase):
             self.assertEqual(j.status,PARTIAL)
             self.assertTrue(j.reason)
         self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_distinct_creator_failures_before_binding(self):
+        for phase,part in [('noCards','卡片'),('noCover','封面'),('noJump','未打开笔记详情'),
+                           ('changed','列表发生变化'),('mismatch','不符'),('unreadable','无法读取笔记详情'),
+                           ('wrongPage','笔记管理'),('uncertain','选择已打开的笔记'),('other','离开')]:
+            with self.subTest(phase=phase):
+                j=self.begin()
+                if phase not in ('noCards','wrongPage'):
+                    self.catalog(j)
+                    self.assertEqual(j.view()['title'],NEW['title'])
+                j.accept(self.d,dict(READ,status=phase))
+                self.assertEqual(j.status,PARTIAL)
+                self.assertIn(part,j.reason)
+                self.assertFalse(j.bound or j.seen)
+                self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_cover_opens_verified_detail_with_login_and_timeout(self):
+        for timeout in (True,False):
+            j=self.begin()
+            self.catalog(j,[OLD,dict(NEW,item='')])
+            for phase in ('opening','login','awaitNote'):
+                j.accept(self.d,dict(status=phase))
+                self.assertFalse(j.finished or j.bound or j.seen)
+            self.assertIn('详情',j.status)
+            self.assertFalse(j.reason)
+            if timeout:
+                for _ in range(45):j.accept(self.d,dict(status='awaitNote'))
+                self.assertEqual(j.status,PARTIAL)
+                self.assertIn('无法读取笔记详情',j.reason)
+                self.assertEqual(self.d.listpage({})['all'],0)
+            else:
+                j.accept(self.d,dict(status='bound',item=NEW['item'],title=NEW['title']))
+                self.finish(j,READ)
+                self.assertEqual(self.d.detail(1)['vid'],'xhs:'+NEW['item'])
+
+    def test_cover_wait_then_verify_and_resume_or_cancel(self):
+        for cancel in (True, False):
+            j=self.begin()
+            self.catalog(j,[OLD,dict(NEW,item='')])
+            for _ in range(60):
+                j.accept(self.d,dict(status='waitCover'))
+            self.assertFalse(j.finished or j.bound)
+            self.assertIn('封面',j.reason)
+            self.assertEqual(self.d.listpage({})['all'],0)
+            if cancel:
+                self.d.call('web.stop',dict(key=j.key))
+                self.assertTrue(j.finished)
+            else:
+                j.accept(self.d,dict(status='bound',item=NEW['item'],title=NEW['title']))
+                self.assertFalse(j.reason)
+                self.finish(j,READ)
+                self.assertEqual(self.d.listpage({})['all'],1)
+
+    def test_creator_requires_cover_aware_helper(self):
+        import hmac, json, secrets
+        from http.client import HTTPConnection
+        from urllib.parse import urlsplit
+        for generation in (1,2):
+            j=self.begin()
+            secret=secrets.token_hex(32)
+            bridge=Bridge(j,secret)
+            url=urlsplit(bridge.address)
+            client=HTTPConnection(url.hostname,url.port,timeout=3)
+            try:
+                nonce=secrets.token_hex(32)
+                message='hello:'+bridge.address+':'+nonce
+                proof=hmac.new(secret.encode(),message.encode(),'sha256').hexdigest()
+                body=json.dumps(dict(nonce=nonce,proof=proof,sites=1,creator=generation))
+                client.request('POST',url.path,body,{'Origin':'chrome-extension://'+'a'*32})
+                response=client.getresponse()
+                self.assertEqual(response.status,409 if generation==1 else 200)
+                if generation==1:
+                    j.tick(self.d)
+                    self.assertEqual(j.status,PARTIAL)
+                    self.assertIn('重新加载',j.reason)
+                else:
+                    self.assertTrue(json.loads(json.loads(response.read())['info'])['spec']['creator'])
+                    self.assertFalse(j.finished)
+                    self.d.call('web.stop',dict(key=j.key))
+            finally:
+                client.close()
+                bridge.stop()
 
     def test_conflicts_are_scoped_to_xhs(self):
         with self.assertRaises(ValueError):self.begin(engine='builtin')

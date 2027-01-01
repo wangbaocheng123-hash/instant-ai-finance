@@ -761,6 +761,18 @@ class LatestJob(Job):
 
 CREATOR_HOST='creator.xiaohongshu.com'
 CREATOR_URL='https://'+CREATOR_HOST+'/new/note-manager'
+OPEN_NOTE_HINT='请在后台点笔记封面，再回到阿木客服点「选择已打开的笔记」。'
+CREATOR_ISSUES={
+    'noCards':'已打开「已发布」，但未识别到笔记卡片。'+OPEN_NOTE_HINT,
+    'noCover':'无法定位所选笔记的封面。'+OPEN_NOTE_HINT,
+    'noJump':'点击封面后未打开笔记详情，浏览器可能拦截了弹窗。'+OPEN_NOTE_HINT,
+    'changed':'已发布列表发生变化，请点「选择其他笔记」重新选择。',
+    'mismatch':'详情页的标题或编号与所选笔记不符，已停止。请核对笔记后重选。',
+    'unreadable':'无法读取笔记详情，请在浏览器确认该笔记可以打开，再点「选择已打开的笔记」。',
+    'wrongPage':'未进入小红书后台的「笔记管理」，请确认登录账号后重试。',
+    'uncertain':'未能核实所选笔记。'+OPEN_NOTE_HINT,
+    'other':'浏览器离开了指定页面，已停止。请保持笔记管理和作品页面打开后重试。',
+}
 
 
 class CreatorJob(Job):
@@ -822,7 +834,7 @@ class CreatorJob(Job):
         # match the displayed list before the worker can act on the selection.
         if self.index>=0:
             if snapshot!=self.pending:
-                self.finish(PARTIAL,'已发布列表发生变化，请重新选择笔记。')
+                self.finish(PARTIAL,CREATOR_ISSUES['changed'])
             return
         if snapshot!=self.pending:
             self.pending=snapshot
@@ -843,13 +855,21 @@ class CreatorJob(Job):
                 self.choose(n)
                 return
         self.status='请选择笔记'
-        self.reason=('不能唯一确认最新笔记，请从已发布列表中选择。' if self.mode=='latest'
-                     else '请选择要获取评论的笔记。可在后台翻页或滚动后再选。')
+        self.reason='请选择要获取评论的笔记。可在后台翻页或滚动后再选。'
+        if self.mode=='latest':
+            checks=p.get('checks') if isinstance(p.get('checks'),dict) else {}
+            issues={'first':'当前可能不在第一页','unfiltered':'后台存在筛选条件','sort':'无法确认后台排序',
+                    'dated':'发布时间不完整','unique':'笔记发布时间并列','ordered':'笔记顺序与发布时间不一致',
+                    'complete':'有未能核对的笔记','covered':'无法核对全部发布时间','evidence':'缺少排序依据'}
+            hint=next((v for k,v in issues.items() if checks.get(k) is False),'不能唯一确认最新笔记')
+            self.reason=hint+'，请从已发布列表中选择。'
 
     def accept(self,desk,p):
         if self.finished:return
         self.last=time.monotonic()
         phase=p.get('status')
+        if not self.bound and phase in CREATOR_ISSUES:
+            return self.finish(PARTIAL,CREATOR_ISSUES[phase])
         if phase in ('login','access','minimized','closed','error','unavailable','other','legacy','retry'):
             if self.index<0:
                 self.notes=[]
@@ -872,11 +892,23 @@ class CreatorJob(Job):
         if phase=='catalog':
             self.idle=0
             return self.catalog(p)
-        if phase in ('loading','opening'):
+        if phase=='waitCover' and self.index>=0:
+            self.status='等待点击封面'
+            self.reason='未检测到详情页，浏览器可能拦截了弹窗。请在两分钟内到小红书后台，点所选笔记的封面，打开后会继续。'
+            self.idle=0
+            return
+        if phase in ('loading','opening','awaitNote'):
+            self.reason=''
             if self.index<0:self.notes,self.pending=[],None
             self.idle+=1
-            self.status='正在打开笔记' if self.index>=0 else '正在打开小红书创作后台'
-            if self.idle>=45:self.finish(PARTIAL,'未识别到后台笔记，请核对登录和「已发布」列表，或选择已打开的笔记。')
+            self.status='正在打开小红书创作后台' if self.index<0 else '正在核对笔记详情' if phase=='awaitNote' else '正在打开笔记'
+            if self.idle>=45:
+                issue=p.get('step')
+                if issue in ('cardDates','cardLayout'):reason=CREATOR_ISSUES['noCards']
+                elif issue=='listBusy':reason='笔记列表加载超时，请检查网络，等待后台加载后再试。'
+                else:reason='未识别到后台笔记，请核对登录和「已发布」列表。'+OPEN_NOTE_HINT
+                if self.index>=0:reason=CREATOR_ISSUES['unreadable' if phase=='awaitNote' else 'noJump']
+                self.finish(PARTIAL,reason)
             return
         if phase=='bound' and self.index>=0:
             item=p.get('item')
@@ -888,9 +920,11 @@ class CreatorJob(Job):
                 self.index_existing(desk)
                 self.bound=True
                 self.status='已确认笔记，正在获取'
+                self.reason=''
                 self.idle=0
                 return
-        self.finish(PARTIAL,'无法确认是所选笔记，已停止。请重新选择或直接在浏览器打开笔记。')
+            return self.finish(PARTIAL,CREATOR_ISSUES['mismatch'])
+        self.finish(PARTIAL,CREATOR_ISSUES['uncertain'])
 
 
 class Bridge:
@@ -947,7 +981,7 @@ class Bridge:
                             used=True
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
-                                or (isinstance(job,CreatorJob) and data.get('creator')!=1)):
+                                or (isinstance(job,CreatorJob) and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)
                         sites={k:WEB_SITES[k]['host'] for k in job.spec.get('selected',[job.platform])}

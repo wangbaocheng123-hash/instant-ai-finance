@@ -17,7 +17,7 @@ const catalog=notes=>({status:'catalog',canLatest:true,notes:notes.map(n=>({...n
 async function run(mode){
   let current=address,granted=!['approve','deny'].includes(mode),round=0
   const moves=[],posts=[],calls=[],clicks=[]
-  const cover=['cover','child','badtitle','ambiguous','dupetitle','titlelogin'].includes(mode)
+  const cover=['waitClick','cancelClick','cover','child','noopener','badtitle','ambiguous','dupetitle','titlelogin'].includes(mode)
   const stub={...note,item:'',url:''}
   const children=[{id:2,openerTabId:1,url:link(next)}] // Already open before the cover is clicked.
   function inject(func,args,url,html){
@@ -39,7 +39,7 @@ async function run(mode){
     runtime:{getURL:()=>access,getManifest:()=>({optional_host_permissions:['https://'+sites.creator+'/*']}),onMessage:{addListener(){}}},
     permissions:{contains:async({origins})=>granted&&origins.every(x=>x==='https://'+sites.creator+'/*')},
     tabs:{
-      get:async id=>({url:id===1?current:children.find(t=>t.id===id).url,status:'complete',windowId:1}),
+      get:async id=>({url:id===1?current:children.find(t=>t.id===id).url,status:'complete',windowId:1,index:3}),
       query:async()=>children.slice(),
       update:async(id,{url})=>{moves.push(url);current=url}
     },
@@ -56,9 +56,10 @@ async function run(mode){
           const page=inject(func,args,tab.url,html)
           clicks.push(...page.clicks)
           if(page.result.status!=='opening')return [{result:page.result}]
-          if(!['child','ambiguous'].includes(mode))current=withParam(note)
+          if(['waitClick','cancelClick'].includes(mode))return [{result:{status:'opening'}}]
+          if(!['child','noopener','ambiguous'].includes(mode))current=withParam(note)
           else{
-            children.push({id:3,openerTabId:1,url:withParam(note)})
+            children.push({id:3,active:true,index:4,openerTabId:mode==="noopener"?undefined:1,url:withParam(note)})
             if(mode==='ambiguous')children.push({id:4,openerTabId:1,url:link(next)})
           }
           return [{result:{status:'opening'}}]
@@ -82,7 +83,7 @@ async function run(mode){
       const msg=JSON.parse(opts.body)
       const ack=reply=>({ok:true,json:()=>reply})
       if(msg.nonce){
-        assert.equal(msg.creator,1)
+        assert.equal(msg.creator,2)
         const info=JSON.stringify({spec,sites,known:[],session:'mock'})
         return ack({info,proof:await ctx.sign(msg.nonce+':'+info)})
       }
@@ -100,6 +101,11 @@ async function run(mode){
         if(round===2&&mode==='leave')current=link(next)
         return ack({noteIndex:round===1?-1:mode==='manual'?1:0})
       }
+      if(msg.status==='awaitNote')return ack({done:false})
+      if(msg.status==='waitCover'){
+        if(mode==='waitClick')current=withParam(note)
+        return ack({done:mode==='cancelClick'})
+      }
       if(msg.status==='bound')return ack({known:['cid'],skip:-1,done:mode==='stop'})
       if(msg.status==='reading'&&mode==='switch'&&current===withParam(note)){
         current=link(next)
@@ -110,7 +116,7 @@ async function run(mode){
   vm.runInContext(source('worker.js'),ctx)
   await ctx.collect(address,1)
   assert.doesNotMatch(JSON.stringify(posts),/xsec_token|temporary-|https?:\/\//)
-  assert.ok(calls.every(c=>c.granted&&c.tab===(mode==='child'&&c.name!=='amuNotes'?3:1)),
+  assert.ok(calls.every(c=>c.granted&&c.tab===(['child','noopener'].includes(mode)&&c.name!=='amuNotes'?3:1)),
     'only the permitted task tab or its uniquely identified new child')
   return {moves,posts,calls,clicks,status:posts.map(x=>x.status)}
 }
@@ -138,19 +144,19 @@ async function test(){
   assert.deepEqual(manual.moves,[manager,withParam(next)])
   assert.equal(manual.calls.at(-1).args[0].item,next.item)
   assert.equal(manual.posts.at(-1).item,next.item)
-  for(const mode of ['cover','child','badtitle','ambiguous','dupetitle','titlelogin']){
+  for(const mode of ['cover','child','noopener','badtitle','ambiguous','dupetitle','titlelogin']){
     const {calls,status,clicks}=await run(mode)
     assert.deepEqual(clicks,['note-cover'])
-    assert.deepEqual(calls[2].args[0].open,{...note,item:'',url:''})
+    assert.deepEqual(calls[2].args[0].open,{...note,item:'',url:'',cover:true})
     if(mode==='ambiguous'){
-      assert.equal(status.at(-1),'other')
+      assert.equal(status.at(-1),'changed')
       assert.equal(calls.length,3)
       continue
     }
     assert.equal(calls[3].name,'amuNoteTitle')
     assert.equal(calls[3].args[0],note.title)
-    if(['badtitle','dupetitle','titlelogin'].includes(mode)){
-      assert.equal(status.at(-1),mode==='titlelogin'?'login':'uncertain')
+    if(['badtitle','titlelogin'].includes(mode)){
+      assert.equal(status.at(-1),mode==='titlelogin'?'login':'mismatch')
       assert.equal(calls.length,4)
     }else{
       assert.deepEqual(status.slice(-2),['bound','reading'])
@@ -158,6 +164,13 @@ async function test(){
       assert.equal(calls[4].url,withParam(note))
     }
   }
+  const resumed=await run('waitClick')
+  assert.deepEqual(resumed.clicks,['note-cover'])
+  assert.deepEqual(resumed.status.slice(-3),['waitCover','bound','reading'])
+  const cancelled=await run('cancelClick')
+  assert.deepEqual(cancelled.clicks,['note-cover'])
+  assert.equal(cancelled.status.at(-1),'waitCover')
+  assert.ok(!cancelled.calls.some(c=>c.name==='amuScan'))
   const denied=await run('deny')
   assert.deepEqual(denied.status,['access'])
   assert.deepEqual(denied.moves,[access+'?sites=creator'])
@@ -167,7 +180,7 @@ async function test(){
     assert.ok(!calls.some(c=>c.name==='amuScan'))
     if(mode!=='stop')assert.deepEqual(moves,[manager])
     if(mode==='login')assert.deepEqual(status,['login'])
-    if(mode==='unstable'||mode==='mismatch')assert.deepEqual(status,['catalog','catalog','uncertain'])
+    if(mode==='unstable'||mode==='mismatch')assert.deepEqual(status,['catalog','catalog','changed'])
     if(mode==='leave')assert.equal(status.at(-1),'other')
     if(mode==='stop')assert.equal(status.at(-1),'bound')
   }

@@ -299,23 +299,36 @@ function amuScan(job, state) {
   }
   const around = root.parentElement
   const nodes = all(root,sel).filter(shown)
-  const header = dy ? txt(around.querySelector('.comment-header-inner-container')) || txt(around).slice(0,45)
-                    : txt(all(root,'.total, .comment-total, .comments-title').find(e=>shown(e) && !e.closest(sel) && /\d/.test(txt(e))))
-  const digits = header.replace(/[,，\s]/g,'')
-  const m = dy ? header.replace(/[,，]/g,'').match(/(?:全部评论|评论|共)\s*[(（]?\s*(\d+)(?![\d.万千+])/)
-               : digits.match(/^(?:共|全部)?(\d+)(?:条)?评论$/) || digits.match(/^(?:全部)?评论[（(:：]?(\d+)[）)]?$/)
+  const header = dy && (txt(around.querySelector('.comment-header-inner-container')) || txt(around).slice(0,45))
+  const m = dy && header.replace(/[,，]/g,'').match(/(?:全部评论|评论|共)\s*[(（]?\s*(\d+)(?![\d.万千+])/)
   const alt = (icon || (dy && document.querySelector('[data-e2e="feed-comment-icon"]')))?.textContent?.trim().replace(/,/g,'')
   // Read state messages outside the rows. A visitor's comment can itself
   // contain phrases like “暂无评论” or “请先登录” and is never a status.
+  const totals = new Set()
+  let beforeRows = true
+  const controls = 'a,button,form,[role="button"],[contenteditable="true"],.reply-container,.sub-comments'
   const notices = node => {
     if(node.nodeType===3)return node.nodeValue
-    if(node.nodeType!==1 || node.matches(sel) || !shown(node))return ''
-    return Array.from(node.childNodes,notices).join('')
+    if(node.nodeType!==1)return ''
+    if(node.matches(sel)){beforeRows=false;return ''}
+    if(!shown(node))return ''
+    const text=Array.from(node.childNodes,notices).join('')
+    // A heading may be unlabelled or split across spans. Only accept a full
+    // count phrase inside this comment list, never a button or a comment body.
+    if(node!==root && text.length<=48 && /评论/.test(text) && !node.closest(controls) && !node.querySelector(controls)){
+      const digits=text.replace(/\s/g,'').replace(/[,，](?=\d{3}(?:\D|$))/g,'')
+      const match=node.matches('.total,.comment-total,.comments-title')
+        ? digits.match(/^(?:共|全部)?(\d+)(?:条)?评论$/) || digits.match(/^(?:全部)?评论[（(:：]?(\d+)[）)]?$/)
+        : beforeRows && digits.match(/^共(\d+)条评论$/)
+      if(match)totals.add(Number(match[1]))
+    }
+    return text
   }
   const tail = (dy ? txt(root) : notices(root)).trim().slice(-120)
   const empty = !nodes.length && (dy ? /暂时没有评论|暂无评论|还没有评论/.test(tail)
     : /(?:暂时|暂时还|目前还|还)?没有评论|暂无评论|还没有人评论|快来抢沙发/.test(tail))
-  const total = m ? Number(m[1]) : /^\d+$/.test(alt || '') ? Number(alt) : empty && !dy ? 0 : null
+  const total = dy ? (m ? Number(m[1]) : /^\d+$/.test(alt || '') ? Number(alt) : null)
+    : totals.size===1 ? [...totals][0] : !totals.size && empty ? 0 : null
   if (!dy && /登录后可?查看更多评论|登录查看更多评论|登录后查看评论|登录后才能查看|请先登录|请完成验证/.test(tail))return {status:'login'}
   if (!dy && !nodes.length && !empty && !total) return {status:'loading'}
   const keys = new Map(), rows = []
@@ -379,7 +392,7 @@ function amuScan(job, state) {
   }
   const ended = /(?:^|\n)(?:暂时没有更多|没有更多|到底了|暂时没有评论|暂无评论|还没有评论|[-—]\s*THE END\s*[-—])[^\n]{0,10}$/i.test(tail)
     || (!dy && (empty || /(?:没有更多(?:评论|了)?|到底了|[-—\s]*THE END[-—\s]*)[~～。！!]*$/i.test(tail)))
-  const title = (!dy && txt(find(active||around,'#detail-title, .note-content .title, .note-title')) ||
+  const title = (!dy && (txt(find(active||around,'#detail-title')) || txt(find(active||around,'.note-content .title, .note-title'))) ||
     document.title.replace(/\s*[-_]\s*(抖音|小红书).*$/,'')).slice(0,140)
   const selector = dy ? 'button.comment-reply-expand-btn, .replyContainer button, .replyContainer [role="button"]' :
     '.show-more, .more-replies, .reply-container .expand, .reply-container .more, .sub-comments .more, .list-container .more, .reply-container button, .reply-container [role="button"]'

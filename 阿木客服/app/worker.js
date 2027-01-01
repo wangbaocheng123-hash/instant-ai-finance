@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,creator:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:2,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -153,9 +153,17 @@ function amuNoteTitle(title){
   const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'
   const shown=s=>Array.from(document.querySelectorAll(s)).filter(visible)
   if(shown('.login-container,.login-mask,.login-modal,#captcha_container,iframe[src*="captcha"]').length)return 'login'
-  const titles=shown('#detail-title,.note-content .title,.note-title')
-  if(!titles.length)return 'loading'
-  return titles.length===1&&titles[0].innerText.replace(/\s+/g,' ').trim()===title?'bound':'uncertain'
+  // The recommendation rail can have many .note-title nodes on the same page.
+  const detail=shown('#detail-title')
+  const scope=shown('#noteContainer,.note-detail-mask,.note-detail-container').filter(n=>!n.parentElement?.closest('#noteContainer,.note-detail-mask,.note-detail-container'))
+  if(scope.length>1)return 'mismatch'
+  const titles=detail.length?detail:shown('.note-content .title,.note-title').filter(e=>scope.length===1&&scope[0].contains(e))
+  if(!titles.length){
+    if(/你访问的页面不见了|笔记不存在|暂时无法浏览|笔记已删除|笔记不可见/.test(document.title+' '+document.body?.innerText?.slice(0,200)))return 'unreadable'
+    return 'loading'
+  }
+  const clean=s=>s.normalize('NFC').replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim()
+  return titles.length===1&&(!scope.length||scope[0].contains(titles[0]))&&clean(titles[0].innerText)===clean(title)?'bound':'mismatch'
 }
 
 async function collectNotes(tabId,launch,post){
@@ -164,7 +172,7 @@ async function collectNotes(tabId,launch,post){
   const execute=async(id,func,...args)=>(await chrome.scripting.executeScript({target:{tabId:id},func,args}))[0]?.result
   const here=async id=>{try{return await chrome.tabs.get(id)}catch{return null}}
   const quit=status=>post({status})
-  let chosen,reader=tabId,delay=400,previous=null
+  let chosen,reader=tabId,delay=400,previous=null,selectPublished=true
   if((await here(tabId))?.url!==launch)return quit('other')
   await chrome.tabs.update(tabId,{url:manager,muted:true})
   while(!chosen){
@@ -175,26 +183,27 @@ async function collectNotes(tabId,launch,post){
     if((await chrome.windows.get(tab.windowId)).state==='minimized')result={status:'minimized'}
     else if(tab.status==='loading'||tab.url===launch)result={status:'loading'}
     else if(!tab.url)result={status:'login'}
-    else if(new URL(tab.url).origin!=='https://creator.xiaohongshu.com')return quit('other')
-    else result=await execute(tabId,amuNotes,{})
+    else if(new URL(tab.url).origin!=='https://creator.xiaohongshu.com')return quit('wrongPage')
+    else result=await execute(tabId,amuNotes,{selectPublished})
+    if(result?.step==='selectTab'||result?.status==='catalog')selectPublished=false
     if(result?.status!=='catalog'){
       previous=null
-      const ack=await post({status:result?.status||'error'})
+      const ack=await post({status:result?.status||'error',step:result?.step})
       if(ack.done)return
       delay=ack.delay||650
       continue
     }
     const notes=result.notes.map(({item,title,published})=>({item,title,published}))
     const fingerprint=JSON.stringify([notes,result.canLatest])
-    const ack=await post({status:'catalog',notes,canLatest:result.canLatest})
+    const ack=await post({status:'catalog',notes,canLatest:result.canLatest,checks:result.checks})
     if(ack.done)return
     delay=ack.delay||450
     if(!(ack.noteIndex>=0)){previous=fingerprint;continue}
     chosen=result.notes[ack.noteIndex]
     if(!chosen||previous!==fingerprint||
-       (ack.note&&['item','title','published'].some(k=>ack.note[k]!==chosen[k])))return quit('uncertain')
+       (ack.note&&['item','title','published'].some(k=>ack.note[k]!==chosen[k])))return quit('changed')
     if((await here(tabId))?.url!==tab.url)return quit('other')
-    if(chosen.url||chosen.item){
+    if(chosen.url&&new URL(chosen.url).searchParams.get('xsec_token')||chosen.item&&!chosen.cover){
       const canonical='https://www.xiaohongshu.com/explore/'+chosen.item
       const href=new URL(chosen.url||canonical)
       if(href.origin!=='https://www.xiaohongshu.com'||tabLink('xhs',href)!==canonical)return quit('uncertain')
@@ -202,21 +211,35 @@ async function collectNotes(tabId,launch,post){
       for(const field of ['xsec_token','xsec_source'])if(href.searchParams.has(field))target.searchParams.set(field,href.searchParams.get(field))
       await chrome.tabs.update(tabId,{url:target.href,muted:true})
     }else{
-      const children=async()=>(await chrome.tabs.query({windowId:tab.windowId,url:['https://www.xiaohongshu.com/*']}))
-        .filter(t=>t.openerTabId===tabId&&t.url)
-      const prior=new Set((await children()).map(t=>t.id))
+      // Some creator pages open a new tab with rel=noopener. Only consider
+      // newly created tabs in this window, never an existing dashboard neighbour.
+      const children=async()=>chrome.tabs.query({windowId:tab.windowId,url:['https://www.xiaohongshu.com/*']})
+      const prior=new Set((await chrome.tabs.query({windowId:tab.windowId})).map(t=>t.id))
       const opened=await execute(tabId,amuNotes,{open:chosen,notes})
-      if(opened?.status!=='opening')return quit('uncertain')
-      for(let i=0;i<20;i++){
-        await pause(400)
+      if(opened?.status!=='opening')return post({status:opened?.status||'noCover',step:opened?.step})
+      let hint=false
+      try{
+       for(let i=0;i<126;i++){
+        await pause(i<5?400:1000)
         const current=await here(tabId)
         if(!current)return quit('closed')
-        const fresh=(await children()).filter(t=>!prior.has(t.id))
-        if(fresh.length>1||fresh.length&&current.url!==tab.url)return quit('other')
+        const fresh=(await children()).filter(t=>!prior.has(t.id)&&t.url&&new URL(t.url).origin==='https://www.xiaohongshu.com'&&
+          (t.openerTabId===tabId||t.openerTabId==null&&t.active&&t.index===tab.index+1))
+        if(fresh.length>1||fresh.length&&current.url!==tab.url)return quit('changed')
         if(fresh.length){reader=fresh[0].id;break}
         if(current.url!==tab.url)break
-        if((await post({status:'opening'})).done)return
-        if(i===19)return quit('uncertain')
+        if(i===4){
+          const shown=await execute(tabId,amuNotes,{open:chosen,notes,hint:true})
+          if(shown?.status!=='hint')return quit(shown?.status||'changed')
+          hint=true
+        }
+        if((await post({status:hint?'waitCover':'awaitNote'})).done)return
+        if(i===125)return quit('noJump')
+       }
+      }finally{
+        if(hint&&(await here(tabId))?.url===tab.url){
+          try{await execute(tabId,amuNotes,{dismiss:true})}catch{}
+        }
       }
     }
   }
@@ -235,8 +258,8 @@ async function collectNotes(tabId,launch,post){
       else{
         if(!link)return quit('uncertain')
         const item=link.split('/').pop()
-        if(chosen.item&&item!==chosen.item)return quit('other')
-        status=chosen.item?'bound':await execute(reader,amuNoteTitle,chosen.title)
+        if(chosen.item&&item!==chosen.item)return quit('mismatch')
+        status=chosen.item&&!chosen.cover?'bound':await execute(reader,amuNoteTitle,chosen.title)
         if(status==='bound'){
           const ack=await post({status:'bound',item,title:chosen.title})
           if(ack.done)return
@@ -244,7 +267,7 @@ async function collectNotes(tabId,launch,post){
         }
       }
     }
-    if((await post({status})).done)return
+    if((await post({status:status==='loading'?'awaitNote':status})).done)return
   }
 }
 
@@ -254,6 +277,11 @@ function amuNotes(state={}) {
   const page=new URL(location.href)
   const stop=status=>({status})
   if(page.origin!=='https://creator.xiaohongshu.com'||page.username||page.password)return stop('other')
+  if(state.dismiss){
+    globalThis.__amuNoteHint?.remove()
+    delete globalThis.__amuNoteHint
+    return stop('dismissed')
+  }
   const visible=e=>{
     if(!e?.getClientRects().length||e.closest('[hidden],[aria-hidden="true"]'))return false
     const css=getComputedStyle(e)
@@ -279,30 +307,66 @@ function amuNotes(state={}) {
   const tabs=all(document,'[role="tab"],.tab-list .tab-item,.tab-list .tab-item--active,.tabs .tab-item,.tab-list .tab')
   const active=e=>e.matches('[aria-selected="true"],.active,.is-active,.selected,.tab-item--active,.tab-active,.tab-selected')
   const released=/^已发布(?:[（(]?(\d+)[）)]?)?$/
-  const publishedTabs=tabs.filter(e=>released.test(compact(e)))
+  let publishedTabs=tabs.filter(e=>released.test(compact(e)))
+  // In the creator's compact layout, the active tab is plain text. Its
+  // search box is specific to the published list, including an empty search.
+  const publishedSearch=find(document,'input[placeholder*="搜索已发布的笔记"],input[aria-label="搜索已发布的笔记"]')
+  if(!publishedTabs.length&&publishedSearch){
+    publishedTabs=all(document,'span,div,li,p,strong,button,label,a').filter(e=>released.test(compact(e))&&
+      !Array.from(e.children).some(c=>released.test(compact(c)))&&
+      [e.parentElement,e.parentElement?.parentElement,e.parentElement?.parentElement?.parentElement,e.parentElement?.parentElement?.parentElement?.parentElement].some(p=>
+        p&&compact(p).length<180&&/审核中/.test(compact(p))&&/未通过|定时发布/.test(compact(p))))
+  }
+  const wait=step=>({status:'loading',step})
   if(!publishedTabs.length){
     const hint=text(document.body).slice(0,300)
-    return stop(/扫码登录|请先登录|请完成验证|安全验证|手机号登录/.test(hint)?'login':state.open?'uncertain':'loading')
+    if(/扫码登录|请先登录|请完成验证|安全验证|手机号登录/.test(hint))return stop('login')
+    return state.open?stop('changed'):wait(publishedSearch?'publishedTab':'publishedList')
   }
   if(publishedTabs.length!==1)return stop('uncertain')
   const tab=publishedTabs[0]
-  if(!active(tab)){
+  if(!active(tab)&&(!publishedSearch||state.selectPublished)){
     if(state.open||tab.closest('a,form,[disabled],[aria-disabled="true"]')||tab.querySelector('a,input,button,[role="button"]'))return stop('uncertain')
-    if(ready(tab))tab.click()
-    return stop('loading')
+    if(!ready(tab))return wait('publishedTab')
+    tab.click()
+    return wait('selectTab')
   }
   const area=tab.closest('[role="tablist"],.tab-list,.tabs')
-  if(area&&tabs.some(e=>e!==tab&&area.contains(e)&&active(e)))return stop('loading')
-  if(find(document,'[aria-busy="true"],.loading-mask,.note-loading,.skeleton'))return stop('loading')
+  if(area&&tabs.some(e=>e!==tab&&!e.contains(tab)&&area.contains(e)&&active(e)))return wait('multipleTabs')
+  if(find(document,'[aria-busy="true"],.loading-mask,.note-loading'))return wait('listBusy')
   const panelId=tab.getAttribute('aria-controls')
   const panel=panelId?document.getElementById(panelId):document
-  if(!panel||panelId&&!visible(panel))return stop('loading')
+  if(!panel||panelId&&!visible(panel))return wait('panel')
   const candidates=all(panel,'.note-item,.note-card,.note-list-item,.note-list .item,.note-list .note,.note-list > li,.note-manager-item,[data-note-id]')
-  const cards=candidates.filter(e=>!candidates.some(p=>p!==e&&p.contains(e)))
+  const top=candidates.filter(e=>!candidates.some(p=>p!==e&&p.contains(e)))
+  const titleSel='.note-title,.title,.note-item-title,.note-name,[data-role="note-title"]'
+  const mediaSel='.cover,.note-cover,.note-image,.cover-img,.note-item-cover,[class*="cover"],[class*="Cover"],img,video,[style*="background-image"]'
+  const stamp=/^(?:发布于\s*)?20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}日?\s+\d{1,2}:\d{2}(?::\d{2})?$/
+  // Derive the smallest visible row containing a single publication time,
+  // a cover and a title. Do not rely on a particular framework class name.
+  const timeNodes=all(panel,'span,div,p,time,em,small').filter(e=>e.childElementCount<=3&&stamp.test(text(e))&&
+    !Array.from(e.children).some(c=>stamp.test(text(c)))&&!e.closest(unsafe))
+  const structural=new Map()
+  for(const clock of timeNodes){
+    let row=clock.parentElement
+    for(let depth=0;row&&row!==panel&&depth<7;depth++,row=row.parentElement){
+      if(timeNodes.some(other=>other!==clock&&row.contains(other)))break
+      if(!find(row,mediaSel))continue
+      const titleNode=find(row,titleSel)||all(row,'div,p,span,h2,h3,h4,strong,a').find(e=>
+        !e.children.length&&!e.closest(unsafe)&&!e.closest(mediaSel)&&text(e)&&
+        !stamp.test(text(e))&&!/^(?:[0-9.万千亿+:]+|置顶|已置顶|已发布|审核中|未通过|仅自己可见|定时发布|草稿)$/.test(compact(e))&&
+        (e.compareDocumentPosition(clock)&4))
+      if(titleNode){structural.set(row,{clock,titleNode});break}
+    }
+  }
+  const cards=top.filter(e=>![...structural.keys()].some(row=>row.contains(e)||e.contains(row)))
+  cards.push(...structural.keys())
+  cards.sort((a,b)=>a.compareDocumentPosition(b)&4?-1:1)
   const count=Number(compact(tab).match(released)[1])
   if(!cards.length){
     if(state.open)return stop('uncertain')
-    return stop(count===0||all(panel,'.empty,.empty-state,.empty-container,.no-data,.empty-text').some(e=>/暂无|还没有|没有笔记|无内容/.test(text(e)))?'empty':'loading')
+    if(count===0||all(panel,'.empty,.empty-state,.empty-container,.no-data,.empty-text').some(e=>/暂无|还没有|没有笔记|无内容/.test(text(e))))return stop('empty')
+    return wait(timeNodes.length?'cardLayout':'cardDates')
   }
   const date=value=>{
     const times=[...value.matchAll(/\b(20\d\d)[-/.年](\d{1,2})[-/.月](\d{1,2})日?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])/g)]
@@ -312,9 +376,30 @@ function amuNotes(state={}) {
     return stamp.toISOString().replace('T',' ').startsWith(out)?out:''
   }
   const rows=[]
-  for(const card of cards){
-    const titleNode=find(card,'.note-title,.title,.note-item-title,.note-name,[data-role="note-title"]')
+  for(const inner of cards){
+    const titleNode=structural.get(inner)?.titleNode||find(inner,titleSel)
     const title=text(titleNode)
+    if(!title)continue
+    // In some layouts the matched node is the information column, while
+    // the cover and its pin badge live in the adjacent column. Expand only
+    // inside this row, never across another note or publication time.
+    const heading=titleNode.getBoundingClientRect()
+    let card=inner,side=[]
+    if(heading.width){
+      for(let region=inner,depth=0;region&&region!==panel&&depth<6;region=region.parentElement,depth++){
+        if(cards.some(n=>n!==inner&&region.contains(n))||timeNodes.filter(n=>region.contains(n)).length>1)break
+        const rect=region.getBoundingClientRect()
+        if(rect.height>450||heading.left-rect.left<42)continue
+        const media=all(region,'img,video,div,span,picture,canvas').filter(node=>{
+          if(node.contains(titleNode)||node.closest(unsafe)||node.querySelector('button,input,form,textarea'))return false
+          const r=node.getBoundingClientRect()
+          return r.width>=38&&r.height>=48&&r.height<=Math.min(350,rect.height+3)&&r.width<=Math.min(330,rect.width*.55)&&
+            r.right<=heading.left+6&&r.right>=heading.left-70&&r.left>=rect.left-3&&
+            r.top<=heading.bottom+8&&r.bottom>=heading.top+18&&r.top>=rect.top-3&&r.bottom<=rect.bottom+3
+        })
+        if(media.length){card=region;side=media;break}
+      }
+    }
     const badges=all(card,'.status,.note-status,.state,.tag,.badge,.publish-status,.note-tag,.pin,.top,.top-tag,.visibility,.note-state,[class*="status"]')
       .filter(e=>!titleNode?.contains(e)&&!e.closest(unsafe)).map(compact)
     for(const e of all(card,'span,div')){
@@ -322,9 +407,11 @@ function amuNotes(state={}) {
         /^(?:已置顶|置顶|审核中|审核未通过|未通过|未发布|待审核|草稿|定时发布|待发布|发布中|仅自己可见|仅我可见|私密|不可见|已下架)$/.test(compact(e)))badges.push(compact(e))
     }
     if(badges.some(t=>/审核中|审核未通过|未通过|审核失败|待审核|未发布|草稿|定时|预约|待发布|发布中|发布失败|仅自己|仅我|私密|不可见|好友可见|已删除|已下架|已隐藏|违规/.test(t)))continue
-    const clock=find(card,'.publish-time,.published-at,.publish-date,.time,.note-time,.date,time,.note-date,.note-item-time')
+    const clock=structural.get(inner)?.clock||find(card,'.publish-time,.published-at,.publish-date,.time,.note-time,.date,time,.note-date,.note-item-time')
     const published=date(text(clock)||text(card).replace(title,''))
-    const pinned=badges.some(b=>/^(?:已)?置顶$/.test(b))
+    const pinned=/^(?:已)?置顶/.test(compact(card))&&!/^(?:已)?置顶/.test(compact(titleNode))||badges.some(b=>/^(?:已)?置顶$/.test(b))||
+      (card.innerText||'').split(/\n/).some(line=>/^(?:已)?置顶$/.test(line.trim())&&line.trim()!==title)||
+      all(card,'span,div,em,b,i,strong,label,p').some(e=>!titleNode?.contains(e)&&!e.closest(unsafe)&&/^(?:已)?置顶$/.test(compact(e)))
     const ids=new Set()
     for(const el of [card,...all(card,'[data-note-id]')]){
       const id=el.dataset.noteId
@@ -343,35 +430,83 @@ function amuNotes(state={}) {
       if(!url||clean.searchParams.has('xsec_token'))url=clean.href
     }
     if(ids.size>1||!title||(!ids.size&&!published))continue
-    rows.push({card,titleNode,pinned,note:{title,published,item:[...ids][0]||'',url}})
+    const covers=[...new Set([...side,...all(card,mediaSel)])].filter(e=>{
+      if(e.closest(unsafe)||e.querySelector(unsafe)||clock&&e.contains(clock)||titleNode&&e.contains(titleNode)||e.closest('a'))return false
+      const r=e.getBoundingClientRect(),c=card.getBoundingClientRect()
+      if(c.width&&(!r.width||r.width<40||r.height<40||r.width>c.width*.68))return false
+      if(e.matches('img,video')&&c.width&&r.left>c.left+c.width*.54)return false
+      return true
+    })
+    const note={title,published,item:[...ids][0]||'',url}
+    if(covers.length)note.cover=true
+    rows.push({card,titleNode,pinned,note,covers})
   }
-  if(!rows.length)return stop('uncertain')
+  if(!rows.length)return stop('noCards')
   const notes=rows.map(r=>r.note)
   if(state.open){
     const same=(a,b)=>a&&a.title===b.title&&a.published===b.published&&(a.item||'')===b.item
-    if(!Array.isArray(state.notes)||state.notes.length!==notes.length||!notes.every((n,i)=>same(state.notes[i],n)))return stop('uncertain')
+    if(!Array.isArray(state.notes)||state.notes.length!==notes.length||!notes.every((n,i)=>same(state.notes[i],n)))return stop('changed')
     const match=rows.filter(r=>same(state.open,r.note))
-    if(rows.length!==cards.length||match.length!==1||!state.open.published||state.open.url||match[0].note.url)return stop('uncertain')
-    const {card,titleNode}=match[0]
-    for(const target of [titleNode,find(card,'.cover,.note-cover,.note-image,.cover-img,.note-item-cover')]){
-      if(!target||target.closest('a,'+unsafe)||target.querySelector('a,'+unsafe)||dangerous.test(text(target)))continue
-      let safe=true
-      for(let node=target;node&&node!==card.parentElement;node=node.parentElement){
-        const classes=node===card?Array.from(node.classList).filter(c=>c!=='note-manager-item').join(' '):node.className
-        if(/edit|delete|manage|action|operation|publish(?!ed)/i.test(classes)||dangerous.test((node.getAttribute('aria-label')||'')+(node.getAttribute('title')||'')))safe=false
+    if(match.length!==1||!state.open.published&&!state.open.item||state.open.url!==match[0].note.url)return stop('changed')
+    const {card,titleNode,covers}=match[0]
+    if(state.hint){
+      if(!state.open.item&&rows.filter(r=>r.note.title===state.open.title).length!==1)return stop('uncertain')
+      const box=document.createElement('div')
+      box.setAttribute('role','status')
+      box.style.cssText='position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:max-content;max-width:86vw;z-index:2147483646;pointer-events:none;background:#104e47;color:white;padding:12px 18px;border-radius:10px;box-shadow:0 6px 32px #0003;font:15px/1.7 system-ui'
+      box.textContent='阿木客服已选中《'+state.open.title+'》。如未自动打开，请在两分钟内点这条笔记的封面，随后会继续获取。'
+      globalThis.__amuNoteHint?.remove()
+      globalThis.__amuNoteHint=box
+      document.body.append(box)
+      setTimeout(()=>box.remove(),125000)
+      return stop('hint')
+    }
+    // A dashboard title can be ordinary non-interactive text. The cover
+    // opens the platform-generated detail link, including its session fields.
+    const targets=covers.length?[...covers].reverse():[titleNode]
+    const isAction=e=>e.closest('a,button,input,select,textarea,form,[role="button"],[disabled],[aria-disabled="true"],[contenteditable="true"]')
+    const risk=/edit|delete|action|operation|publish(?!ed)|setting|menu|remove|popover/i
+    const safeTarget=el=>{
+      if(!el||!card.contains(el)||el===card||isAction(el)||el.querySelector('a,button,input,form,textarea,select')||
+         dangerous.test(text(el).replace(/^(?:已)?置顶(?=\s|\d|$)/,'')))return false
+      for(let node=el;node&&node!==card;node=node.parentElement){
+        if(risk.test(String(node.className))||dangerous.test((node.getAttribute('aria-label')||'')+(node.getAttribute('title')||'')))return false
       }
-      if(safe&&ready(target)){
+      return true
+    }
+    // Resolve the actual visible hit on the cover. Video overlays and play
+    // icons can be siblings of the image rather than its descendants.
+    card.scrollIntoView({block:'center',behavior:'instant'})
+    const box=card.getBoundingClientRect(),heading=titleNode.getBoundingClientRect()
+    const media=covers.filter(node=>{
+      const r=node.getBoundingClientRect()
+      return r.width>=42&&r.height>=42&&r.right<=heading.left+6&&r.left>=box.left-3&&r.top>=box.top-3&&
+        r.bottom<=box.bottom+3&&r.width<=box.width*.54&&r.height<=box.height+3&&safeTarget(node)
+    })
+    let issue=media.length?'covered':covers.length?'notClickable':all(card,mediaSel).length?'missingMedia':'noMediaInRow'
+    for(const node of media.reverse()){
+      const r=node.getBoundingClientRect()
+      const hit=document.elementFromPoint(r.left+r.width*.45,r.top+r.height*.46)
+      if(!hit||!card.contains(hit)||!safeTarget(hit))continue
+      if(hit!==node&&!node.contains(hit)&&!hit.contains(node)&&hit.parentElement!==node.parentElement)continue
+      hit.click()
+      return stop('opening')
+    }
+    for(const target of targets){
+      if(!safeTarget(target)||target.closest(unsafe)||target.querySelector(unsafe))continue
+      if(!covers.length&&!target.matches('[role="link"],[tabindex="0"]')&&getComputedStyle(target).cursor!=='pointer')continue
+      if(ready(target)){
         target.click()
         return stop('opening')
       }
     }
-    return stop('uncertain')
+    return {status:'noCover',step:issue}
   }
   const filters=all(document,'input,select,.filter-item.active,.filter-selected,.filter .selected,.filter .active,.filter-tag,.selected-filter')
   const filtered=filters.some(e=>!cards.some(c=>c.contains(e))&&
     (e.matches('input,select')?e.value.trim()&&!['all','全部'].includes(e.value)&&(!/^(checkbox|radio)$/.test(e.type)||e.checked):!/^全部(?:类型|笔记|时间)?$/.test(text(e))))
   const pagers=all(document,'.pagination,.ant-pagination,.pagination-wrapper,[class*="pagination-container"]')
-  const current=all(document,'.pagination .active,.pagination .is-active,.pagination-item-active,[aria-current="page"],.ant-pagination-item-active,.page-current,.current-page')
+  const current=all(document,'.pagination .active,.pagination .is-active,.pagination-item-active,.pagination [aria-current="page"],nav[aria-label*="分页"] [aria-current="page"],.ant-pagination-item-active,.page-current,.current-page')
   const first=current.every(e=>compact(e)==='1')&&(!pagers.length||current.length>0)&&
     [...page.searchParams].every(([k,v])=>/^(page|pageNo|pageNum|pageIndex)$/.test(k)&&v==='1')&&!page.hash
   const sorts=all(document,'.sort,.sort-item.active,.sort-selected,.sort-label,.sort-type,.order,.order-by,[aria-sort]').map(e=>compact(e)+(e.getAttribute('aria-sort')||''))
@@ -385,9 +520,9 @@ function amuNotes(state={}) {
   // Published defaults to newest first. A complete list, an explicit descending
   // control or two ordinary dated rows are needed to check that assumption.
   const evidence=count===notes.length||ordinary.length>=2||newest&&ordinary.length>0
-  const canLatest=first&&!filtered&&!unknownSort&&ordered&&unique&&rows.length===cards.length&&
-    notes.every(n=>n.published)&&evidence
-  return {status:'catalog',notes,canLatest}
+  const checks={first,unfiltered:!filtered,sort:!unknownSort,ordered,unique,complete:rows.length===cards.length,
+    covered:timeNodes.every(clock=>cards.some(card=>card.contains(clock))),dated:notes.every(n=>!!n.published),evidence}
+  return {status:'catalog',notes,canLatest:Object.values(checks).every(Boolean),checks}
 }
 // END_AMU_NOTES
 
