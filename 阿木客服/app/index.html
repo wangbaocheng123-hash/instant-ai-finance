@@ -78,6 +78,14 @@ details{padding:10px 0}summary{cursor:pointer;font-size:13px;color:var(--teal)}
 #blank .illustration{width:268px;max-height:27vh;margin:0 auto 16px}
 #blank h2{font-size:22px}#blank p{color:var(--muted);margin:9px 0 22px}#blank .row{justify-content:center}
 #blank button{padding:10px 18px;font-size:14px}.topnote{padding:8px 25px;background:#fff4d9;color:#765524;font-size:13px}
+#blank>div{margin-block:auto}
+@media(max-height:720px){
+ #blank{padding-block:8px 14px}
+ #blank .illustration{max-height:clamp(48px,calc(100vh - 490px),118px);margin-bottom:6px}
+ #blank h2{font-size:18px}#blank p{margin:4px 0 12px}
+ #blank button{padding-block:7px}
+}
+@media(max-height:550px){#blank .illustration{display:none}}
 dialog{border:0;border-radius:16px;width:616px;max-width:90vw;max-height:90vh;box-shadow:0 19px 60px #101f1930;padding:24px 27px;color:var(--ink)}
 dialog::backdrop{background:#142c274f}dialog[open]{animation:appear .15s ease-out}
 @keyframes appear{from{opacity:.3;transform:translateY(5px)}}dialog .back{margin-top:21px;justify-content:flex-end}
@@ -206,14 +214,23 @@ nav .navLane{gap:8px}
 @media(max-height:910px){nav button,aside>button{padding-block:7px}.brand{padding-bottom:14px}.grouplabel{padding-top:9px}}
 @media(max-height:780px){nav button,aside>button{padding-block:5px}#foot{padding-top:6px;margin-top:6px}}
 @media(max-width:1140px){#intake{padding-inline:13px}#intake .stat{padding-inline:5px}.batchTime{display:none}}
-#scopeBar{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:0 26px;border-block:1px solid #c5d9f2;background:#e3efff;--muted:#405d82;--teal:#174e96}
-#sites{display:flex;gap:18px;align-items:center;overflow-x:auto}
-#sites button{padding:12px 2px 10px;border:0;border-radius:0;border-bottom:3px solid transparent;color:#3f5c82;background:none}
-#sites button:hover{color:#0c3976;border-bottom-color:#81a8dc}
-#sites button[aria-pressed=true]{color:var(--teal)}
-#sites button[aria-pressed=true]{border-bottom-color:var(--teal);font-weight:700}
+#scopeBar{display:grid;grid-template-columns:auto auto minmax(0,1fr);align-items:center;column-gap:14px;padding:8px 26px 0;border-block:1px solid #c5d9f2;background:#e9f2ff;--muted:#405d82;--teal:#174e96}
+#regions,#specialSites,#regionSites{display:flex;align-items:center}
+#regions{gap:2px;padding:3px;border-radius:9px;background:#d2e3fa}
+#regions button,#specialSites button{color:#345477;padding:5px 12px;border:0;background:none;border-radius:7px;gap:6px}
+#regions button:hover,#specialSites button:hover{background:#f8fbff}
+#regions button[aria-pressed=true],#specialSites button[aria-pressed=true]{background:var(--teal);color:white;font-weight:600}
+#regions span{font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
+#regions [aria-pressed=true] span{color:#dfedff}
+#sites{display:contents}
+#specialSites{grid-column:2;grid-row:1;gap:2px;border-left:1px solid #b6cde8;padding-left:12px}
+#regionSites{grid-column:1/-1;grid-row:2;flex-wrap:wrap;column-gap:clamp(4px,1vw,18px);margin-top:4px}
+#regionSites:empty{margin-top:8px}
+#regionSites button{padding:6px 8px 7px;border:0;border-radius:0;border-bottom:3px solid transparent;color:#35577f;background:none}
+#regionSites button:hover{color:#0c3976;border-bottom-color:#81a8dc}
+#regionSites button[aria-pressed=true]{color:var(--teal);border-bottom-color:var(--teal);font-weight:700}
 #video{max-width:100%;flex:1;min-width:0;background:#fff;color:#203f68;border-color:#b6cde8}
-#workSelect{min-width:0;display:flex;align-items:center;gap:8px;flex:1;max-width:min(50%,530px)}
+#workSelect{grid-column:3;grid-row:1;justify-self:end;min-width:0;display:flex;align-items:center;gap:8px;width:min(100%,530px)}
 #workSelect span{white-space:nowrap}
 #latestBar{border-top:none;padding-block:9px}
 #latestSummary{gap:3px}
@@ -225,8 +242,10 @@ nav .navLane{gap:8px}
 #headerScope{white-space:nowrap}
 #items .msg{overflow-wrap:anywhere}
 header{padding-block:15px}
-@media(max-width:1100px){#scopeBar{padding-inline:16px;gap:11px}#sites{gap:10px}#workSelect span{display:none}#sites button{font-size:12px}}
-@media(max-height:770px){header{padding-block:9px}#intake{padding-block:2px}#sites button{padding-block:8px}#latestBar{padding-block:6px}#bar{padding-bottom:7px}}
+@media(max-width:1130px){#scopeBar{padding-inline:16px;column-gap:10px}#regionSites{column-gap:4px}#regionSites button{padding-inline:6px}#specialSites{padding-left:8px}}
+@media(max-width:875px){#workSelect span{display:none}#scopeBar{padding-inline:11px}#regions button,#specialSites button{padding-inline:8px}}
+@media(max-width:650px){#regionSites{grid-row:3}#workSelect{grid-row:2;grid-column:1/-1;width:100%;margin-top:5px}}
+@media(max-height:770px){header{padding-block:9px}#intake{padding-block:2px}#regionSites button{padding-block:4px}#scopeBar{padding-top:5px}#latestBar{padding-block:6px}#bar{padding-bottom:7px}}
 #topicBar{padding:7px 23px;gap:10px 16px;border-bottom:1px solid var(--line);background:#f7f6ff;flex-wrap:wrap}
 #topics{gap:4px;flex-wrap:wrap}
 #topics button{background:transparent;border:0;padding:6px 10px;color:#4c4666;gap:6px;border-radius:7px}
@@ -268,7 +287,11 @@ header{padding-block:15px}
 <header id="commentHead"><h1 id="heading">全部评论</h1><label class="search"><span id="mag" class="row"></span><input id="q" aria-label="搜索评论" placeholder="搜昵称、原文，或输入「最近七天问价格的人」"><kbd>Ctrl K</kbd><button class="link hide" id="clear" data-act="clear">清空</button></label><button id="importBtn" data-act="import" data-ico="plus">导入评论</button><button class="primary" id="webBtn" data-act="web" data-ico="down">浏览器获取</button></header>
 <header id="bookHead"><h1>木工知识库</h1><label class="search"><span class="row" id="bookMag"></span><input id="bookQuery" aria-label="搜索知识" placeholder="搜索标题、问法、回复或作品"></label><button id="bookFolder" data-act="kFolder" data-ico="folder" title="存放图纸、照片和问答资料，随备份和迁移包保存">打开文件夹</button><button class="primary" data-act="kNew" data-ico="plus">新增知识</button></header>
 <header id="publishHead"><h1>视频发布</h1></header>
-<section id="scopeBar" aria-label="平台和作品"><div id="sites" role="group" aria-label="选择评论平台"></div><label id="workSelect"><span class="small">当前范围</span><select id="video" aria-label="按作品筛选"></select></label></section>
+<section id="scopeBar" aria-label="平台和作品">
+ <div id="regions" role="group" aria-label="选择平台分组"></div>
+ <div id="sites" role="group" aria-label="选择评论平台"><div id="specialSites"></div><div id="regionSites"></div></div>
+ <label id="workSelect"><span class="small">当前范围</span><select id="video" aria-label="按作品筛选"></select></label>
+</section>
 <section class="row spread hide" aria-label="抖音最新作品" id="latestBar"><div class="fill" id="latestSummary" role="status"></div><div class="column" id="latestActions"></div></section>
 <div class="row spread hide" id="webBar"></div>
 <section id="intake" class="row" aria-label="最近一批新增评论"></section>
@@ -339,6 +362,16 @@ window.chrome.webview.addEventListener('message',e=>{
 })
 window.addEventListener('unhandledrejection',ev=>{ev.preventDefault();toast(ev.reason.message||'操作未完成')})
 let platforms={}
+const regionLabels={cn:'国内',global:'国外'}
+const lastSite=new Map()
+const regionMembers=key=>list.platforms.filter(s=>s.region===key)
+function regionOf(id){return list.platforms.find(s=>s.id===id)?.region}
+async function chooseRegion(key){
+ if(!list.platforms||key===regionOf(platform))return
+ const members=regionMembers(key)
+ const target=members.find(s=>s.id===lastSite.get(key))||members[0]
+ if(target)await changeScope(target.id,'current')
+}
 const siteConfig=()=>list.sites?.find(s=>s.id===platform)
 const creatorSites={
  xhs:{kind:'笔记',hint:'打开所选浏览器的小红书创作后台，按发布时间查找最新笔记。首次使用请按提示授权。'},
@@ -382,12 +415,22 @@ const localWxv=vid=>/^wxv:local-[a-f0-9]{64}$/.test(vid)
 const visibleVid=vid=>localWxv(vid)?'本地识别':vid
 const manualOnly=()=>platform!=='all'&&!siteConfig()
 function drawScope(){
- platforms={...Object.fromEntries(list.sites.map(s=>[s.id,s.label])),other:'未归类',all:'全部平台'}
+ platforms={...Object.fromEntries(list.platforms.map(s=>[s.id,s.label])),other:'未归类',all:'全部平台'}
  const active=activeWork()
- const family=Object.keys(platforms).filter(k=>k!=='other'||list.other||platform==='other')
+ const region=regionOf(platform)
+ if(region)lastSite.set(region,platform)
+ const siteButton=k=>'<button data-act="site" data-arg="'+esc(k)+'" aria-pressed="'+(k===platform)+'"'+
+  (k==='tiktok'?' title="TikTok（TK）"':'')+'>'+esc(platforms[k])+'</button>'
+ const focus=document.activeElement
+ const refocus=focus?.matches('#scopeBar button')?[focus.dataset.act,focus.dataset.arg]:null
  const name=inComments()?'评论':inBook()?'知识':'视频'
  $('sites').setAttribute('aria-label','选择'+name+'平台')
- $('sites').innerHTML=family.map(k=>'<button data-act="site" data-arg="'+k+'" aria-pressed="'+(k===platform)+'">'+platforms[k]+'</button>').join('')
+ $('regions').innerHTML=Object.entries(regionLabels).map(([key,label])=>
+  '<button data-act="region" data-arg="'+key+'" aria-pressed="'+(key===region)+'" aria-controls="regionSites">'+
+  label+'<span aria-hidden="true">'+regionMembers(key).length+'</span></button>').join('')
+ $('specialSites').innerHTML=siteButton('all')+(list.other||platform==='other'?siteButton('other'):'')
+ $('regionSites').innerHTML=region?regionMembers(region).map(s=>siteButton(s.id)).join(''):''
+ if(refocus)document.querySelector('#scopeBar [data-act="'+refocus[0]+'"][data-arg="'+refocus[1]+'"]')?.focus({preventScroll:true})
  const current=list.options.find(w=>w.key===list.current)
  const workName=x=>(x.title||(localWxv(x.vid)?'视频作品':x.vid))+' · '+x.account+(x.vid&&!x.vid.includes(':~')?' · '+visibleVid(x.vid):'')
  const entries=platform==='all'?[['all','全部平台的'+name]]:
@@ -397,7 +440,8 @@ function drawScope(){
  $('video').value=work
  $('video').disabled=platform==='all'
  $('video').title=active?workName(active):$('video').selectedOptions[0]?.textContent||''
- if(section==='publish')$('publishScope').textContent=platforms[platform]+(platform==='all'?'':' · '+(work==='all'?'全部作品':active?.title||'当前作品'))
+ if(section==='publish')$('publishScope').textContent=(region?regionLabels[region]+' · ':'')+platforms[platform]+
+  (work==='all'&&platform!=='all'?' · 全部作品':active?.title?' · '+active.title:'')
  $('webBtn').classList.toggle('hide',manualOnly())
  $('importBtn').classList.toggle('primary',manualOnly())
  $('latestBar').setAttribute('aria-label',platforms[platform]+'作品')
@@ -417,7 +461,7 @@ async function changeScope(site,next,id=0,keepLane=true){
   platform=site
   work=platform==='all'?'all':next
   reset();lane=keep
-  webDraft='';chosen=platform==='all'?list.sites.map(s=>s.id):[platform]
+  webDraft='';chosen=list.sites.filter(s=>platform==='all'||s.id===platform).map(s=>s.id)
   if(id)$('q').value='A'+String(id).padStart(5,'0')
   await refresh(id)
  }finally{switching=false}
@@ -432,17 +476,18 @@ function workspaceBanner(){
  const active=activeWork(),site=platforms[platform],all=platform==='all',cfg=siteConfig()
  const label=all?'全部平台 · 统一筛选':site+(work==='all'?' · 全部作品':' · 当前'+(cfg?.kind||'作品'))
  const title=active?.title||(!list.selected?'暂无当前作品':'')
- const hint=all?'勾选多个平台，按作品链接分批获取。选中评论后进入对应平台处理。':
-  (platform==='wxv'&&creatorSite().hint)||cfg?.hint||'可导入该平台的评论文件。'
+ const hint=all?'可查看国内和国外的所有评论。浏览器获取支持'+list.sites.map(s=>s.label).join('、')+'。':
+  (platform==='wxv'&&creatorSite().hint)||cfg?.hint||(platform==='other'?'无法确定来源的评论保留在这里。':'目前支持手动导入评论，暂未接入浏览器获取。')
  const jobs=tasks.filter(j=>!j.latest&&j.item.startsWith(platform+':'))
  const creator=jobs.find(j=>j.creator&&(!j.finished||!j.bound))
  const report=creator||jobs.find(j=>j.item===active?.vid)||(!active&&jobs.find(j=>!j.finished))||(!active&&jobs.at(-1))
- const button=all?'多平台获取':active?.url?'获取当前'+cfg?.kind+'评论':'获取'+cfg?.kind+'评论'
+ const kind=cfg?.kind||'作品'
+ const button=all?'多平台获取':active?.url?'获取当前'+kind+'评论':'获取'+kind+'评论'
  const note=creatorSite()
  const commands=note?((jobs.some(j=>!j.finished)?btn('web','查看进度','primary'):
   btn('noteLatest',icon('down')+'获取最新'+note.kind+'评论','primary'))+
   (jobs.some(j=>!j.finished)?'':btn('noteList','选择其他'+note.kind,'link'))):
-  (manualOnly()?'':btn(active?.url?'webCurrent':'web',icon('down')+button,'primary'))+
+  manualOnly()?'':btn(active?.url?'webCurrent':'web',icon('down')+button,'primary')+
   (platform==='dy'?btn('showCurrent','返回最新作品','link'):active?.url?btn('web','选择其他作品','link'):'')
  if($('latestActions').dataset.layout!==commands){
   $('latestActions').innerHTML=commands;$('latestActions').dataset.layout=commands
@@ -655,18 +700,35 @@ async function select(id){
  $('detail').scrollTop=0
 }
 const foot=(a,txt)=>'<div class="row back">'+btn('close','取消')+btn(a,txt,'primary')+'</div>'
+function importOptions(){
+ return opts([['auto','按表格或链接识别']])+Object.entries(regionLabels).map(([key,label])=>
+  '<optgroup label="'+label+'">'+opts(regionMembers(key).map(s=>[s.id,s.label]))+'</optgroup>').join('')
+}
+function updateImportFields(){
+ const site=list.platforms.find(s=>s.id===$('originSite').value)
+ const manual=site&&!site.browser
+ $('url').disabled=!!manual
+ $('url').placeholder=manual?'暂不支持链接，请填作品编号':'完整作品链接，可留空'
+ $('manualItem').placeholder=manual?'建议填写固定编号，方便去重':'无链接时建议填写'
+ if(manual)$('url').value=''
+ clearPreview()
+}
 function imp(t='paste'){
  if(list.demo){toast('请先退出示例。');return}
  tabId=t;picked=null
  let tabs='<div class="tabs">'+[['paste','粘贴评论'],['file','导入文件'],['ocr','截图识别'],['api','授权同步']].filter(([k])=>k!=='api'||['all','dy'].includes(platform)).map(([k,v])=>btn('tab',v,t===k?'on':'',k)).join('')+'</div>'
  let fields='<div class="row"><label class="fill">作品名称<input id="title" placeholder="可选，建议填写"></label><label class="fill">作品链接<input id="url" placeholder="完整作品链接，可留空"></label></div>'
- if(t!=='api')fields='<div class="row"><label class="fill">来源平台<select id="originSite">'+opts([['auto','按表格或链接识别'],...Object.entries(platforms).filter(([k])=>!['all','other'].includes(k))])+'</select></label><label class="fill">作品编号<input id="manualItem" placeholder="无链接时建议填写"></label></div>'+fields
+ if(t!=='api')fields='<div class="row"><label class="fill">来源平台<select id="originSite">'+importOptions()+'</select></label><label class="fill">作品编号<input id="manualItem" placeholder="无链接时建议填写"></label></div>'+fields
  let text='<textarea id="raw" rows="6" aria-label="评论内容" placeholder="每行一条，支持直接粘贴表格&#10;小木：这个鲁班凳多少钱？&#10;小溪：想看榫卯制作教程"></textarea>'
  let html=t==='api'?'<p>仅供已获抖音开放平台视频评论权限的自有或授权账号。作品网址只能标注来源，不能代替 Item ID。</p><div class="column gap"><label>授权账号 Open ID<input id="openid" autocomplete="off"></label><label>作品 Item ID<input id="item"></label><label>访问令牌（仅本次运行有效）<input type="password" id="token" autocomplete="off"></label><label><input id="replies" type="checkbox" checked> 一起读取评论回复</label>'+fields+'</div><div class="row back">'+btn('disconnect','清除授权')+btn('sync','同步评论','primary')+'</div>':
  '<div class="column gap">'+(t==='paste'?text:t==='file'?'<button class="drop" data-act="browse">'+icon('up')+'<b id="picked">点击选择评论文件</b><small>CSV、XLSX 首张表、TSV、JSON 或 TXT</small></button><input id="file" hidden type="file" accept=".csv,.xlsx,.tsv,.json,.txt">'+btn('template',icon('down')+'保存 CSV 导入模板','link'):
  '<p>按 Win + Shift + S 框选评论，回到这里按 Ctrl + V。可连续粘贴多张，也可从文件选择。识别后请核对每行昵称和原文。</p><input id="img" type="file" multiple accept="image/png,image/jpeg">'+text)+fields+'<label>所属账号<input id="account" placeholder="默认阿木爷爷"></label></div><div id="pre"></div>'+foot('preview','预览导入')
  modal('导入评论',tabs+html)
- if($('originSite'))$('originSite').value=['all','other'].includes(platform)?'auto':platform
+ if($('originSite')){
+  $('originSite').value=['all','other'].includes(platform)?'auto':platform
+  $('originSite').onchange=updateImportFields
+  updateImportFields()
+ }
  if(t==='file')$('file').onchange=()=>{picked=$('file').files[0];$('picked').textContent=picked?.name||'点击选择评论文件';clearPreview()}
  if(t==='ocr')$('img').onchange=()=>readShots([...$('img').files])
  if(t==='paste')$('raw').focus()
@@ -1123,6 +1185,7 @@ async function action(a,v){
  }
  case 'webRetry':tasks=await call('web.retry',{key:v});showJobs();webSchedule();break
  case 'webStop':tasks=await call('web.stop',{key:v});await latestRequest('status');showJobs();webSchedule();await refresh(current?.id);break
+ case 'region':await chooseRegion(v);break
  case 'site':await changeScope(v,'current');break
  case 'showCurrent':await changeScope('dy','current');break
  case 'enterSite':await changeScope(r.platform,r.work,r.id,false);break

@@ -33,19 +33,34 @@ def normal(row):
     if row.get('kind') in ['author','author_comment','author_reply']:out['mine']='1'
     return out
 
-# These capabilities drive the workbench, tab picker and browser permission list.
-WEB_SITES={
-    'dy':dict(label='抖音',host='www.douyin.com',builtin=True,kind='作品',hint='使用视频或图文作品的完整网址。'),
-    'xhs':dict(label='小红书',host='www.xiaohongshu.com',builtin=True,kind='笔记',hint='从创作后台获取最新发布的笔记，也可以选择其他笔记。'),
-    'wxv':dict(label='视频号',host='channels.weixin.qq.com',builtin=False,kind='作品',hint='使用带 objectId 或 feedId 的网页作品详情。只有分享卡片、播放器或未显示评论区时，请改用导入。'),
-    'bili':dict(label='哔哩哔哩',host='www.bilibili.com',builtin=False,kind='视频',hint='打开视频后使用地址栏的 BV 或 av 完整链接。若发生跳转，请用最终地址。'),
+# Region is for navigation. Local imports and knowledge use stable platform IDs
+# regardless of which region is selected or whether a browser adapter exists.
+PLATFORM_GROUPS={
+    'cn':{
+        'dy':'抖音','xhs':'小红书','wxv':'视频号','bili':'哔哩哔哩',
+        'weibo':'微博','baijia':'百家号','penguin':'企鹅号','wechat':'微信公众号',
+        'sohu':'搜狐视频','toutiao':'今日头条',
+    },
+    'global':{'tiktok':'TikTok','youtube':'YouTube','facebook':'Facebook','instagram':'Instagram'},
 }
-PLATFORMS={k:v['label'] for k,v in WEB_SITES.items()}
+PLATFORMS={k:label for group in PLATFORM_GROUPS.values() for k,label in group.items()}
+# Only sites with a browser adapter may enter the tab picker and permission list.
+WEB_SITES={
+    'dy':dict(label=PLATFORMS['dy'],host='www.douyin.com',builtin=True,kind='作品',hint='使用视频或图文作品的完整网址。'),
+    'xhs':dict(label=PLATFORMS['xhs'],host='www.xiaohongshu.com',builtin=True,kind='笔记',hint='从创作后台获取最新发布的笔记，也可以选择其他笔记。'),
+    'wxv':dict(label=PLATFORMS['wxv'],host='channels.weixin.qq.com',builtin=False,kind='作品',hint='使用带 objectId 或 feedId 的网页作品详情。只有分享卡片、播放器或未显示评论区时，请改用导入。'),
+    'bili':dict(label=PLATFORMS['bili'],host='www.bilibili.com',builtin=False,kind='视频',hint='打开视频后使用地址栏的 BV 或 av 完整链接。若发生跳转，请用最终地址。'),
+}
+# Before 0.9 only the four original prefixes were reserved. An unclassified
+# import could legitimately have a work number such as "weibo:12".
+NEW_PREFIXES=set(PLATFORMS)-{'dy','xhs','wxv','bili'}
+WORK_PREFIXES=tuple(k+':' for k in PLATFORMS)
+_PREFIX=re.compile(r'^('+'|'.join(map(re.escape,PLATFORMS))+r'):(.+)$')
 PLATFORMS['other']='未归类'
-_PLAT_NAMES={alias:k for k,v in PLATFORMS.items() for alias in (k,v)}
-_PLAT_NAMES.update({'douyin':'dy','xiaohongshu':'xhs','微信视频号':'wxv','b站':'bili','bilibili':'bili'})
+_PLAT_NAMES={alias.lower():k for k,v in PLATFORMS.items() for alias in (k,v)}
+_PLAT_NAMES.update({'douyin':'dy','xiaohongshu':'xhs','微信视频号':'wxv','b站':'bili','bilibili':'bili',
+                    '公众号':'wechat','头条':'toutiao','tk':'tiktok','yt':'youtube','fb':'facebook','ig':'instagram'})
 _SOURCES={label+suffix:k for k,label in PLATFORMS.items() for suffix in ('','浏览器','授权','导入')}
-_PREFIX=re.compile(r'^('+'|'.join(map(re.escape,WEB_SITES))+r'):(.+)$')
 _BVID=re.compile(r'BV[A-Za-z0-9]{10}|av[0-9]{1,24}')
 _DY_HOSTS=('www.douyin.com','m.douyin.com','creator.douyin.com','v.douyin.com')
 
@@ -98,8 +113,10 @@ def platform_of(row):
     """Read old records without rewriting their identifiers or signatures."""
     vid=_text(row.get('vid'))
     prefix=_PREFIX.fullmatch(vid)
-    if prefix:return prefix[1]
-    source=_SOURCES.get(_text(row.get('source')))
+    origin=_text(row.get('source'))
+    source=_SOURCES.get(origin)
+    if prefix and (prefix[1] not in NEW_PREFIXES or not origin or source==prefix[1]):
+        return prefix[1]
     if source:return source
     for value in (row.get('url'),vid if vid.startswith('https://') else ''):
         if value:
@@ -109,6 +126,10 @@ def platform_of(row):
 
 def import_scope(row,defaults):
     """Validate one manual row against its import defaults. Return (vid, url)."""
+    return import_record(row,defaults)[:2]
+
+def import_record(row,defaults):
+    """Also return the platform so new local imports can mark their origin."""
     title=_text(row.get('title')) or _text(defaults.get('title'))
     platforms=set()
     ids=set()
@@ -138,6 +159,9 @@ def import_scope(row,defaults):
             add_link(raw)
             continue
         prefix=_PREFIX.fullmatch(raw)
+        if prefix and prefix[1] in NEW_PREFIXES and platforms=={'other'}:
+            # Round-trip a pre-0.9 unclassified work exported with its original ID.
+            prefix=None
         if prefix:
             tagged=True
             platforms.add(prefix[1])
@@ -155,22 +179,22 @@ def import_scope(row,defaults):
     url=urls[0] if urls else ''
     if k=='other':
         if '://' in item:raise ValueError('请填写作品编号，链接需使用支持的平台网址。')
-        return item or title,''
+        return item or title,'',k
     if not item:
         # Local-only group. Never treat a title or an empty label as a knowledge scope.
-        return k+':~'+next(iter(labels),title),''
+        return k+':~'+next(iter(labels),title),'',k
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,160}',item):
         raise ValueError('请填写有效的作品编号，或使用对应平台的完整作品链接。')
     if not tagged and not explicit and url and k in ('dy','xhs'):
         # Pre-0.6 CSV files had no platform column. Preserve the old signature.
         old=_text(row.get('vid')) or _text(defaults.get('item'))
-        if old.startswith('https://'):return url,url
-        return (item if old or '/video/' in url else url),url
+        if old.startswith('https://'):return url,url,k
+        return (item if old or '/video/' in url else url),url,k
     if not url:
         if k=='dy' and re.fullmatch(r'[0-9]{15,22}',item):url='https://www.douyin.com/video/'+item
         if k=='xhs' and re.fullmatch(r'[a-fA-F0-9]{16,32}',item):url='https://www.xiaohongshu.com/explore/'+item
         if k=='bili' and _BVID.fullmatch(item):url='https://www.bilibili.com/video/'+item
-    return k+':'+item,url
+    return k+':'+item,url,k
 
 def date_text(x):
     x=str(x or '').strip()

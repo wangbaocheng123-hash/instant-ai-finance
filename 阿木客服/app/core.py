@@ -4,7 +4,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
-from formats import PLATFORMS, platform_of, import_scope
+from formats import PLATFORM_GROUPS, PLATFORMS, WORK_PREFIXES, NEW_PREFIXES, platform_of, import_scope, import_record
 from intent import reply_evidence, inquiry_topic, technical_question
 from formats import normal, parse, safeurl, date_text, ocrlines
 from intent import LABELS, classify, draft, norm, query
@@ -58,13 +58,16 @@ def work_key(row):
     """A title alone (including an empty one) is never a work identifier."""
     vid=row['vid']
     if not vid or vid.partition(':')[2].startswith('~'):return ''
-    if not vid.startswith(('dy:','xhs:','wxv:','bili:')) and row.get('url'):
+    if row.get('url') and not vid.startswith(WORK_PREFIXES):
         try:
             page=browser.work_url(row['url'])
             if vid in (page['item'],page['canonical']):
                 vid=page['platform']+':'+page['item']
         except ValueError:pass
     if vid==row['title'] or vid.startswith(('http://','https://')):return ''
+    # Keep the old knowledge key for an unclassified work with the same raw ID.
+    platform=row.get('platform') or platform_of(row)
+    if platform in NEW_PREFIXES:return digest([platform,row['account'],vid])
     return digest([row['account'],vid])
 
 
@@ -477,12 +480,14 @@ class Desk:
                 name=x.get('name') or '未提供昵称'
                 account=defaults.get('account') or x.get('account') or '阿木爷爷'
                 title=x.get('title') or defaults.get('title') or ''
+                origin=source
                 if official or source in browser.WEB_SOURCES or source=='示例':
                     url=safeurl(x.get('url') or defaults.get('url',''))
                     vid=defaults.get('item') or x.get('vid') or url or title
                 else:
-                    vid,url=import_scope(x,defaults)
-                platform=platform_of(dict(vid=vid,url=url,source=source))
+                    vid,url,imported=import_record(x,defaults)
+                    if imported in NEW_PREFIXES:origin=PLATFORMS[imported]+'导入'
+                platform=platform_of(dict(vid=vid,url=url,source=origin))
                 cid=x.get('cid','');parent=x.get('parent') or ''
                 if parent=='0':parent=''
                 uid=x.get('uid') or ''
@@ -523,7 +528,7 @@ class Desk:
                 mine=x.get('mine','').lower() in ('1','是','true') or (official and account==uid)
                 tags,score,reason=classify(body,samples,mine)
                 idx=db.execute('''INSERT INTO comments(signature,source,account,vid,title,url,cid,parent,uid,name,body,likes,published,received,tags,score,reason,state)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(sig,source,account,vid,title,url,cid,parent,uid,name,body,likes,pub,moment,','.join(map(str,tags)),score,reason,'已归档' if mine or 7 in tags else '待回复')).lastrowid
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(sig,origin,account,vid,title,url,cid,parent,uid,name,body,likes,pub,moment,','.join(map(str,tags)),score,reason,'已归档' if mine or 7 in tags else '待回复')).lastrowid
                 db.execute('INSERT INTO arrivals VALUES(?,?)',(idx,run))
                 if mine and parent:evidence.append(idx)
                 elif not mine and (cid.startswith('web-') or (not cid and not self.demo)):
@@ -761,6 +766,8 @@ class Desk:
         selected=current if work=='current' else work
         if selected!='all' and selected not in options:selected=''
         self.selection=dict(platform=platform,selected=selected,options=list(options.values()),
+            platforms=[dict(id=k,label=label,region=region,browser=k in browser.WEB_SITES)
+                       for region,group in PLATFORM_GROUPS.items() for k,label in group.items()],
             sites=[dict(id=k,**v) for k,v in browser.WEB_SITES.items()],
             current=current,identified=identified,noteLabel=note_label,other=any(r['platform']=='other' for r in self.cache))
         scoped=[r for r in self.cache if r['work'] in options and
