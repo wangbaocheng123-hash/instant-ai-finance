@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:3,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:4,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -140,7 +140,7 @@ async function readWork(tabId,launch,origin,platform,item,state,post,creator=fal
       else if(creator&&platform==='xhs'&&tabLink('xhs',new URL(tab.url))!==origin+'/explore/'+item)
         data={status:/^\/(?:login|verify|captcha)(?:\/|$)/.test(new URL(tab.url).pathname)?'login':'other'}
       else {
-        const spec=creator&&platform==='wxv'?{item,platform,creator:true,expectedTitle:bound?.title,requireTitle:bound?.requireTitle}:{item,platform}
+        const spec=creator&&platform==='wxv'?{item,platform,creator:true,expectedTitle:bound?.title,expectedPublished:bound?.published,requireTitle:bound?.requireTitle}:{item,platform}
         const [reply]=await chrome.scripting.executeScript({target:{tabId},func:amuScan,args:[spec,state]})
         data=reply.result || {status:'error'}
         if(bound&&(await chrome.tabs.get(tabId)).url!==bound.url)data={status:'other'}
@@ -595,6 +595,7 @@ async function collectWxv(tabId,launch,post){
   if(!start||start.url!==launch)return send('other')
   await chrome.tabs.update(tabId,{url:origin+'/platform',muted:true})
   let last='',delay=450,selected,reader=tabId,before,owner,manual=false,probes=0
+  let managerStamp='',fallback=false
   const navigation=new Set()
   while(!selected){
     await wait(delay)
@@ -658,29 +659,63 @@ async function collectWxv(tabId,launch,post){
       }
     }
     const t=await tab(reader)
-    let status=await stateOf(t),step='detail'
+    let status=await stateOf(t),step='detail',diag
+    if(status)managerStamp=''
     if(!status){
       // Require the visible comment panel itself to establish its association.
       // Probe never returns comments or presses a control.
-      const probe=await inject(reader,amuScan,{platform:'wxv',creator:true,probe:true,item:selected.item,expectedTitle:selected.title},{})
+      const probe=await inject(reader,amuScan,{platform:'wxv',creator:true,probe:true,item:selected.item,
+        expectedTitle:selected.title,expectedPublished:selected.published},{})
       status=probe?.status||'error'
+      if(probe?.step)step=probe.step
+      diag=probe?.diag
+      if(status==='bound'&&probe.manager){
+        // Ignore mutable counts. Require stable identity across two polls
+        // while a newly selected video's header and comments settle.
+        const signature=JSON.stringify([reader,t.url,probe.item])
+        if(managerStamp!==signature){
+          managerStamp=signature
+          if((await send('awaitWork','managerLoading',diag)).done)return
+          continue
+        }
+      }else managerStamp=''
       if(status==='bound'){
         const item=probe.item
         if(!/^[1-9]\d{0,23}$/.test(item)||selected.item&&selected.item!==item)return send('mismatch')
         const link=tabLink('wxv',new URL(t.url))
         if(link&&!(new URL(link).searchParams.get('objectId')===item||new URL(link).searchParams.get('feedId')===item))return send('mismatch')
         if((await tab(reader))?.url!==t.url)return send('changed')
-        const ack=await post({status:'bound',item,title:selected.title,link})
+        const ack=await post({status:'bound',item,title:selected.title,link,managerCount:probe.managerCount,diag})
         if(ack.done)return
-        return readWork(reader,'',origin,'wxv',item,ack,post,true,{url:t.url,title:selected.title,requireTitle:!selected.item})
+        return readWork(reader,'',origin,'wxv',item,ack,post,true,{url:t.url,title:selected.title,
+          published:selected.published,requireTitle:!selected.item})
       }
       if(status==='other')return send('mismatch')
       if(status==='unbound'){status='awaitWork';step='unbound'}
       if(status==='loading'&&selected.source==='recent'&&(manual||++probes>=6)){
+        // A home counter can be a non-interactive statistic. Use the
+        // video management view once, only within this task's own tab.
+        if(!fallback&&selected.published&&selected.commentCount!=null&&reader===tabId&&owner?.url===t.url&&
+           /^\/platform(?:\/(?:home|index))?\/?$/.test(new URL(t.url).pathname)){
+          const check=await inject(reader,amuWxvCatalog,{navigation:[...navigation]})
+          if(check?.status==='login'||check?.status==='restricted'){
+            if((await send(check.status)).done)return
+            continue
+          }
+          if(check?.status!=='catalog'||check.notes.filter(n=>n.title===selected.title&&n.published===selected.published&&
+             n.item===selected.item&&n.source===selected.source).length!==1)return send('changed')
+          if((await send('awaitWork','managerLoading',check.diag)).done)return
+          const current=await tab(reader)
+          if(current?.url!==t.url||current.pendingUrl||current.status==='loading')return send('changed')
+          before=null
+          fallback=true
+          await chrome.tabs.update(reader,{url:origin+'/platform/interaction/comment?isImageMode=0',muted:true})
+          continue
+        }
         status='awaitWork';step='manual'
       }
     }
-    const ack=await send(status,step)
+    const ack=await send(status,step,diag)
     if(ack.done)return
   }
 }

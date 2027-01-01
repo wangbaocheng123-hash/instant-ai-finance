@@ -177,11 +177,19 @@ function amuScan(job, state) {
     const feed=path=>/^\/web\/pages\/feed\/?$/.test(path)
     const home=path=>/^\/platform\/(?:home|index)\/?$/.test(path)
     const platform=path=>home(path)||/^\/platform(?:\/(?:post|content|video|feed|work|comment|manage)(?:\/(?:detail|comments?|list|manage|published|post|video|index|\d+)){0,2})?\/?$/.test(path)
+    const management=url=>creator&&/^\/platform\/interaction\/comment\/?$/.test(url.pathname)
     const idsOf=url=>['objectId','feedId'].flatMap(k=>url.searchParams.getAll(k))
     const valid=id=>typeof id==='string'&&/^\d{1,24}$/.test(id)
     const check=url=>{
       if(url.origin!=='https://channels.weixin.qq.com'||url.username||url.password)return 'other'
       if(/\/(?:login|captcha|verify)(?:\/|$)/i.test(url.pathname))return 'login'
+      if(management(url)){
+        if(url.hash||![...url.searchParams].every(([k])=>k==='isImageMode')||
+           url.searchParams.getAll('isImageMode').length>1)return 'managerUnsupported'
+        if(url.searchParams.has('isImageMode')&&url.searchParams.get('isImageMode')!=='0')
+          return url.searchParams.get('isImageMode')==='1'?'managerMode':'managerUnsupported'
+        return
+      }
       const ids=idsOf(url)
       if(!(feed(url.pathname)||creator&&platform(url.pathname))||url.hash||home(url.pathname)&&url.search||
          Array.from(url.searchParams.keys()).some(k=>/^action$/i.test(k))||
@@ -190,6 +198,7 @@ function amuScan(job, state) {
     }
     if(job.platform!=='wxv'||!valid(job.item)&&!(probe&&(job.item==null||job.item==='')))return {status:'other'}
     const gate=check(u)
+    if(gate==='managerMode')return probe?{status:'awaitWork',step:'managerMode'}:{status:'other'}
     if(gate)return {status:gate}
     let styles=new WeakMap()
     const rendered=e=>{
@@ -253,6 +262,250 @@ function amuScan(job, state) {
         trees.push({node:child,hosts:[...hosts,host],page:actual,outer:[...outer,...idsOf(page),...idsOf(src)]})
       }
     }
+    // Input is the verified single-video comment pane, never the video list.
+    function managementRows(root,tab){
+      // Exclude the work summary above the active comment tab.
+      const within=(el,sel)=>all(el,sel).filter(n=>n===tab||tab.compareDocumentPosition(n)&Node.DOCUMENT_POSITION_FOLLOWING)
+      const pending={status:'loading',step:'commentRows'}
+      const rowSel=row+',[data-comment-id],[data-reply-id],[data-role=reply-item]'
+      const userSel='.nickname,.nick-name,.nick_name,.user-name,.comment-nickname,.author-name,[data-role=nickname]'
+      const bodySel='.comment-content,.comment_content,.comment-text,.reply-content,.content,[data-role=content]'
+      const badge='.author-tag,.author-label,.author-badge,[data-role=author-tag]'
+      const actions='button,[role=button],.actions,.operations,.operation,.comment-actions,.reply-btn,.more,.like-count'
+      const entries=new Map(),rows=[],keys=new Map(),groups=new Set(),counts=new Set()
+      let invalid=0
+      const own=(el,s)=>all(el,s).find(n=>n.closest(rowSel)===el)
+      for(const el of within(root,rowSel)){
+        const user=own(el,userSel),cell=own(el,bodySel)
+        if(user&&cell&&!cell.contains(user)&&!cell.querySelector(rowSel+','+children))
+          entries.set(el,{user,cell,clock:own(el,'time,.time,.comment-time,.date'),mine:text(own(el,badge))==='作者'})
+      }
+      // Generated classes. Require a date in a distinct name header, an
+      // avatar and a separate body. Never interpret the nickname as a badge.
+      const date=/^20\d\d[年/.-]\d{1,2}[月/.-]\d{1,2}日?\s+\d{1,2}:\d\d(?::\d\d)?$/
+      const inside=n=>{for(let p=n;p&&p!==root;p=p.parentElement)if(entries.has(p))return p}
+      const fields='div,span,p,time,small,strong,a,b,em'
+      const leaves=within(root,fields).filter(e=>!e.children.length&&!e.closest(actions+','+bodySel+',form,[contenteditable=true]'))
+      for(const clock of leaves.filter(n=>date.test(text(n)))){
+        if(entries.has(clock.closest(rowSel)))continue
+        let head=clock.parentElement
+        while(head&&head!==root&&text(head)===text(clock))head=head.parentElement
+        if(!head||head===root)continue
+        const names=leaves.filter(n=>head.contains(n)&&text(n)&&n.compareDocumentPosition(clock)&4)
+        if(!names.length||names.length>2||names.length===2&&text(names[1])!=='作者')continue
+        const user=names[0]
+        for(let el=head.parentElement;el&&el!==root;el=el.parentElement){
+          if(entries.has(el))break
+          const avatar=all(el,'img,.avatar,[class*="avatar"],[style*="background-image"]').find(n=>n.compareDocumentPosition(head)&4)
+          if(!avatar)continue
+          let cell
+          for(let p=head;p&&p!==el;p=p.parentElement){
+            const next=p.nextElementSibling
+            if(next&&visible(next)&&!next.matches(actions+','+children)&&!next.querySelector(rowSel+','+children)){
+              cell=next;break
+            }
+          }
+          if(!cell||cell.contains(clock)||all(cell,'time').length)break
+          entries.set(el,{user,cell,clock,mine:names.length===2})
+          break
+        }
+      }
+      const nodes=[...entries.keys()].sort((a,b)=>a.compareDocumentPosition(b)&4?-1:1)
+      for(const el of within(root,rowSel))if(!entries.has(el)&&!nodes.some(n=>el.contains(n)))invalid++
+      const outside=s=>within(root,s).filter(e=>!inside(e)&&!e.closest(rowSel))
+      for(const label of outside('.comment-count,.comment-header,.comment-title,.comment-total,[data-role=comment-count],h3,[role=tab]')){
+        const m=text(label).replace(/[\s,，]/g,'').match(/^(?:(?:全部)?评论[:：]?[（(]?|共)?(\d{1,9})(?:[)）]|条评论|条)?$/)
+        if(m)counts.add(Number(m[1]))
+      }
+      const empty=!nodes.length&&!invalid&&outside('.empty,.empty-tip,.comment-empty,.no-comment,.no-comments,[data-role=empty]').some(e=>/^(?:暂无评论|还没有评论|暂无留言|暂时没有评论)[。！!]?$/.test(text(e)))
+      if(!nodes.length&&(!empty||[...counts].some(Boolean)))return pending
+      const ended=empty||outside('.no-more,.end,.list-end,.comment-end').some(e=>/^(没有更多|暂无更多|到底了|已到底)/.test(text(e)))
+      if(counts.size>1)invalid++
+      const total=empty?0:counts.size===1?[...counts][0]:null
+      const owner=el=>{
+        const outer=inside(el.parentElement)
+        if(outer)return outer
+        const group=el.closest(thread)
+        if(group)return nodes.find(n=>group.contains(n))
+        // A main row and an indented reply container may be siblings.
+        // Never attach an author to a comment by name or adjacency alone.
+        for(let p=el.parentElement;p&&p!==root;p=p.parentElement){
+          const main=p.firstElementChild
+          if(main===el)continue
+          if(entries.has(main)&&main.parentElement===p&&!main.contains(el)&&el.parentElement!==p&&
+             (el.closest(children)||el.getBoundingClientRect().left>main.getBoundingClientRect().left+8))return main
+        }
+      }
+      for(const el of nodes){
+        const {user,cell,clock,mine}=entries.get(el)
+        const par=owner(el),nested=par&&par!==el||el.closest(children)||el.matches('.reply-item,.reply_item,.sub-comment-item,[data-role=reply-item]')
+        const pid=el.dataset.parentId==='0'?'':el.dataset.parentId
+        const parent=nested?keys.get(par):pid?'id:'+pid:''
+        if(nested&&!parent||pid&&(parent!=='id:'+pid||!rows.some(r=>r.key===parent&&!r.parent))){invalid++;continue}
+        const name=text(user),uid=user.dataset.userId||el.dataset.userId||''
+        const body=visibleContent(cell,actions)
+        if(!name||!body||body.length>12000){invalid++;continue}
+        const raw=el.dataset.commentId||el.dataset.replyId||el.id.match(/^comment[-_](\w+)$/)?.[1]
+        const id=/^[\w-]{1,160}$/.test(raw||'')?raw:''
+        const key=rowKey(id,parent,uid||name,body)
+        keys.set(el,key)
+        const likes=text(own(el,'.like-count,.like_count,.like .count'))
+        rows.push(id&&knownIds.has(id)?{key,parent,uid,known:true}:
+          {key,parent,uid,name,body,mine,likes:/^\d+$/.test(likes)?Number(likes):0,published:text(clock)})
+      }
+      if(!rows.length&&!empty)return pending
+      for(const b of within(root,'button,[role=button],.show-more,.more-replies,.reply-more,.expand')){
+        if(b.closest(bodySel+',form')||!/^(?:(?:展开|查看|加载)(?:全部|更多)?(?:\d+条?)?回复|更多回复|展开更多)$/.test(text(b).replace(/\s/g,'')))continue
+        const key=keys.get(inside(b)||owner(b))
+        if(key)groups.add(key)
+        else invalid++
+      }
+      const result={status:'reading',rows,invalid,groups:[...groups],total,title:'',empty,ended,more:groups.size}
+      if(state.skip===-3)root.scrollIntoView({block:'start',behavior:'instant'})
+      if((state.skip??-1)===-1&&!ended)nodes.at(-1)?.scrollIntoView({block:'end',behavior:'instant'})
+      if(state.skip>=0&&!state.cooldown&&groups.size){
+        const target=state.target||result.groups[state.skip]
+        if(groups.has(target))result.attempt=target
+      }
+      return result
+    }
+    // Video comment management is a two-pane page. The URL identifies
+    // the inbox, never the work. Resolve the rail and the header separately.
+    function manager(){
+      const diag={managerCards:0,matchedCards:0,headers:0,ids:0,commentRows:0}
+      const wait=step=>probe?{status:'awaitWork',step,diag}:{status:'other'}
+      const normalize=s=>String(s||'').normalize('NFC').replace(/[\u200b\ufeff]/g,'').replace(/\s+/g,' ').trim()
+      const label=e=>normalize(text(e))
+      const target=normalize(job.expectedTitle)
+      const stamp=s=>{
+        const m=normalize(s).match(/^(20\d\d)[./年-](\d\d?)[./月-](\d\d?)日?\s+(\d\d?):(\d\d)(?::(\d\d))?$/)
+        if(!m)return ''
+        const [,y,mo,d,h,mi,ss]=m
+        const v=y+'-'+mo.padStart(2,'0')+'-'+d.padStart(2,'0')+' '+h.padStart(2,'0')+':'+mi+(ss?':'+ss:'')
+        return new Date(Date.UTC(+y,+mo-1,+d,+h,+mi,+(ss||0))).toISOString().replace('T',' ').startsWith(v)?v:''
+      }
+      const when=stamp(job.expectedPublished)
+      const sameTime=v=>v&&v.slice(0,16)===when.slice(0,16)&&(v.length!==19||when.length!==19||v===when)
+      if(!target||!when)return wait('managerSelect')
+      const excluded=row+',form,[role=dialog],.comment-content,.reply-content,[contenteditable=true]'
+      const leaves=nodes=>nodes.filter(n=>!nodes.some(x=>n!==x&&n.contains(x)))
+      const after=(a,b)=>!!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING)
+      const elements=(body,rx)=>leaves(Array.from(body.querySelectorAll('*')).filter(e=>
+        rx.test(normalize(e.textContent))&&visible(e)&&!e.closest(excluded)&&rx.test(label(e))))
+      const active=e=>e.matches('[aria-selected=true],[aria-current=true],[aria-current=page]')||
+        [...e.classList].some(c=>/(^|[-_])(selected|active|current)$/i.test(c))
+      const tabOff=e=>(e.closest('[role=tab],button')||e).getAttribute('aria-selected')==='false'
+      const regions=[]
+      for(const {node,page} of trees){
+        if(page.href!==u.href)continue
+        if(all(node,'[aria-busy=true],.loading-mask,.weui-loading-mask,.el-loading-mask').length)return wait('managerLoading')
+        const videos=elements(node,/^全部视频(?:\s*[（(]?\d+[)）]?)?$/)
+        const tabs=elements(node,/^全部评论(?:\s*[（(]?\d+[)）]?)?$/)
+        if(!videos.length&&!tabs.length)continue
+        if(!videos.length)return wait('managerSelect')
+        if(!tabs.length)return wait('managerFilter')
+        if(tabs.length!==1||videos.length!==1)return wait('managerLoading')
+        const [v]=videos,[tab]=tabs
+        if(tabOff(tab))return wait('managerFilter')
+        const [video]=elements(node,/^视频$/),[pictures]=elements(node,/^图文$/)
+        if(video&&tabOff(video)||pictures&&active(pictures.closest('[role=tab]')||pictures)||
+           !u.searchParams.has('isImageMode')&&(!video||!active(video.closest('[role=tab]')||video)))return wait('managerMode')
+        const filters=all(node,'[role=tab]')
+        if(filters.some(e=>active(e)&&/^(?:未回复|已回复|精选|已精选|待处理|未读)(?:评论)?$/.test(label(e))))return wait('managerFilter')
+        let common=tab.parentElement
+        while(common&&!common.contains(v))common=common.parentElement
+        if(!common)return wait('managerLoading')
+        const branch=e=>{
+          while(e.parentElement&&e.parentElement!==common)e=e.parentElement
+          return e
+        }
+        regions.push({left:branch(v),right:branch(tab),tab})
+      }
+      if(regions.length!==1)return wait('managerLoading')
+      const [{left,right,tab}]=regions
+      if(!left||!right||left===right||left.contains(tab)||right.contains(left))return wait('managerLoading')
+      const clocks=part=>elements(part,/^20\d\d[./年-].*\d:\d\d(?::\d\d)?$/).filter(n=>stamp(label(n)))
+      // In compact cards the timestamp is sometimes a text node
+      // immediately followed by a counter in the same container.
+      const whenOf=el=>stamp(label(el))||stamp(Array.from(el.childNodes)
+        .filter(n=>n.nodeType===3).map(n=>n.textContent).join(' ').replace(/[|｜]\s*$/,''))
+      const times=leaves(Array.from(left.querySelectorAll('*')).filter(e=>
+        /^20\d\d[./年-]/.test(normalize(e.textContent))&&visible(e)&&!e.closest(excluded)&&whenOf(e)))
+      const heads=clocks(right).filter(n=>after(n,tab))
+      diag.managerCards=times.length
+      diag.headers=heads.length
+      if(!times.length||heads.length!==1)return wait('managerLoading')
+      const titles=part=>leaves(Array.from(part.querySelectorAll('*')).filter(el=>
+        normalize(el.textContent)===target&&visible(el)&&!el.closest(excluded)&&label(el)===target))
+      // The header must have its own title and time, outside comment rows.
+      const head=heads[0],names=titles(right).filter(e=>after(e,head)&&!e.contains(head))
+      if(names.length!==1||!sameTime(stamp(label(head))))return wait('managerSelect')
+      let header=head.parentElement
+      while(header&&header!==right&&!header.contains(names[0]))header=header.parentElement
+      if(!header||header===right||header.contains(tab))return wait('managerLoading')
+      while(header.parentElement!==right&&!header.parentElement.contains(tab))header=header.parentElement
+      const cardFor=clock=>{
+        let card=clock.parentElement,found
+        while(card&&card!==left){
+          if(times.some(t=>t!==clock&&card.contains(t)))break
+          if(card.querySelector('img,video,[style*="background-image"],[class*="cover"],[class*="thumb"]')||
+            card.matches('li,article,[role=option],[data-feed-id],[data-object-id],.feed-item,.video-item,[data-role=work-item]')){
+            if(!found||active(card)||card.matches('[aria-selected],[data-feed-id],[data-object-id]'))found=card
+          }
+          card=card.parentElement
+        }
+        return found
+      }
+      const cards=times.map(cardFor)
+      const matches=times.filter((time,i)=>sameTime(whenOf(time))&&cards[i]&&
+        titles(cards[i]).filter(n=>after(n,time)&&!n.contains(time)).length===1)
+      diag.matchedCards=matches.length
+      if(matches.length!==1)return wait('managerSelect')
+      const clock=matches[0],card=cards[times.indexOf(clock)]
+      if(card.getAttribute('aria-selected')==='false'||cards.some(e=>e&&e!==card&&active(e)))return wait('managerSelect')
+      const counters=elements(card,/^(?:(?:全部)?评论(?:数)?\s*[:：]?\s*)?[\d,]+$/).filter(n=>after(clock,n)&&
+        !n.closest('a,button,[role=button]')&&!n.contains(clock)&&!n.closest('.like,.share,.views,.play-count'))
+      const count=n=>Number(label(n).replace(/^(?:全部)?评论(?:数)?\s*[:：]?\s*/,'').replace(/,/g,''))
+      if(counters.length===1){
+        const el=counters[0],v=count(el)
+        if(Number.isInteger(v)&&v>=0&&v<=100000000&&
+           (/评论/.test(label(el))||el.closest('.comment-count,[data-role=comments],[aria-label*="评论"]')||
+             el.parentElement?.querySelector('svg,i,[class*="comment"]')))diag.managerCount=v
+      }
+      // Only the selected rail entry and the independent work header may
+      // provide a work ID. Never use comment links, an index or the total.
+      const ids=new Set()
+      for(const block of [card,header]){
+        for(const node of [block,...all(block,'[data-feed-id],[data-object-id],a[href]')]){
+          if(node.closest(excluded))continue
+          for(const name of ['data-feed-id','data-object-id'])if(node.hasAttribute(name))ids.add(node.getAttribute(name))
+          if(!node.matches('a[href]'))continue
+          let link
+          try{link=new URL(node.href,u)}catch{continue}
+          if(link.origin!==u.origin||link.username||link.password||
+            !(feed(link.pathname)||/^\/platform\/(?:post|video|work|feed|content)\/detail\/?$/.test(link.pathname)))continue
+          const values=idsOf(link)
+          if(values.length>1)return {status:'other'}
+          for(const id of values)ids.add(id)
+        }
+      }
+      diag.ids=ids.size
+      diag.commentRows=all(right,row).filter(e=>after(tab,e)).length
+      const [id]=ids
+      if(ids.size>1||ids.size&&(!valid(id)||id[0]==='0'||job.item&&id!==job.item))return {status:'other'}
+      if(!ids.size&&(!job.item||job.requireTitle||!active(card)))return wait('managerId')
+      const item=id||job.item
+      if(all(right,'[data-feed-id],[data-object-id]').some(el=>['data-feed-id','data-object-id'].some(k=>
+         el.hasAttribute(k)&&el.getAttribute(k)!==item)))return {status:'other'}
+      if(right.closest('.mixed-comments,[data-scope=all]')||all(right,'.mixed-comments,[data-scope=all]').length)return wait('managerSelect')
+      const lists=all(right,list).filter(e=>after(tab,e)&&!e.closest(row))
+      if(lists.filter(e=>!lists.some(n=>n!==e&&n.contains(e))).length>1)return wait('managerSelect')
+      if(probe)return {status:'bound',item,manager:true,managerCount:diag.managerCount,diag}
+      const output=managementRows(right,tab)
+      if(output.status==='loading')return {...output,diag}
+      return output
+    }
+    if(management(u))return manager()
     if(!panels.length)return {status:'loading'}
     if(panels.length!==1)return {status:'other'}
     const {root,roots,tree:{hosts,page,outer}}=panels[0]

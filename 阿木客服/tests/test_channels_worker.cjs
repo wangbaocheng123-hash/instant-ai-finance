@@ -32,11 +32,17 @@ const dashboard=mode=>'<section>昨日数据<div>新增评论<span>56</span></di
   '<button>发表视频</button></header><div>'+
   recentCard('新作品','2026年12月20日 15:21',2,mode==='recent')+
   recentCard('旧作品','2026年12月15日 16:40',12,true)+'</div></section>'
+const managerURL=home+'/interaction/comment?isImageMode=0'
+const managerHTML='<main><h1>评论管理</h1><section><p>全部视频</p><article data-feed-id="'+id+'" class="active">'+
+  '<img><p>新作品</p><time>2026/12/20 15:21</time><span><i></i>3</span></article></section>'+
+  '<section><header><div>新作品</div><time>2026年12月20日 15:21</time></header><div role="tab">全部评论</div>'+
+  '<button>写评论</button>'+comments+'</section></main>'
 async function run(mode){
   let location=address,html='',child=null,granted=!['allow','deny'].includes(mode),round=0
   const recent=mode.startsWith('recent')
   const automatic=recent&&!['recentManual','recentWrong'].includes(mode)
   const framed=mode==='recentFrame',component=mode==='recentComponent'
+  const manager=mode.startsWith('recentManager')
   const actions=[],moves=[],posted=[]
   const chrome={
     runtime:{getURL:()=>access,getManifest:()=>({optional_host_permissions:[site+'/*']}),onMessage:{addListener(){}}},
@@ -49,6 +55,7 @@ async function run(mode){
         location=url;moves.push(url)
         if(url===home)html=mode==='login'?'<div class="login-mask">请登录</div>':mode==='blocked'?'<div role="alert">访问受限</div>':
           recent?dashboard(automatic?'recent':mode):'<a href="/platform/post/list">作品管理</a>'
+        else if(url===managerURL&&manager)html=managerHTML
         else if(url===target)html=comments
         else assert.equal(url,access+'?sites=wxv')
       }
@@ -56,7 +63,7 @@ async function run(mode){
     windows:{get:async()=>({state:'normal'})},
     scripting:{executeScript:async({target:where,func,args})=>{
       assert.ok(granted)
-      const {window:w}=new JSDOM(where.tabId===2?comments:html,{url:where.tabId===2?child:location,runScripts:'outside-only'})
+      const {window:w}=new JSDOM(where.tabId===2?(child===managerURL?managerHTML:comments):html,{url:where.tabId===2?child:location,runScripts:'outside-only'})
       let inner=w.document
       if(framed||component){
         const top=w.document
@@ -84,7 +91,13 @@ async function run(mode){
         ev.preventDefault()
         const label=ev.target.textContent
         actions.push(label)
-        if(recent&&label==='2'&&ev.target.getAttribute('aria-label')==='查看评论')html+=panel(id)
+        if(manager&&label==='2'){
+          if(mode==='recentManagerChild')child=managerURL
+          else if(mode!=='recentManagerFallback'){
+            location=managerURL
+            html=mode==='recentManagerNoId'?managerHTML.replace('data-feed-id','data-other'):managerHTML
+          }
+        }else if(recent&&label==='2'&&ev.target.getAttribute('aria-label')==='查看评论')html+=panel(id)
         if(label==='作品管理'){location=list;html=listing(mode)}
         if(label==='查看评论'){
           if(mode==='child'){child=target;return}
@@ -101,7 +114,7 @@ async function run(mode){
       const p=JSON.parse(options.body)
       const ack=v=>({ok:true,json:()=>v})
       if(p.nonce){
-        assert.equal(p.wxvCreator,3)
+        assert.equal(p.wxvCreator,4)
         const info=JSON.stringify({spec,sites:{wxv:host},known:[],session:'testing'})
         return ack({info,proof:await ctx.sign(p.nonce+':'+info)})
       }
@@ -127,6 +140,11 @@ async function run(mode){
         if(mode==='stale')html=listing(mode,true)
         return ack({noteIndex:1,note:p.notes[1]})
       }
+      if(manager&&p.status==='awaitWork'){
+        if(p.step==='managerId')return ack({done:true})
+        assert.equal(p.step,'managerLoading')
+        return ack({done:false})
+      }
       if(recent&&p.status==='awaitWork'){
         assert.equal(p.step,'manual')
         assert.deepEqual(actions,[])
@@ -136,6 +154,12 @@ async function run(mode){
       }
       if(p.status==='bound'){
         assert.equal(p.item,id)
+        if(manager){
+          assert.equal(p.managerCount,3)
+          assert.equal(p.link,'')
+          assert.equal(posted.at(-2).step,'managerLoading')
+          if(mode==='recentManagerSwitch')html=html.replace('年12月20日','年12月19日')
+        }
         if(mode==='switch')html=panel('555')
         if(mode==='recentSwitch')html=panel(id).replace('新作品','其他作品')
         if(mode==='recentURL')location=list
@@ -147,7 +171,8 @@ async function run(mode){
   await ctx.collect(address,1)
   assert.doesNotMatch(JSON.stringify(posted),/private=|\/platform\/post|\/platform\?/)
   if(recent){
-    assert.deepEqual(moves,[home])
+    assert.deepEqual(moves,mode==='recentManagerFallback'?[home,managerURL]:[home])
+    if(manager)assert.ok(!JSON.stringify(posted).includes('interaction/comment'))
     assert.deepEqual(actions,automatic?['2']:[])
     assert.equal(round,2)
     assert.equal(posted.some(p=>p.status==='awaitWork'&&p.step==='manual'),!automatic)
@@ -155,7 +180,7 @@ async function run(mode){
   return {actions,posted,moves,last:posted.at(-1)}
 }
 async function main(){
-  for(const mode of ['allow','direct','field','drawer','child','noId','recent','recentManual','recentFrame','recentComponent']){
+  for(const mode of ['allow','direct','field','drawer','child','noId','recent','recentManual','recentFrame','recentComponent','recentManager','recentManagerChild','recentManagerFallback']){
     const {moves,last,actions}=await run(mode)
     assert.equal(last.status,'reading',mode)
     assert.equal(last.item,id)
@@ -168,7 +193,7 @@ async function main(){
       assert.deepEqual(moves,[home,target])
     }else assert.deepEqual(actions,['作品管理','查看评论'])
   }
-  const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other',recentWrong:'mismatch',recentSwitch:'other',recentURL:'other'}
+  const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other',recentWrong:'mismatch',recentSwitch:'other',recentURL:'other',recentManagerSwitch:'other',recentManagerNoId:'awaitWork'}
   for(const [mode,status] of Object.entries(failures)){
     const {last,posted}=await run(mode)
     assert.equal(last.status,status,mode)

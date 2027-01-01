@@ -218,6 +218,12 @@ async function run(){
  assert.equal(clip.length,1)
  await act('wxvDiag',diagnostic().querySelector('button').dataset.arg)
  assert.equal(clip[1],'视频号 · 内嵌页不可读　列表诊断　视频标签 1　日期 4　识别作品 0')
+ const managerDiag={managerCards:5,matchedCards:1,headers:1,ids:0,commentRows:4,managerCount:5,item:123,title:'模拟标题',url:'链接'}
+ pollJobs=[pollJobs[0],{...pollJobs[1],diag:managerDiag,diagStep:'managerId'}]
+ await desk.webPoll()
+ assert.ok(diagnostic().open)
+ await act('wxvDiag',diagnostic().querySelector('button').dataset.arg)
+ assert.equal(clip[2],'视频号 · 管理页核对编号　评论诊断　管理页作品 5　匹配作品 1　详情标题 1　编号个数 0　评论行 4　管理页计数 5')
  await act('noteList')
  assert.equal(diagnostic(),null)
  await assert.rejects(act('wxvDiag','wxv-session'),/任务已变化/)
@@ -241,6 +247,12 @@ async function run(){
  assert.equal(doc.querySelector('#video').value,'current')
  assert.equal(doc.querySelector('#sites [aria-pressed=true]').dataset.arg,'wxv')
  assert.doesNotMatch(doc.querySelector('#webJobs').textContent,/跨平台|另一平台/)
+ pollJobs=[pollJobs[0],{...pollJobs[1],source:'recent',commentCount:4,managerCount:5,status:'需核对',
+  finished:true,reason:'数量不一致',diag:managerDiag,diagStep:'commentRows'}]
+ await desk.webPoll()
+ assert.match(doc.querySelector('#webJobs').textContent,/卡片参考 4 条评论 · 评论管理 5 条/)
+ assert.match(diagnostic().textContent,/读取评论内容/)
+ assert.doesNotMatch(diagnostic().textContent,/模拟|链接|123/)
  pollJobs=[]
  await desk.webPoll()
  await act('close')
@@ -265,7 +277,7 @@ async function run(){
  await act('site','all')
  await act('lane','')
  assert.equal(doc.querySelectorAll('#items .entry').length,3)
- assert.equal(clip.length,2)
+ assert.equal(clip.length,3)
  const currentSection=()=>doc.querySelector('#menu [aria-pressed=true]').dataset.arg
  const selectedSite=()=>doc.querySelector('#sites [aria-pressed=true]').dataset.arg
  assert.equal(currentSection(),'comments')

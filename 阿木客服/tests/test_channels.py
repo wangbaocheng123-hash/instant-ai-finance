@@ -282,20 +282,25 @@ class ChannelsTests(unittest.TestCase):
         self.assertNotIn('diag',x.view())
 
     def test_versions_and_permissions(self):
-        for version in (0,1,2,3):
+        for version in (0,1,2,3,4):
             j=self.begin()
             secret='offline-test'
             b=Bridge(j,secret)
             host=urlsplit(b.address)
             conn=HTTPConnection(host.hostname,host.port,timeout=3)
             try:
+                conn.request('GET',host.path)
+                page=conn.getresponse().read().decode()
+                self.assertIn('若客户端提示助手版本过旧，请关闭此页',page)
+                self.assertIn(helper_version(),page)
+                self.assertNotIn(secret,page)
                 nonce='a'*64
                 proof=hmac.new(secret.encode(),('hello:'+b.address+':'+nonce).encode(),hashlib.sha256).hexdigest()
                 body=json.dumps(dict(nonce=nonce,proof=proof,sites=1,creator=2,wxvCreator=version))
                 conn.request('POST',host.path,body,{'Origin':'chrome-extension://'+'a'*32})
                 response=conn.getresponse()
-                self.assertEqual(response.status,200 if version==3 else 409)
-                if version==3:
+                self.assertEqual(response.status,200 if version==4 else 409)
+                if version==4:
                     task=json.loads(json.loads(response.read())['info'])
                     self.assertEqual(task['sites'],{'wxv':'channels.weixin.qq.com'})
                     self.assertTrue(task['spec']['creator'])
@@ -307,5 +312,62 @@ class ChannelsTests(unittest.TestCase):
                 conn.close()
                 b.stop()
                 if not j.finished:self.d.call('web.stop',dict(key=j.key))
+
+    def test_management_selection_and_structural_diagnostics(self):
+        j=self.begin()
+        self.catalog(j,[dict(NEW,source='recent',item='')])
+        counts=dict(managerCards=4,matchedCards=1,headers=1,ids=0,commentRows=3,managerCount=5)
+        for step,hint in [('managerLoading','评论管理'),('managerSelect','左侧选择'),('managerMode','视频'),
+                          ('managerFilter','全部评论'),('managerId','作品编号'),('commentRows','可读评论')]:
+            raw=dict(counts,title='private',item=12,href='private',comments=1)
+            j.accept(self.d,dict(status='awaitWork',step=step,diag=raw))
+            self.assertFalse(j.finished or j.bound)
+            self.assertEqual(j.view()['diag'],counts)
+            self.assertEqual(j.view()['diagStep'],step)
+            self.assertNotIn('managerCount',j.view())
+            self.assertIn(hint,j.reason)
+        for _ in range(220):j.accept(self.d,dict(status='awaitWork',step='managerId'))
+        self.assertEqual(j.status,PARTIAL)
+        self.assertIn('作品编号',j.reason)
+        self.assertNotIn('不符',j.reason)
+        self.assertEqual(j.view()['diag'],counts)
+        j=self.begin()
+        self.catalog(j)
+        j.accept(self.d,dict(status='managerUnsupported',diag=dict(ids=0,managerCount=False)))
+        self.assertEqual(j.status,PARTIAL)
+        self.assertEqual(j.view()['diag'],dict(ids=0))
+        self.assertIn('参数',j.reason)
+        self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_manager_count_never_binds_a_work_or_proves_completeness(self):
+        j=self.begin()
+        self.catalog(j,[dict(NEW,source='recent',commentCount=4)])
+        j.accept(self.d,dict(status='bound',item=OLD['item'],managerCount=4))
+        self.assertFalse(j.bound)
+        self.assertNotIn('managerCount',j.view())
+        for card,manager,total,status in [(4,5,2,PARTIAL),(2,5,2,PARTIAL),(2,2,None,PARTIAL),
+                                          (2,2,2,DONE),(2,False,2,DONE),(0,0,0,DONE)]:
+            j=self.begin()
+            self.catalog(j,[dict(NEW,source='recent',commentCount=card)])
+            j.accept(self.d,dict(status='bound',item=NEW['item'],managerCount=manager))
+            self.assertEqual(j.view().get('managerCount'),manager if type(manager) is int else None)
+            self.finish(j,dict(READ,total=total,empty=total==0,rows=[] if total==0 else READ['rows']),status)
+            if manager==5:
+                self.assertIn('卡片显示 %d 条'%card,j.reason)
+                self.assertIn('评论管理显示 5 条',j.reason)
+                self.assertIn('评论区显示 2 条',j.reason)
+                self.assertNotIn('作品编号',j.reason)
+                self.assertEqual(j.stats['added']+j.stats['duplicate'],2)
+
+    def test_bound_manager_without_readable_rows(self):
+        j=self.begin()
+        self.catalog(j)
+        j.accept(self.d,dict(status='bound',item=NEW['item'],managerCount=3))
+        for _ in range(32):
+            j.accept(self.d,dict(status='loading',step='commentRows',reader=2,diag=dict(commentRows=0)))
+        self.assertEqual(j.status,PARTIAL)
+        self.assertIn('等待评论内容超时',j.reason)
+        self.assertEqual(j.view()['diag'],dict(commentRows=0))
+        self.assertEqual(self.d.listpage({})['all'],0)
 
 if __name__=='__main__':unittest.main(verbosity=2)

@@ -798,6 +798,7 @@ WXV_CREATOR_URL='https://channels.weixin.qq.com/platform'
 WXV_ISSUES={
     'noCards':'未能核实已发表作品。请检查视频号助手首页的「最近视频」或「作品管理」列表。',
     'noDetail':'已选中作品，但未找到可核实的评论入口。可打开该作品详情后选择已打开的作品。',
+    'managerUnsupported':'当前评论管理页的地址参数不受支持。请从视频号助手打开「评论管理」中的「视频」，再获取一次。',
     'changed':'作品列表发生变化，已停止。请重新选择作品。',
     'mismatch':'作品编号或标题与所选作品不符，已停止，未混入其他作品。',
     'unbound':'评论区没有可核实的作品编号，无法确认评论归属。请打开这条作品的独立详情。',
@@ -997,21 +998,39 @@ class ChannelsJob(CreatorJob):
         'recentLabels':'正在核对最近视频标签','multipleLists':'发现多个作品列表',
         'frameUnavailable':'暂时无法读取内嵌页面',
         'published':'正在切换到已发表作品','cards':'正在等待作品列表','listBusy':'正在加载作品列表'}
-    diag_counts=('recent','articles','dates','cards','frames','openRoots','unreadable')
+    manager_steps={
+        'managerLoading':('正在加载评论管理','请保持「评论管理」打开，等待左侧视频列表和右侧评论区加载。'),
+        'managerSelect':('等待选中作品','请在「评论管理」左侧选择上方作品。右侧标题和发布时间与所选作品一致后继续核对。'),
+        'managerId':('等待作品编号','标题和发布时间相符，但未找到可核实的作品编号。请在同一标签页打开带编号的作品详情和评论区。'),
+        'commentRows':('等待评论内容','已打开评论区，暂未识别到可读评论。请确认「全部评论」下已显示评论或明确的空列表提示。'),
+        'managerMode':('等待切换到视频','请在「评论管理」左侧点「视频」，再选中上方作品。'),
+        'managerFilter':('等待切换到全部评论','请在「评论管理」右侧切到「全部评论」，保持页面打开。')}
+    diag_counts=('recent','articles','dates','cards','frames','openRoots','unreadable',
+                 'managerCards','matchedCards','headers','ids','commentRows','managerCount')
 
     def __init__(self,engine,mode):
         super().__init__(engine,mode)
         self.diag={}
         self.diag_step=''
+        self.manager_count=None
 
     def accept(self,desk,p):
         if self.finished:return
         # Keep only the latest structural counts on this job, never the raw
         # page, frame URLs or arbitrary diagnostic fields from the extension.
         diag=p.get('diag')
-        if not self.bound and isinstance(diag,dict):
+        if isinstance(diag,dict):
             self.diag={k:diag[k] for k in self.diag_counts if type(diag.get(k)) is int and 0<=diag[k]<=1000000}
+        if p.get('status')=='managerUnsupported':
+            self.diag_step='managerUnsupported'
+            return self.finish(PARTIAL,self.issues['managerUnsupported'])
+        waiting=self.bound and p.get('status')=='loading' and p.get('step')=='commentRows' and p.get('reader')==2
         super().accept(desk,p)
+        if waiting:
+            self.diag_step='commentRows'
+            status,hint=self.manager_steps['commentRows']
+            if self.finished:self.reason='等待评论内容超时。'+hint
+            else:self.status,self.reason=status,hint
 
     def state(self):
         out=super().state()
@@ -1034,9 +1053,10 @@ class ChannelsJob(CreatorJob):
 
     def view(self):
         out=super().view()
-        if (self.diag and not self.bound and self.reason and
-            (self.status==PARTIAL or (not self.finished and (self.index>=0 or not self.notes)))):
+        if (self.diag and self.reason and
+            (self.status==PARTIAL or (not self.finished and not self.bound and (self.index>=0 or not self.notes)))):
             out.update(diag=self.diag.copy(),diagStep=self.diag_step)
+        if self.manager_count is not None:out['managerCount']=self.manager_count
         if self.index>=0:
             picked=self.notes[self.index]
             if picked.get('source')=='recent':
@@ -1045,11 +1065,15 @@ class ChannelsJob(CreatorJob):
 
     def finish(self,status,reason):
         super().finish(status,reason)
-        if self.status==DONE and self.index>=0:
-            count=self.notes[self.index].get('commentCount')
-            if count is not None and count!=self.total:
-                self.status=PARTIAL
-                self.reason='最近视频卡片显示 %d 条评论，评论区显示 %d 条，数量不一致。请核对两处统计范围和更新时间。'%(count,self.total)
+        if self.status not in (DONE,PARTIAL) or not self.bound:return
+        counts=[('最近视频卡片',self.notes[self.index].get('commentCount')),('评论管理',self.manager_count),('评论区',self.total)]
+        # Different counters may refresh at different times. Keep the verified
+        # work and records, but never declare a complete read on conflicting totals.
+        if len({n for _,n in counts if n is not None})>1:
+            details='，'.join('%s显示 %d 条'%(label,n) for label,n in counts if n is not None)
+            note=details+'，数量不一致。请核对统计范围和更新时间。'
+            self.reason=note if self.status==DONE else self.reason+' '+note
+            self.status=PARTIAL
 
     def open_status(self,phase,step):
         if not isinstance(step,str):step=''
@@ -1074,18 +1098,23 @@ class ChannelsJob(CreatorJob):
                 else:reason=self.issues['noCards']
                 self.finish(PARTIAL,reason)
         else:
+            if step in self.manager_steps:
+                self.diag_step=step
+                self.status,self.reason=self.manager_steps[step]
+                if self.idle>=220:self.finish(PARTIAL,'等待超时。'+self.reason+' 请重新获取。')
+                return
             self.diag_step=step if step in ('manual','unbound') else 'detail'
             recent=self.notes[self.index].get('source')=='recent'
             self.status='正在核对作品和评论区'
             self.reason='已选中作品。若未自动显示评论，请在视频号助手中打开该作品的评论。'
             if step=='manual':
                 self.status='等待打开评论'
-                self.reason='请在视频号助手「最近视频」中点击所选作品的评论气泡。保持页面打开，核对后自动继续。'
+                self.reason='请保持页面打开。若未进入「评论管理」，可点「最近视频」中该作品的评论气泡，或进入「评论管理」选择对应视频。'
             elif step=='unbound':
                 self.reason='暂未核实作品编号，请打开所选作品的独立详情和评论区。'
             if self.idle>=(220 if recent or step=='manual' else 45):
                 reason=self.issues['unbound' if step=='unbound' else 'noPanel']
-                if step=='manual':reason='等待打开评论超时，尚未核实评论区。请重新选择作品，点击该作品的评论气泡。'
+                if step=='manual':reason='等待打开评论超时。请重新获取，在「评论管理」选择该视频，或点击对应评论气泡。'
                 self.finish(PARTIAL,reason)
 
     def bind(self,packet,item):
@@ -1099,6 +1128,9 @@ class ChannelsJob(CreatorJob):
             self.spec=spec
         else:
             self.spec=dict(platform=self.site,item=item,url='',canonical='',creator=True)
+        count=packet.get('managerCount')
+        if type(count) is int and 0<=count<=100000000:self.manager_count=count
+        self.diag_step='detail'
         return True
 
 
@@ -1134,9 +1166,11 @@ class Bridge:
                 if not self.valid():
                     return self.send_error(404)
                 self.reply('<!doctype html><meta charset=utf-8><title>阿木客服 · 连接浏览器</title>'
-                    '<main style="font:16px/1.9 Microsoft YaHei;color:#245547;margin:12vh auto;width:550px">'
-                    '<h2>正在连接阿木客服…</h2>助手连接后将自动打开作品。<br>'
-                    '若页面停留在这里，请回阿木客服选择「连接助手」，按提示在当前浏览器加载助手后重新获取。</main>',True)
+                    '<main style="font:16px/1.9 Microsoft YaHei;color:#245547;margin:12vh auto;max-width:550px">'
+                    '<h2>正在连接阿木客服…</h2>连接成功后将自动跳转。若停留在这里，请查看客户端的获取进度。'
+                    '<p style="background:#fff2d9;color:#814300;padding:12px"><b>若客户端提示助手版本过旧，请关闭此页。</b><br>'
+                    '在当前浏览器的扩展管理页重新加载「阿木客服 · 浏览器助手」，确认版本为 '+version()+' 后，回客户端重新获取。</p>'
+                    '首次使用请在客户端点「连接或更新助手」，按提示加载助手。</main>',True)
             def do_POST(self):
                 nonlocal used
                 if not self.valid() or not re.fullmatch('chrome-extension://[a-p]{32}',self.headers.get('Origin','')):
@@ -1157,7 +1191,7 @@ class Bridge:
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
                                 or (job.platform=='bili' and data.get('biliAuthor')!=1)
-                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=3)
+                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=4)
                                 or (isinstance(job,CreatorJob) and job.platform=='xhs' and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)
