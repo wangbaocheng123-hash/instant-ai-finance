@@ -1,5 +1,5 @@
 import sys, os, io, re, csv, time, json, sqlite3, hashlib, subprocess, traceback, tempfile, base64
-import zipfile, shutil
+import zipfile, shutil, stat
 from pathlib import Path
 from datetime import datetime, timedelta
 HERE=Path(__file__).resolve().parent
@@ -63,6 +63,89 @@ def work_key(row):
 TOPIC_LABELS={'wood':'木材咨询','tech':'技术咨询','buy':'购买咨询','custom':'定制咨询',
               'product':'产品咨询','service':'售后咨询','other':'其他咨询'}
 
+# Keep the source material separate from approved answers in SQLite.
+BOOK_FOLDERS={
+    '木材知识':('树种识别','木材特性','选材与保养'),
+    '木工工艺':('榫卯结构','加工技法','打磨与涂装'),
+    '工具知识':('手工工具','电动工具','使用与维护'),
+    '作品知识':tuple(v for k,v in PLATFORMS.items() if k!='other')+('其他平台',),
+    '产品知识':('产品资料','规格与价格','定制说明','使用与售后'),
+    '评论回复':tuple(TOPIC_LABELS.values()),
+}
+BOOK_NOTES={
+    '存放说明.txt':"""阿木客服 · 知识库
+
+新收到的材料可以先放在「待整理」。整理时，打开「木工知识库」，按内容选择文件夹。
+木材知识放树种照片和木材特性资料，木工工艺放图纸与做法，工具知识放工具说明。
+产品知识放产品规格、报价和定制说明。评论回复按咨询类型保存常用问答。
+
+只适用于某条作品的资料，放在「作品知识」中对应的平台下。
+建议每条作品建一个文件夹，名称用「账号_作品编号_作品简称」，可放截图、用料记录和图纸。
+例如观众问「这是什么木头」，请按作品核实用料，再在客户端选中该作品录入答案。
+
+需要整理问答时，复制「知识条目模板.txt」到对应目录后填写。文件不会自动变成回复。
+要在评论中使用，请在客户端「木工知识库」录入、核对适用范围并启用。
+
+在「数据与版本」中点「立即备份」可保存数据库和本目录。换电脑点「生成迁移包」，完整解压后运行。
+备份前请保存正在编辑的文档，本目录请存放原文件。备份与迁移包含本机资料，请妥善保管。
+""",
+    '知识条目模板.txt':"""标题
+分类
+适用范围（通用或指定作品）
+平台和账号
+作品编号或原链接
+常见问法（每行一条）
+
+核实后的回复
+
+资料来源或附件名称
+核对人和日期
+""",
+}
+
+def material_stat(path):
+    info=path.lstat()
+    must(not (stat.S_ISLNK(info.st_mode) or getattr(info,'st_file_attributes',0)&stat.FILE_ATTRIBUTE_REPARSE_POINT),
+         '知识库中有链接或联接点，请改用本地文件夹和原文件。')
+    return info
+
+def material_folder(local):
+    root=local/'知识库'
+    def folder(path):
+        try:path.mkdir()
+        except FileExistsError:pass
+        must(stat.S_ISDIR(material_stat(path).st_mode),'知识库的文件夹名称被文件占用，请检查「资料」目录。')
+        return path
+    try:
+        material_stat(local)
+        folder(root)
+        folder(root/'待整理')
+        book=folder(root/'木工知识库')
+        for category in KB_CATEGORIES:
+            dest=folder(book/category)
+            for name in BOOK_FOLDERS.get(category,()):folder(dest/name)
+        for name,text in BOOK_NOTES.items():
+            try:
+                with (root/name).open('x',encoding='utf-8-sig') as f:f.write(text)
+            except FileExistsError:pass
+    except OSError as exc:
+        raise ValueError('无法建立知识库目录，请检查「资料」下的文件名、权限和磁盘空间。') from exc
+    return root
+
+def pack_materials(z,base,folder):
+    # Walk explicitly so an unreadable subdirectory cannot be silently left out.
+    info=material_stat(folder)
+    arc=folder.relative_to(base).as_posix()
+    if stat.S_ISDIR(info.st_mode):
+        z.write(folder,arc)
+        for item in folder.iterdir():pack_materials(z,base,item)
+    else:
+        must(stat.S_ISREG(info.st_mode) and info.st_nlink==1,'知识库含有特殊文件或硬链接，请使用普通文件。')
+        z.write(folder,arc)
+        current=material_stat(folder)
+        must((info.st_size,info.st_mtime_ns)==(current.st_size,current.st_mtime_ns),
+             '备份时知识文件有变动，请保存后重新操作。')
+
 def demands(r):
     tags=set(r['tags'].split(','))
     if tags & {'7','8'}:return False,False,False
@@ -117,6 +200,10 @@ class Desk:
         self.demo=demo
         self.local=self.root/'资料'
         self.local.mkdir(exist_ok=True)
+        if not demo:
+            # Keep comments usable if the storage path needs attention.
+            try:material_folder(self.local)
+            except ValueError:pass  # Opening the folder or backing up reports the error.
         self.db=self.local/'阿木客服.sqlite3'
         self.conn=db=sqlite3.connect(':memory:' if demo else self.db,timeout=6)
         db.row_factory=sqlite3.Row
@@ -160,7 +247,8 @@ class Desk:
         must(not self.demo,'请先退出示例。')
         out=self.root/('迁移包' if migrate else '备份');out.mkdir(exist_ok=True)
         file=out/('阿木客服-'+stamp()+'.zip')
-        with tempfile.TemporaryDirectory(dir=self.local) as td:
+        library=material_folder(self.local)
+        with tempfile.TemporaryDirectory(dir=out) as td:
             ptr=Path(td)/self.db.name
             temp=sqlite3.connect(ptr)
             try:
@@ -168,9 +256,13 @@ class Desk:
                 must(temp.execute('PRAGMA integrity_check').fetchone()[0]=='ok','数据库校验没有通过。')
             finally:temp.close()
             h=hashlib.sha256(ptr.read_bytes()).hexdigest()
-            with zipfile.ZipFile(file.with_suffix('.tmp'),'w',zipfile.ZIP_DEFLATED) as z:
+            archive=Path(td)/'backup.zip'
+            with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,strict_timestamps=False) as z:
                 z.write(ptr,'资料/'+ptr.name)
                 z.writestr('资料/校验.txt',h)
+                try:pack_materials(z,self.root,library)
+                except OSError as exc:
+                    raise ValueError('知识库备份失败，请检查文件是否可读、磁盘空间是否足够，再试一次。') from exc
                 if migrate:
                     for name in ['阿木客服.exe','使用说明.txt','创建桌面快捷方式.cmd']:
                         z.write(self.root/name,name)
@@ -179,8 +271,8 @@ class Desk:
                         for f in (self.root/folder).rglob('*'):
                             if f.is_file() and '__pycache__' not in f.parts:
                                 z.write(f,f.relative_to(self.root).as_posix())
-            with zipfile.ZipFile(file.with_suffix('.tmp')) as z:must(z.testzip() is None,'压缩包校验失败。')
-            file.with_suffix('.tmp').rename(file)
+            with zipfile.ZipFile(archive) as z:must(z.testzip() is None,'压缩包校验失败。')
+            archive.rename(file)
         return file
     def event(self,key,action,detail=''):
         self.conn.execute('INSERT INTO history(ref,ts,event,detail) VALUES (?,?,?,?)',(key,now(),action,detail))
@@ -453,6 +545,12 @@ class Desk:
         return fields
 
     def kb_call(self,op,p):
+        if op=='kb.folder':
+            must(not self.demo,'请先退出示例。')
+            folder=material_folder(self.local)
+            try:os.startfile(str(folder))
+            except OSError as exc:raise ValueError('无法打开知识库，请在「资料」中打开「知识库」。') from exc
+            return str(folder)
         idx=int(p.get('id') or 0)
         entries=self.knowledge()
         if op=='kb.list':

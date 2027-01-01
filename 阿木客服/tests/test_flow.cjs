@@ -27,6 +27,7 @@ w.chrome={webview:{
  addEventListener:(type,fn)=>{deliver=fn},
  postMessage:packet=>{
   ops.push(packet.op)
+  if(packet.op==='kb.folder')return deliver({data:{id:packet.id,value:'fixture'}})
   if(packet.op.startsWith('daily.'))return deliver({data:{id:packet.id,value:{available:false,pending:false}}})
   assert(!['send','open','sync','latest.manual','web.start','check','upgrade'].includes(packet.op))
   if(packet.op==='clipboard'){
@@ -135,6 +136,8 @@ async function run(){
  assert.equal(doc.querySelector('#commentItems').hidden,false)
  assert.equal(doc.querySelector('#commentItems button:last-child .caption').textContent,'作者回复')
  await act('section','book')
+ await act(doc.querySelector('#bookFolder').dataset.act)
+ assert.equal(ops.filter(x=>x==='kb.folder').length,1)
  assert.equal(currentSection(),'book')
  assert.equal(selectedSite(),'all')
  assert.ok(doc.querySelector('#bookRows').textContent.includes('测试材料'))

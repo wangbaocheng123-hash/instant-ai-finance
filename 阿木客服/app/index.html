@@ -102,7 +102,7 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 #sources label:has(:checked){background:#eef7f3;border-color:#b7d6c8;color:var(--teal)}#sources input{accent-color:var(--teal);margin:0}
 #webBtn{padding:9px 13px}#webTip{margin:10px 0 16px}#webSetup{overflow-wrap:anywhere}
 #book{min-height:0;flex:1}
-#bookHead h1{white-space:nowrap}#bookHead .search{max-width:440px}#bookTools,#bookSummary{padding:0 27px 15px;gap:9px}
+#bookHead h1{white-space:nowrap}#bookHead .search{max-width:440px;min-width:0}#bookHead input{min-width:0;width:100%}#bookHead button{white-space:nowrap}#bookTools,#bookSummary{padding:0 27px 15px;gap:9px}
 #bookWork{max-width:min(32vw,390px)}#bookSummary{padding-block:12px;border-block:1px solid var(--line)}
 #bookRows{overflow:auto;flex:1}#bookRows article{padding:18px 27px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) minmax(170px,27%) auto;gap:24px;align-items:center}
 #bookRows article .answer{font-size:14px;margin:7px 0 4px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
@@ -258,7 +258,7 @@ header{padding-block:15px}
 <main class="column">
 <div id="demo" class="row spread topnote hide">体验模式，示例评论不会写入正式资料。<button data-act="quitdemo">退出示例</button></div>
 <header id="commentHead"><h1 id="heading">全部评论</h1><label class="search"><span id="mag" class="row"></span><input id="q" aria-label="搜索评论" placeholder="搜昵称、原文，或输入「最近七天问价格的人」"><kbd>Ctrl K</kbd><button class="link hide" id="clear" data-act="clear">清空</button></label><button id="importBtn" data-act="import" data-ico="plus">导入评论</button><button class="primary" id="webBtn" data-act="web" data-ico="down">浏览器获取</button></header>
-<header id="bookHead"><h1>木工知识库</h1><label class="search"><span class="row" id="bookMag"></span><input id="bookQuery" aria-label="搜索知识" placeholder="搜索标题、问法、回复或作品"></label><button class="primary" data-act="kNew" data-ico="plus">新增知识</button></header>
+<header id="bookHead"><h1>木工知识库</h1><label class="search"><span class="row" id="bookMag"></span><input id="bookQuery" aria-label="搜索知识" placeholder="搜索标题、问法、回复或作品"></label><button id="bookFolder" data-act="kFolder" data-ico="folder" title="存放图纸、照片和问答资料，随备份和迁移包保存">打开文件夹</button><button class="primary" data-act="kNew" data-ico="plus">新增知识</button></header>
 <header id="publishHead"><h1>视频发布</h1></header>
 <section id="scopeBar" aria-label="平台和作品"><div id="sites" role="group" aria-label="选择评论平台"></div><label id="workSelect"><span class="small">当前范围</span><select id="video" aria-label="按作品筛选"></select></label></section>
 <section class="row spread hide" aria-label="抖音最新作品" id="latestBar"><div class="fill" id="latestSummary" role="status"></div><div class="column" id="latestActions"></div></section>
@@ -293,6 +293,7 @@ header{padding-block:15px}
 'use strict';
 const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ folder:'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18',
 chevron:'M9 5l7 7-7 7',film:'M3 5h13v14H3z M16 10l5-3v10l-5-3z M7 9l4 3-4 3z',
 book:'M12 6C9 3 5 3 2 4v15c3-1 7-1 10 2 3-3 7-3 10-2V4c-3-1-7-1-10 2v15',
 inbox:'M3 14 6 5h12l3 9v5H3z M3 14h5l2 3h4l2-3h5',
@@ -515,7 +516,7 @@ function side(){
  paintUpdate()
  renderIntake()
  $('heading').textContent=lane?laneNames[lane]:tag===''?'全部评论':list.labels[tag]
- $('version').textContent='v'+list.version;show('demo',list.demo);$('importBtn').disabled=list.demo;$('webBtn').disabled=list.demo;showJobs()
+ $('version').textContent='v'+list.version;show('demo',list.demo);$('importBtn').disabled=list.demo;$('webBtn').disabled=list.demo;$('bookFolder').disabled=list.demo;showJobs()
 }
 
 const art='<svg viewBox="0 0 280 162" class="illustration" fill="none" aria-hidden="true"><ellipse cx="141" cy="138" rx="112" ry="12" fill="#edf3ef"/><path d="M52 45Q74 15 115 23T188 35Q224 35 238 68T202 124H68Q20 100 52 45Z" fill="#f2f7f4"/><g stroke="#42695c" stroke-width="2" stroke-linejoin="round"><path d="M44 103 174 66 233 85 101 125Z" fill="#f6d7a9"/><path d="M44 103v16l57 22v-16z" fill="#c99b62"/><path d="M233 85v17l-132 39v-16z" fill="#e4bb86"/><path d="M60 102l120-33M96 118l126-36M109 132l86-25M52 110l39 15" stroke="#b98854" stroke-width="1.4"/><path d="M83 86l65-20 37 13-66 21z" fill="#f8dfb9"/><path d="M83 86v16l36 13v-15z" fill="#dea972"/><path d="M119 100v15l66-21V79z" fill="#eec494"/><path d="m116 86-15-29 23-7 19 29z" fill="#517a6d"/><path d="M124 50l10 4 16 23-7 2z" fill="#335849"/><path d="M97 82 69 72q-4-5 2-9l33 11m31-6 36 12q4 6-3 9l-28-9" fill="#bd8550"/><path d="M175 19h57q8 0 8 8v25q0 7-8 7h-23l-13 12V59h-21q-7 0-7-7V27q0-8 7-8Z" stroke="#126653" fill="#126653"/><path d="M183 33h42m-42 11h25" stroke="white" stroke-width="3" stroke-linecap="round"/></g><path d="M30 101c-19-6-8-25 3-15s-14 35 48 48m145-8q36-8 28-20t-9 2q0 10 23-5" stroke="#d99d55" stroke-width="3.4" stroke-linecap="round"/><path d="M49 40h13m-6-7v14m90-32h8m-4-4v8" stroke="#82ae9e" stroke-width="2.4" stroke-linecap="round"/></svg>'
@@ -895,7 +896,7 @@ async function dailyCheck(first=true,generation=checkGeneration){
  }catch{} // Startup never opens a dialog or toasts a network failure.
 }
 function settings(){
- modal('数据与版本','<div class="line"><h3>阿木客服　v'+list.version+'</h3><p>数据仅保存在本机的「资料」文件夹中。更换电脑请生成迁移包，完整解压后启动。迁移包含客户资料，请妥善保管。</p><div class="row wrap">'+btn('backup','立即备份')+btn('migrate','生成迁移包','primary')+btn('shortcut','重建桌面快捷方式')+'</div></div><div class="line"><h3>GitHub 版本</h3><p>每天首次打开时自动检查，发现新版会在左下角提示。确认更新后先备份，再替换程序。客户资料留在本机。</p><div class="row">'+btn('check','检查更新')+btn('source','查看项目','link')+'</div><div id="upgrade"></div></div><div class="line"><h3>体验与授权</h3><p>示例使用临时数据，退出后清空。关闭软件会清除本次抖音授权。</p>'+btn(list.demo?'quitdemo':'demo',list.demo?'退出示例':'体验示例')+'　'+btn('disconnect','清除本次授权')+'</div>')
+ modal('数据与版本','<div class="line"><h3>阿木客服　v'+list.version+'</h3><p>备份和迁移包都包含评论、回复记录、知识条目及「资料」下的「知识库」文件夹。换电脑请生成迁移包，完整解压后启动。压缩包包含客户资料，请妥善保管。</p><div class="row wrap">'+btn('backup','立即备份')+btn('migrate','生成迁移包','primary')+btn('shortcut','重建桌面快捷方式')+'</div></div><div class="line"><h3>GitHub 版本</h3><p>每天首次打开时自动检查，发现新版会在左下角提示。确认更新后先备份，再替换程序。客户资料留在本机。</p><div class="row">'+btn('check','检查更新')+btn('source','查看项目','link')+'</div><div id="upgrade"></div></div><div class="line"><h3>体验与授权</h3><p>示例使用临时数据，退出后清空。关闭软件会清除本次抖音授权。</p>'+btn(list.demo?'quitdemo':'demo',list.demo?'退出示例':'体验示例')+'　'+btn('disconnect','清除本次授权')+'</div>')
  if(!list.demo)updatePanel(restartMessage?{message:restartMessage}:updateInfo)
 }
 
@@ -1008,6 +1009,7 @@ async function action(a,v){
   $('knowledge').querySelector('[value^="entry:"]')?.remove()
   $('knowledge').add(o);chooseKbFilter(o.value);await refresh();break
  }
+ case 'kFolder':await call('kb.folder');break
  case 'kNew':case 'kFrom':case 'kEdit':{
   await flush();await bookLoad()
   const e=a==='kEdit'?library.entries.find(x=>x.id===+v):null
