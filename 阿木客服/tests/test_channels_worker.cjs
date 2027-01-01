@@ -20,8 +20,21 @@ const listing=(mode,changed=false)=>'<span role="tab" aria-selected="true">已�
   card(mode==='noId'?'':id,changed?'已变化':'新作品','2026-12-20 15:21',mode==='direct'?'<a href="'+target+'&private=ignore">打开</a>':
     mode==='field'?'':'<button type="button">查看评论</button>')+
   card('123','第三条','2026-12-15 16:40','')
+// The home dashboard can show only a thumbnail, title, date, badges and
+// counters. Neither a work ID nor a link is guaranteed on these cards.
+const recentCard=(title,date,n,button)=>'<div><img alt="封面"><div><div>'+title+'</div>'+
+  '<div>'+date+' <span>已声明原创</span></div>'+
+  '<div><span><i></i>78</span><span><i></i>6</span>'+
+  (button?'<button type="button" aria-label="查看评论">'+n+'</button>':'<span><i></i>'+n+'</span>')+
+  '<span><i></i>3</span><span><i></i>7</span></div></div></div>'
+const dashboard=mode=>'<section>昨日数据<div>新增评论<span>56</span></div></section>'+
+  '<section><header><span role="tab" class="active">最近视频</span><span role="tab">最近图文</span>'+
+  '<button>发表视频</button></header><div>'+
+  recentCard('新作品','2026年12月20日 15:21',2,mode==='recent')+
+  recentCard('旧作品','2026年12月15日 16:40',12,true)+'</div></section>'
 async function run(mode){
   let location=address,html='',child=null,granted=!['allow','deny'].includes(mode),round=0
+  const recent=mode.startsWith('recent')
   const actions=[],moves=[],posted=[]
   const chrome={
     runtime:{getURL:()=>access,getManifest:()=>({optional_host_permissions:[site+'/*']}),onMessage:{addListener(){}}},
@@ -33,7 +46,7 @@ async function run(mode){
         assert.equal(n,1)
         location=url;moves.push(url)
         if(url===home)html=mode==='login'?'<div class="login-mask">请登录</div>':mode==='blocked'?'<div role="alert">访问受限</div>':
-          '<a href="/platform/post/list">作品管理</a>'
+          recent?dashboard(mode):'<a href="/platform/post/list">作品管理</a>'
         else if(url===target)html=comments
         else assert.equal(url,access+'?sites=wxv')
       }
@@ -52,6 +65,7 @@ async function run(mode){
         ev.preventDefault()
         const label=ev.target.textContent
         actions.push(label)
+        if(recent&&label==='2'&&ev.target.getAttribute('aria-label')==='查看评论')html+=panel(id)
         if(label==='作品管理'){location=list;html=listing(mode)}
         if(label==='查看评论'){
           if(mode==='child'){child=target;return}
@@ -68,7 +82,7 @@ async function run(mode){
       const p=JSON.parse(options.body)
       const ack=v=>({ok:true,json:()=>v})
       if(p.nonce){
-        assert.equal(p.wxvCreator,1)
+        assert.equal(p.wxvCreator,2)
         const info=JSON.stringify({spec,sites:{wxv:host},known:[],session:'testing'})
         return ack({info,proof:await ctx.sign(p.nonce+':'+info)})
       }
@@ -79,10 +93,26 @@ async function run(mode){
       if(p.status==='loading')return ack({done:false})
       if(p.status==='catalog'){
         assert.equal(p.canLatest,true)
+        if(recent){
+          assert.deepEqual(p.notes.map(n=>n.title),['新作品','旧作品'])
+          assert.equal(p.notes[0].item,'')
+          assert.equal(p.notes[0].published,'2026-12-20 15:21')
+          assert.equal(p.notes[0].source,'recent')
+          assert.equal(p.notes[0].commentCount,mode==='recent'?2:undefined)
+          assert.equal(p.notes[1].commentCount,12)
+          return ack(++round===1?{noteIndex:-1}:{noteIndex:0,note:p.notes[0]})
+        }
         assert.deepEqual(p.notes.map(n=>n.title),['旧作品','新作品','第三条'])
         if(++round===1)return ack({noteIndex:-1})
         if(mode==='stale')html=listing(mode,true)
         return ack({noteIndex:1,note:p.notes[1]})
+      }
+      if(recent&&p.status==='awaitWork'){
+        assert.equal(p.step,'manual')
+        assert.deepEqual(actions,[])
+        // A user opens the requested drawer, or mistakenly opens another.
+        html+=mode==='recentWrong'?panel('135').replace('新作品','旧作品'):panel(id)
+        return ack({done:false})
       }
       if(p.status==='bound'){
         assert.equal(p.item,id)
@@ -94,28 +124,35 @@ async function run(mode){
   vm.runInContext(source('worker.js'),ctx)
   await ctx.collect(address,1)
   assert.doesNotMatch(JSON.stringify(posted),/private=|\/platform\/post|\/platform\?/)
-  assert.ok(actions.every(x=>x==='作品管理'||x==='查看评论'))
+  if(recent){
+    assert.deepEqual(moves,[home])
+    assert.deepEqual(actions,mode==='recent'?['2']:[])
+    assert.equal(round,2)
+    assert.equal(posted.some(p=>p.status==='awaitWork'&&p.step==='manual'),mode!=='recent')
+  }else assert.ok(actions.every(x=>x==='作品管理'||x==='查看评论'))
   return {actions,posted,moves,last:posted.at(-1)}
 }
 async function main(){
-  for(const mode of ['allow','direct','field','drawer','child','noId']){
+  for(const mode of ['allow','direct','field','drawer','child','noId','recent','recentManual']){
     const {moves,last,actions}=await run(mode)
     assert.equal(last.status,'reading',mode)
     assert.equal(last.item,id)
     assert.equal(last.total,2)
     assert.equal(last.rows[0].known,true)
     assert.equal(last.rows[1].parent,'id:k1')
+    if(mode.startsWith('recent'))continue
     if(mode==='direct'||mode==='field'){
       assert.deepEqual(actions,['作品管理'])
       assert.deepEqual(moves,[home,target])
     }else assert.deepEqual(actions,['作品管理','查看评论'])
   }
-  const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other'}
+  const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other',recentWrong:'mismatch'}
   for(const [mode,status] of Object.entries(failures)){
     const {last,posted}=await run(mode)
     assert.equal(last.status,status,mode)
     assert.ok(!posted.some(p=>p.rows))
+    if(mode==='recentWrong')assert.ok(!posted.some(p=>p.status==='bound'))
   }
-  console.log('Channels offline worker: creator navigation, approval, links, drawer, child, resume, mixed and switched works passed')
+  console.log('Channels offline worker: home, manual selection, creator navigation, approval, links, drawer, child, resume, mixed and switched works passed')
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

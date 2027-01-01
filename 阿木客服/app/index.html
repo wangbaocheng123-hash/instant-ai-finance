@@ -340,7 +340,7 @@ let platforms={}
 const siteConfig=()=>list.sites?.find(s=>s.id===platform)
 const creatorSites={
  xhs:{kind:'笔记',hint:'打开所选浏览器的小红书创作后台，按发布时间查找最新笔记。首次使用请按提示授权。'},
- wxv:{kind:'作品',hint:'先按提示授权并登录视频号助手。只在后台可见的已发布作品中按时间查找最新作品，核对作品后读取评论和回复。'}
+ wxv:{kind:'作品',hint:'先按提示授权并登录视频号助手。从首页「最近视频」或已发表作品中按发布时间选择视频，核对评论区后读取。'}
 }
 const creatorSite=()=>creatorSites[platform]
 let platform='dy',work='current',switching=false
@@ -675,9 +675,14 @@ let latestInfo=null,latestPending=false
 const latestLive=()=>tasks.find(j=>j.latest&&!j.finished)
 const lastReport=()=>latestLive()||latestInfo?.recent[0]
 const latestName=j=>j?.published?(j.title||'抖音作品'):'尚未确定作品'
+function recentCard(j){
+ if(j.source!=='recent')return ''
+ return '最近视频'+(Number.isInteger(j.commentCount)?' · 卡片参考 '+j.commentCount+' 条评论':'')
+}
 function latestNums(j){
  const n=j.main+j.replies, diff=j.total==null?null:Math.abs(n-j.total)
- return '<span>本次已读 <b>'+n+'</b> / 页面 <b>'+(j.total??'未知')+'</b></span>'+
+ return (recentCard(j)?'<span>'+recentCard(j)+'</span>':'')+
+  '<span>本次已读 <b>'+n+'</b> / 页面 <b>'+(j.total??'未知')+'</b></span>'+
   '<span>主评论 '+j.main+' · 回复 '+j.replies+'</span><span>新增 <b>'+j.added+'</b></span>'+
   '<span>重复 '+j.duplicate+'</span><span>失败 '+j.skipped+'</span>'+
   (j.invalid?'<span class="wait">异常记录 '+j.invalid+'</span>':'')+
@@ -779,8 +784,9 @@ function notePicker(j){
  const label=platform==='all'?platforms[j.item.split(':')[0]]+' · ':''
  return '<article class="job"><div class="row spread"><b class="clip">'+esc(label+(j.title||j.status))+'</b>'+
    (j.title?latestStatus(j):'')+(j.finished?'':btn('webStop','停止','link',j.key))+'</div>'+
+   (recentCard(j)?'<p class="small">'+recentCard(j)+'　'+esc(j.published||'')+'</p>':'')+
    (j.reason?'<p class="'+(j.finished?'jobAlert':'small')+'">'+esc(j.reason)+'</p>':'')+
-   (notes.length?'<div class="noteOptions">'+notes.map(n=>btn('notePick','<span class="clip">'+esc(n.title||n.item)+'</span><small>'+esc(n.published||'时间未显示')+'</small>'+icon('chevron'),'block',n.slot)).join('')+'</div>':'')+'</article>'
+   (notes.length?'<div class="noteOptions">'+notes.map(n=>btn('notePick','<span class="clip">'+esc(n.title||n.item)+'</span><small>'+esc(n.published||'时间未显示')+(recentCard(n)?'<br>'+recentCard(n):'')+'</small>'+icon('chevron'),'block',n.slot)).join('')+'</div>':'')+'</article>'
 }
 function showJobs(){
  drawLatest()
@@ -809,6 +815,7 @@ function showJobs(){
     (j.retry?btn('webRetry','重试展开','primary',j.key):'')+(j.finished?btn('latestNow','获取最新评论','link'):btn('webStop','停止获取','link',j.key))+'</div></article>'
    const n=j.main+j.replies,good=j.status==='数量相符', note=(j.status.includes('登录')?'请在对应浏览器完成登录或验证，随后自动继续。':j.reason)
    return '<article class="job"><div class="row spread"><b class="clip">'+esc(j.name)+'　'+esc(j.title||j.item.split(':')[1])+'</b><span class="badge '+(good?'sent':j.finished||note?'b1':'')+'">'+esc(j.status)+'</span></div>'+
+    (recentCard(j)?'<p class="small">'+recentCard(j)+'</p>':'')+
     '<div class="row spread" style="margin-top:8px"><span>已读 <b>'+n+'</b> 条'+(j.total!=null?' / 页面 '+j.total+' 条':' / 页面数量未知')+'</span><small>主评论 '+j.main+'　回复 '+j.replies+'</small></div>'+
     '<progress style="width:100%;height:7px;accent-color:var(--teal)" '+(j.total?'value="'+n+'" max="'+j.total+'"':j.finished?'value="0"':'')+'></progress>'+
     '<div class="row spread jobMeta"><span>'+(j.groups?'待展开或确认 '+j.groups+' 组':'')+'</span>'+(j.total!=null&&n!==j.total?'<b>与页面相差 '+Math.abs(j.total-n)+' 条</b>':'')+'</div>'+

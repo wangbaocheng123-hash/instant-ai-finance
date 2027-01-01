@@ -7,7 +7,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from browser import Job, Bridge, DONE, STOP, PARTIAL, LOGIN
+from browser import Job, Bridge, DONE, STOP, PARTIAL, LOGIN, version as helper_version
 from core import Desk
 
 OLD=dict(item='60001',published='2025-12-30 17:09',title='旧作品')
@@ -114,6 +114,66 @@ class ChannelsTests(unittest.TestCase):
             self.d.call('web.stop',dict(key=j.key))
             self.assertEqual(j.status,STOP)
 
+    def test_recent_manual_wait_and_verified_empty(self):
+        j=self.begin()
+        for step in ('recent','recentCards'):
+            j.accept(self.d,dict(status='loading',step=step))
+            self.assertIn('最近视频',j.status)
+        self.catalog(j,[dict(NEW,source='recent',commentCount=0),dict(OLD,source='recent',commentCount=51)])
+        self.assertEqual(j.state()['note'],NEW)
+        self.assertEqual(j.view()['commentCount'],0)
+        self.assertEqual(j.view()['source'],'recent')
+        for _ in range(65):j.accept(self.d,dict(status='awaitWork',step='manual'))
+        self.assertIn('评论气泡',j.reason)
+        self.assertIsNone(j.total)
+        self.assertFalse(j.finished or j.bound)
+        j.accept(self.d,dict(status='awaitWork',step='unbound'))
+        self.assertIn('作品编号',j.reason)
+        j.accept(self.d,dict(status='bound',item=NEW['item']))
+        self.finish(j,dict(READ,total=0,rows=[],empty=True))
+        self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_recent_picker_counts_are_hints_only(self):
+        j=self.begin('choose')
+        base=[dict(NEW,source='recent'),dict(OLD,source='recent',commentCount=0)]
+        p=self.catalog(j,base)
+        slot=j.notes[1]['slot']
+        self.assertNotIn('commentCount',j.view()['notes'][0])
+        self.assertEqual(j.view()['notes'][1]['commentCount'],0)
+        j.accept(self.d,dict(p,notes=[base[0],dict(base[1],commentCount=3)]))
+        self.assertEqual(j.notes[1]['slot'],slot)
+        self.assertEqual(j.notes[1]['commentCount'],3)
+        j.pick(slot)
+        j.accept(self.d,dict(p,notes=[base[0],dict(base[1],commentCount=4)]))
+        self.assertEqual(j.view()['commentCount'],4)
+        self.assertEqual(j.state()['note'],OLD)
+        j.accept(self.d,dict(status='bound',item=OLD['item']))
+        self.finish(j,dict(READ,item=OLD['item']),PARTIAL)
+        self.assertEqual(j.stats['added'],2)
+        self.assertIn('卡片显示 4 条',j.reason)
+        self.assertIn('评论区显示 2 条',j.reason)
+
+    def test_recent_invalid_hint_and_changed_source(self):
+        j=self.begin('choose')
+        values=(False,-1,1.7,'3',None,100000001)
+        rows=[dict(NEW,source='recent',item=str(i+1),commentCount=v) for i,v in enumerate(values)]
+        p=self.catalog(j,rows)
+        self.assertTrue(all('commentCount' not in n for n in j.notes))
+        j.pick(j.notes[0]['slot'])
+        j.accept(self.d,dict(p,notes=[dict(n,source='other') for n in rows]))
+        self.assertEqual(j.status,PARTIAL)
+        self.assertFalse(j.bound)
+
+    def test_recent_timeout_never_confirms_card_zero(self):
+        for step,hint in [('manual','等待打开评论超时'),('unbound','作品编号'),('recentCards','最近视频')]:
+            j=self.begin()
+            if step!='recentCards':self.catalog(j,[dict(NEW,source='recent',commentCount=0)])
+            for _ in range(220):j.accept(self.d,dict(status='loading' if step=='recentCards' else 'awaitWork',step=step))
+            self.assertEqual(j.status,PARTIAL)
+            self.assertIn(hint,j.reason)
+            self.assertIsNone(j.total)
+            self.assertFalse(j.bound)
+
     def test_conflicts_and_separate_creator_jobs(self):
         a=self.begin(platform='xhs')
         j=self.begin()
@@ -170,7 +230,7 @@ class ChannelsTests(unittest.TestCase):
         self.assertEqual(self.d.listpage({})['all'],0)
 
     def test_versions_and_permissions(self):
-        for version in (0,1):
+        for version in (0,1,2):
             j=self.begin()
             secret='offline-test'
             b=Bridge(j,secret)
@@ -182,14 +242,15 @@ class ChannelsTests(unittest.TestCase):
                 body=json.dumps(dict(nonce=nonce,proof=proof,sites=1,creator=2,wxvCreator=version))
                 conn.request('POST',host.path,body,{'Origin':'chrome-extension://'+'a'*32})
                 response=conn.getresponse()
-                self.assertEqual(response.status,200 if version else 409)
-                if version:
+                self.assertEqual(response.status,200 if version==2 else 409)
+                if version==2:
                     task=json.loads(json.loads(response.read())['info'])
                     self.assertEqual(task['sites'],{'wxv':'channels.weixin.qq.com'})
                     self.assertTrue(task['spec']['creator'])
                 else:
                     j.tick(self.d)
                     self.assertIn('过旧',j.reason)
+                    self.assertIn(helper_version(),j.reason)
             finally:
                 conn.close()
                 b.stop()

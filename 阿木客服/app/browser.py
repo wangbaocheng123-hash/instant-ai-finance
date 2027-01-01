@@ -779,12 +779,12 @@ CREATOR_ISSUES={
 
 WXV_CREATOR_URL='https://channels.weixin.qq.com/platform'
 WXV_ISSUES={
-    'noCards':'已进入视频号助手，但未识别到已发表的作品。请在后台打开作品管理并核对列表。',
+    'noCards':'未能核实已发表作品。请检查视频号助手首页的「最近视频」或「作品管理」列表。',
     'noDetail':'已选中作品，但未找到可核实的评论入口。可打开该作品详情后选择已打开的作品。',
     'changed':'作品列表发生变化，已停止。请重新选择作品。',
     'mismatch':'作品编号或标题与所选作品不符，已停止，未混入其他作品。',
     'unbound':'评论区没有可核实的作品编号，无法确认评论归属。请打开这条作品的独立详情。',
-    'wrongPage':'未进入视频号助手的作品管理页。请确认当前账号和打开的页面。',
+    'wrongPage':'未进入视频号助手首页或作品管理页。请确认当前账号和打开的页面。',
     'uncertain':'无法唯一核实这条视频号作品，请从已发表列表中重新选择。',
     'other':'页面或作品已变化，已停止读取。请重新选择作品。',
     'noPanel':'已打开视频号作品，但没有找到可读的评论区。只有播放器或分享卡片时不能核实评论数。',
@@ -853,6 +853,8 @@ class CreatorJob(Job):
                 datetime.fromisoformat(when)
             except ValueError:when=''
             items.append(dict(item=item,title=title,published=when))
+            if self.site=='wxv' and r.get('source')=='recent':
+                items[-1]['source']='recent'
         checks=p.get('checks') if isinstance(p.get('checks'),dict) else {}
         verified=p.get('canLatest') is True
         if self.site=='wxv':
@@ -869,7 +871,7 @@ class CreatorJob(Job):
         if snapshot!=self.pending:
             self.pending=snapshot
             self.notes=[]
-            self.status='正在核对已发布'+self.noun
+            self.status='正在核对最近视频' if items[0].get('source')=='recent' else '正在核对已发布'+self.noun
             self.reason=''
             return
         if not self.notes:
@@ -904,6 +906,8 @@ class CreatorJob(Job):
                 self.notes=[]
                 self.pending=None
             if phase=='legacy':
+                if self.site=='wxv':
+                    return self.finish(PARTIAL,'当前助手版本过旧。点「连接或更新助手」，在扩展管理页重新加载「阿木客服 · 浏览器助手」，确认版本为 '+version()+' 后重试。')
                 return self.finish(PARTIAL,'当前助手版本过旧。点「连接或更新助手」，在扩展管理页重新加载后再试。')
             return super().accept(desk,p)
         if self.paused_at is not None:
@@ -970,22 +974,61 @@ class ChannelsJob(CreatorJob):
     item_pattern=r'[1-9][0-9]{0,23}'
     issues=WXV_ISSUES
 
+    def catalog(self,p):
+        super().catalog(p)
+        if self.finished or not self.notes:return
+        # Counts can change between polls. Keep them out of the stable list
+        # identity and never use them as the verified comment panel total.
+        for note,row in zip(self.notes,p['notes']):
+            count=row.get('commentCount')
+            if note.get('source')=='recent' and type(count) is int and 0<=count<=100000000:
+                note['commentCount']=count
+        if self.index<0 and self.mode=='choose' and self.notes[0].get('source')=='recent':
+            self.reason='请选择要获取评论的最近视频。卡片数量仅供参考，打开评论区后再核对。'
+
+    def view(self):
+        out=super().view()
+        if self.index>=0:
+            picked=self.notes[self.index]
+            if picked.get('source')=='recent':
+                out.update(source='recent',commentCount=picked.get('commentCount'))
+        return out
+
+    def finish(self,status,reason):
+        super().finish(status,reason)
+        if self.status==DONE and self.index>=0:
+            count=self.notes[self.index].get('commentCount')
+            if count is not None and count!=self.total:
+                self.status=PARTIAL
+                self.reason='最近视频卡片显示 %d 条评论，评论区显示 %d 条，数量不一致。请核对两处统计范围和更新时间。'%(count,self.total)
+
     def open_status(self,phase,step):
         self.idle+=1
         if self.index<0:
             self.notes,self.pending=[],None
-            stages={'management':'未找到作品管理入口','works':'正在进入内容管理','videos':'正在进入作品管理',
+            stages={'management':'正在查找最近视频或作品管理入口','works':'正在进入内容管理','videos':'正在进入作品管理',
+                    'recent':'正在切换到最近视频','recentCards':'正在识别最近视频',
                     'published':'正在切换到已发表作品','cards':'正在等待作品列表','listBusy':'正在加载作品列表'}
             self.status=stages.get(step,'正在进入视频号助手')
-            self.reason='请保持视频号助手打开。如列表没有出现，请进入「内容管理」或「作品管理」。'
+            self.reason='请保持视频号助手打开，等待「最近视频」或已发表作品列表加载。'
             if self.idle>=45:
-                self.finish(PARTIAL, '未找到作品管理入口，请在视频号助手中打开作品管理后重试。'
-                            if step=='management' else self.issues['noCards'])
+                if step=='management':reason='未找到「最近视频」或作品管理入口，请核对视频号助手首页后重试。'
+                elif step in ('recent','recentCards'):reason='未能识别「最近视频」列表。请确认当前显示视频、标题和发布时间，或打开作品详情后选择已打开的作品。'
+                else:reason=self.issues['noCards']
+                self.finish(PARTIAL,reason)
         else:
+            recent=self.notes[self.index].get('source')=='recent'
             self.status='正在核对作品和评论区'
             self.reason='已选中作品。若未自动显示评论，请在视频号助手中打开该作品的评论。'
-            if self.idle>=45:
-                self.finish(PARTIAL,self.issues['unbound' if step=='unbound' else 'noPanel'])
+            if step=='manual':
+                self.status='等待打开评论'
+                self.reason='请在视频号助手「最近视频」中点击所选作品的评论气泡。保持页面打开，核对后自动继续。'
+            elif step=='unbound':
+                self.reason='暂未核实作品编号，请打开所选作品的独立详情和评论区。'
+            if self.idle>=(220 if recent or step=='manual' else 45):
+                reason=self.issues['unbound' if step=='unbound' else 'noPanel']
+                if step=='manual':reason='等待打开评论超时，尚未核实评论区。请重新选择作品，点击该作品的评论气泡。'
+                self.finish(PARTIAL,reason)
 
     def bind(self,packet,item):
         # A dashboard drawer may have a stable work ID without a public URL.
@@ -1055,7 +1098,7 @@ class Bridge:
                             used=True
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
-                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=1)
+                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=2)
                                 or (isinstance(job,CreatorJob) and job.platform=='xhs' and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)

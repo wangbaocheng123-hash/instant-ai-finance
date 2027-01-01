@@ -102,5 +102,63 @@ assert.equal(scan(select(0,table)).status,'opening')
 assert.equal(clicks.at(-1),'3')
 load(tab+entry('12','编号测试','2025-01-01 10:00')+entry('13','另一条','2024-01-01 08:30').replace('data-object-id','data-feed-id'))
 assert.deepEqual(scan().notes.map(n=>n.idField),['objectId','feedId'])
+// The creator homepage may render a recent videos tab with no management
+// link, no work ID, no named card classes and an adjacent posts tab.
+const photo=(title,date,metric,extra='')=>'<div class="entry-x"><img alt="封面"><div><div>'+title+
+  '</div><div>'+date+'<span>已声明原创</span></div>'+extra+
+  '<div><span>678</span><span>32</span>'+metric+'<span>74</span><span>31</span></div></div></div>'
+const newest=photo('新样例','2026年09月03日 08:02','<button aria-label="评论数">0</button>')
+const previous=photo('旧样例','2026年08月15日 19:04','<button><i class="icon-comment"></i>49</button>')
+const section=(rows,active='class="active"',post='')=>
+  '<section>昨日数据 <div class="comment-count">新增评论 28</div><select><option>其他</option></select></section>'+
+  '<section><header><span '+active+'>最近视频</span><span '+post+'>最近图文</span><button>发表视频</button></header>'+
+  '<div>'+rows+'</div></section>'
+const dashboard=section(newest+previous)
+const pick=(c,i=0)=>({open:c.notes[i],notes:c.notes})
+load(dashboard,home)
+const recent=scan()
+assert.equal(recent.status,'catalog')
+assert.equal(recent.canLatest,true)
+assert.deepEqual(recent.notes.map(n=>[n.title,n.published,n.source,n.commentCount]),
+  [['新样例','2026-09-03 08:02','recent',0],['旧样例','2026-08-15 19:04','recent',49]])
+assert.equal(scan(pick(recent,1)).status,'opening')
+assert.equal(clicks.at(-1),'49')
+load(dashboard.replace('旧样例','已更换'),home)
+assert.equal(scan(pick(recent,1)).status,'changed')
+load(section(previous+newest),home)
+assert.equal(scan().canLatest,false)
+load(section(newest.replace('2026年09月03日 08:02','')+previous),home)
+assert.equal(scan().canLatest,false)
+load(section(newest.replace('2026年09月03日 08:02','昨天')+previous),home)
+assert.equal(scan().canLatest,false)
+load(section(newest.replace('已声明原创','审核中')+previous),home)
+assert.deepEqual(scan().notes.map(n=>n.title),['旧样例'])
+load(section(previous,'','class="selected"'),home)
+assert.equal(scan().navigation,'recent')
+assert.equal(clicks.at(-1),'最近视频')
+assert.equal(scan({navigation:['recent']}).status,'loading')
+load(section(previous,'',''),home)
+assert.equal(scan({navigation:['recent']}).status,'catalog')
+load(section(''),home)
+assert.equal(scan().step,'recentCards')
+load(dashboard+'<div class="login-mask">登录</div>',home)
+assert.equal(scan().status,'login')
+load(dashboard+'<div role="alert">访问受限</div>',home)
+assert.equal(scan().status,'restricted')
+const fixed=clicks.length
+for(const stat of ['<span>42</span>','<button>42</button>','<button aria-label="分享"><i class="icon-comment"></i>42</button>',
+  '<button aria-label="点赞"><span class="comment-count">42</span></button>',
+  '<button form="outside" aria-label="评论数">42</button>','<button type="submit" aria-label="评论数">42</button>',
+  '<button aria-label="发表视频">42</button>','<a class="comment-count" href="/platform/post/edit">42</a>']){
+  load(section(photo('测试视频','2026年8月14日 13:00',stat)),home)
+  const c=scan()
+  assert.equal(c.notes[0].action,'wait',stat)
+  assert.deepEqual(scan(pick(c)),{status:'opening',step:'manual'})
+}
+assert.equal(clicks.length,fixed)
+load(section(photo('<a href="/platform/post/detail">测试视频</a>','2026年8月14日 13:00','<span>2</span>')),home)
+const linked=scan()
+assert.equal(scan(pick(linked)).status,'opening')
+assert.equal(clicks.at(-1),'测试视频')
 w.close()
 console.log('WeChat Channels creator fixtures: navigation, publication, pinning, filters, stale selections, detail actions and gates passed')

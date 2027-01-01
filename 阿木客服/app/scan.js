@@ -153,7 +153,12 @@ function amuScan(job, state) {
     if(all(document,'.login-mask,.login-container,.login-dialog,#captcha_container,iframe[src*="captcha"],.verify-mask').length||
        notices.some(isGate)||/\/(?:login|captcha|verify)(?:\/|$)/.test(u.pathname))return {status:'login'}
     const list='.comment-list,.comment_list,.commentList,.feed-comment-list,[data-role=comment-list],[aria-label="评论列表"]'
-    const roots=all(document,list+',.comment-panel,.comment-container,[data-role=comment-panel]').filter(e=>!e.closest(row))
+    // Some dashboard cards wrap their speech-bubble number in a
+    // comment-container. It is neither a second drawer nor an empty list.
+    const counter=e=>creator&&/^\/platform\/?$/.test(u.pathname)&&e.matches('.comment-container')&&
+      /^[\d,]+$/.test(text(e))&&!e.querySelector(row+','+list+',.comment-panel,[data-role=comment-panel]')&&
+      !e.closest('.comment-drawer,.comment-dialog,[role=dialog]')
+    const roots=all(document,list+',.comment-panel,.comment-container,[data-role=comment-panel]').filter(e=>!e.closest(row)&&!counter(e))
     const panels=roots.filter(e=>!roots.some(x=>x!==e&&x.contains(e)))
     if(!panels.length){
       const msg=document.querySelector(row)?'':text(document.body).slice(0,450)
@@ -175,7 +180,7 @@ function amuScan(job, state) {
     for(const el of [...roots,scope])for(const id of attrs(el))evidence.add(id)
     const catalogue='.feed-item,.video-item,.work-item,.post-item,.feed-list,.work-list,.video-list,[data-role=work-item]'
     const inDetail=e=>!e.closest(row+','+catalogue)&&(!e.closest(detail)||e.closest(detail)===scope)
-    const mixed=[]
+    const mixed=[],workLinks=[]
     if(creator){
       for(const a of all(scope,'a[href]')){
         const perRow=a.closest(row)&&a.matches('.feed-title,.work-title,.feed-cover,.work-cover,[data-role=work-link]')&&
@@ -189,7 +194,10 @@ function amuScan(job, state) {
         if(ids.length>1)return {status:'other'}
         if(ids.length){
           if(perRow)mixed.push(ids[0])
-          else evidence.add(ids[0])
+          else{
+            evidence.add(ids[0])
+            if(text(a))workLinks.push(a)
+          }
         }
       }
     }
@@ -202,6 +210,11 @@ function amuScan(job, state) {
     if(!job.item){
       const normalize=s=>s.normalize('NFC').trim().replace(/\s+/g,' ')
       const titles=all(scope,'.feed-title,.work-title,.post-title,.video-title,.detail-title,[data-role=work-title],[data-role=feed-title]').filter(inDetail)
+      if(!titles.length&&scope!==root){
+        // Only fall back to the detail's own link, already verified to
+        // identify this single work. Card titles and comment text cannot bind.
+        titles.push(...workLinks)
+      }
       if(typeof job.expectedTitle!=='string'||!normalize(job.expectedTitle)||titles.length!==1||!text(titles[0]))return {status:'unbound'}
       if(normalize(text(titles[0]))!==normalize(job.expectedTitle))return {status:'other'}
     }

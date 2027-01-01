@@ -157,6 +157,19 @@ assert.equal(probe().status,'other')
 route(portal+'?feedId=123')
 load(html)
 assert.equal(probe().status,'other')
+route('/platform')
+const counters='<div class="comment-container">0</div><div class="comment-container">99</div>'
+load(counters)
+assert.equal(probe(expected).status,'loading')
+const drawer='<div class="comment-drawer"><a href="'+url+'">样例作品</a>'+panel+'</div>'
+load(counters+drawer)
+assert.deepEqual(probe(expected),confirmed)
+assert.equal(run().rows.length,2)
+assert.equal(probe({...expected,expectedTitle:'其他作品'}).status,'other')
+load(counters+drawer+panel)
+assert.equal(probe(expected).status,'other')
+load(counters+drawer.replace(url,'/platform'))
+assert.equal(probe(expected).status,'unbound')
 route(portal)
 for(const unsafe of ['<form><button>展开回复</button></form>','<button type="submit">展开回复</button>',
    '<button aria-label="发布回复">展开回复</button>','<span role="button"><button>展开回复</button></span>']){

@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:2,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -175,8 +175,8 @@ function amuWxvCatalog(state={}){
   if((page.pathname!=='/'&&!/^\/platform(?:\/|$)/.test(page.pathname))||/\/(?:create|edit|upload|delete|publish)(?:\/|$)/i.test(page.pathname))return result('wrongPage','creator')
   if(first(document,'[aria-busy=true],.loading-mask,.weui-loading-mask,.el-loading-mask'))return result('loading','listBusy')
   const rowSel='table tbody tr,[role=row],.feed-item,.feed_item,.feedItem,.feed-list-item,.post-item,.post-list-item,.video-item,.video-card,.work-item,.work-card,.content-list-item,[data-role="feed-item"],[data-role="work-item"],[data-role="video-item"]'
-  const bad='input,textarea,form,[contenteditable=true],[disabled],[aria-disabled=true],button[type=submit],button[type=reset],.delete,.edit,.publish,.reply,.like'
-  const danger=/编辑|删除|撤回|撤销|下架|发表作品|发布作品|回复|点赞|设为|取消|分享|推广|置顶|提交|发送|新建|上传|写评论/
+  const bad='input,textarea,form,[form],[contenteditable=true],[disabled],[aria-disabled=true],button[type=submit],button[type=reset],.delete,.edit,.publish,.reply,.like'
+  const danger=/编辑|删除|撤回|撤销|下架|发表作品|发布作品|发表视频|发布视频|发表评论|发布评论|回复|点赞|设为|取消|分享|推广|置顶|提交|发送|新建|上传|写评论/
   const safeLink=(e,nav)=>{
     const a=e.closest('a')
     if(!a)return true
@@ -210,15 +210,92 @@ function amuWxvCatalog(state={}){
     if(choicesSafe.length===1&&click(choicesSafe[0],true))return {status:'loading',step:marker,navigation:marker}
     return result('uncertain','navigation')
   }
+  const stamp=value=>{
+    const m=value.replace(/\s*已声明原创\s*$/,'').match(/^(?:(?:发布|发表)(?:于|时间)?\s*[:：]?\s*)?(20\d\d)[./年-](\d{1,2})[./月-](\d{1,2})日?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/)
+    if(!m)return ''
+    const [,y,mo,d,h,mi,s]=m,t=new Date(Date.UTC(+y,mo-1,+d,+h,+mi,+(s||0)))
+    const valueISO=y+'-'+mo.padStart(2,'0')+'-'+d.padStart(2,'0')+' '+h.padStart(2,'0')+':'+mi+(s?':'+s:'')
+    return t.toISOString().replace('T',' ').startsWith(valueISO)?valueISO:''
+  }
+  // The creator home has its own published-video list, separate from
+  // management, the account-wide daily totals and the neighbouring posts tab.
+  const clockSel='.publish-time,.post-time,.publish_time,.published-at,.feed-publish-time,[data-role=publish-time],time,.date,.time'
+  const titleSel='.video-title,.feed-title,.feed-desc,.feed_desc,.feed-description,.video-desc,.video-name,.post-title,.post-desc,.work-title,.content-title,[data-role=title],.title,.desc,.description'
+  const homeCards=()=>{
+    if(!/^\/platform\/?$/.test(page.pathname))return null
+    const labels=all(document,'span,div,p,li,a,button,h2,h3,h4,[role=tab]').filter(e=>
+      !e.closest(rowSel+',form,[role=dialog],nav,aside')&&/^最近(?:视频|图文)$/.test(compact(e)))
+    const leaves=labels.filter(e=>!labels.some(o=>o!==e&&e.contains(o)))
+    const video=leaves.filter(e=>compact(e)==='最近视频'),post=leaves.filter(e=>compact(e)==='最近图文')
+    if(video.length!==1||post.length>1)return null
+    const tab=e=>e.closest('button,a,[role=tab],.tab-item,li')||e
+    const current=tab(video[0]),other=post.length?tab(post[0]):null
+    if(compact(current)!=='最近视频'||!other&&!selected(current)&&!current.matches('h2,h3,h4'))return null
+    const marked=e=>e&&(selected(e)||[e,e.parentElement].some(n=>n&&
+      [...n.classList].some(c=>/(?:^|[-_])(?:active|selected|current)$/i.test(c))))
+    const switched=state.navigation?.includes('recent')
+    if(marked(post[0])||current.getAttribute('aria-selected')==='false'||other&&!marked(video[0])&&!switched)
+      return {pause:navigate([current],'recent')}
+    // Limit extraction to a single block containing the tab and its cards.
+    // Site builds may use generated class names. Locate the date line first,
+    // then the nearest one-work ancestor with a title and media or metrics.
+    const cardMedia='img,video,[style*="background-image"],[class*="cover"],[class*="thumb"]'
+    const fields='div,span,p,time,strong,small,h2,h3,h4,a,section,li,article,label'
+    const dates=/^(?:(?:发布|发表)(?:于|时间)?\s*[:：]?\s*)?(?:20\d\d[./年-]\d{1,2}[./月-]\d{1,2}|昨天|今天|前天|\d+分钟前|\d+小时前)/
+    const within=(node,elements)=>elements.filter(e=>node.contains(e))
+    const after=(a,b)=>!!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING)
+    const clockLike=e=>dates.test(text(e))||e.matches(clockSel)&&!/^\d{1,2}:\d\d(?::\d\d)?$/.test(compact(e))
+    const candidates=all(document,fields).filter(e=>after(current,e)&&!e.contains(current)&&
+      !e.closest('nav,aside,form,[role=dialog],[role=tabpanel][aria-hidden=true]')&&clockLike(e))
+    const exact=candidates.filter(e=>stamp(text(e)))
+    const clocks=candidates.filter(e=>!exact.some(o=>o!==e&&o.contains(e)&&!stamp(text(e)))&&
+      !candidates.some(o=>o!==e&&e.contains(o)&&(exact.includes(o)||!exact.includes(e))))
+    let section=current.parentElement
+    while(section&&((other&&!section.contains(other))||!within(section,clocks).length))section=section.parentElement
+    if(!section||section===document.documentElement)return {pause:result('loading','recentCards')}
+    const items=new Map()
+    let missing=false
+    for(const clock of within(section,clocks)){
+      let found=false
+      for(let row=clock.parentElement;row&&row!==section&&!row.contains(current);row=row.parentElement){
+        if(within(row,clocks).length!==1)break
+        const before=e=>!e.contains(clock)&&after(e,clock)
+        const title=all(row,titleSel).find(before)||all(row,fields).find(e=>before(e)&&
+          !e.closest('button,form,[role=tab]')&&text(e)&&!/^((最近)?视频|已声明原创|置顶|已置顶|发表视频|\d+[:：]\d+)$/.test(compact(e)))
+        if(!title||title.contains(clock)||!after(title,clock))continue
+        const metrics=all(row,'span,div,li,b,i,button,a').filter(e=>!e.children.length&&/^[\d,.]+万?$/.test(compact(e)))
+        if(!row.matches(rowSel)&&!first(row,cardMedia)){
+          if(metrics.length<2||row.parentElement!==section&&within(row.parentElement,clocks).length===1&&
+            (row.parentElement.matches(rowSel)||first(row.parentElement,cardMedia)))continue
+        }
+        items.set(row,{title,clock})
+        found=true
+        break
+      }
+      if(!found)missing=true
+    }
+    // A partly loaded card, including a newer one without a date, must
+    // prevent auto-selecting an older video as latest.
+    for(const row of items.keys()){
+      for(const node of Array.from(row.parentElement.children)){
+        if(!items.has(node)&&visible(node)&&!node.contains(current)&&
+          (node.matches(rowSel)||node.tagName===row.tagName&&first(node,cardMedia)))missing=true
+      }
+    }
+    if(!items.size)return {pause:result('loading','recentCards')}
+    return {items,missing,section}
+  }
+  const home=homeCards()
+  if(home?.pause)return home.pause
   const tabs=navs.filter(e=>published.test(compact(e)))
   const active=tabs.some(selected)||all(document,'h1,h2,h3,.page-title').some(e=>/^已(?:发布|发表)(?:的)?(?:视频|作品)$/.test(compact(e)))
   const possible=all(document,rowSel).filter(e=>!e.closest('thead')&&!e.querySelector('th,[role=columnheader]'))
-  const list=possible.filter(e=>!possible.some(o=>o!==e&&o.contains(e)))
+  const list=home?[...home.items.keys()]:possible.filter(e=>!possible.some(o=>o!==e&&o.contains(e)))
   const managed=active||navs.some(e=>selected(e)&&/^(?:作品|内容|视频)管理$/.test(compact(e)))||
     all(document,'h1,h2,h3,.page-title,.list-title').some(e=>/^(?:作品|内容|视频)(?:管理|列表)$/.test(compact(e)))||
     /^\/platform\/(?:post|feed|video|content|work)\/(?:list|manage|published)\/?$/.test(page.pathname)
-  if(!active&&tabs.length)return navigate(tabs,'published')
-  if(!managed||(!active&&!list.length)){
+  if(!home&&!active&&tabs.length)return navigate(tabs,'published')
+  if(!home&&(!managed||(!active&&!list.length))){
     for(const name of ['作品管理','视频管理','内容管理']){
       const links=navs.filter(e=>compact(e)===name&&!selected(e))
       if(links.length)return navigate(links,name==='内容管理'?'works':'videos')
@@ -230,22 +307,50 @@ function amuWxvCatalog(state={}){
       return result('empty','empty')
     return result('loading','cards')
   }
-  const stamp=value=>{
-    const m=value.match(/^(?:(?:发布|发表)(?:于|时间)?\s*[:：]?\s*)?(20\d\d)[./年-](\d{1,2})[./月-](\d{1,2})日?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/)
-    if(!m)return ''
-    const [,y,mo,d,h,mi,s]=m,t=new Date(Date.UTC(+y,mo-1,+d,+h,+mi,+(s||0)))
-    const valueISO=y+'-'+mo.padStart(2,'0')+'-'+d.padStart(2,'0')+' '+h.padStart(2,'0')+':'+mi+(s?':'+s:'')
-    return t.toISOString().replace('T',' ').startsWith(valueISO)?valueISO:''
+  // Match an explicitly identified comment statistic. Counts can change
+  // between polls and can never, by themselves, prove a complete read.
+  const recentMetric=row=>{
+    const numbers=new Set(),controls=new Set()
+    const label=/^(?:查看)?(?:全部)?评论(?:数|量|列表|详情)?(?:[:：]?[（(]?([\d,]+)[）)]?)?$/
+    const token=/(?:^|[\s_#-])comments?(?:$|[\s_-]|Count|Icon)/
+    const op='button,a,[role=button],[role=link]'
+    for(const e of all(row,'span,div,a,button,i,li,[role=button],[data-role=comments]')){
+      const v=compact(e)
+      if(!v||v.length>24||!(/^[\d,]+$/.test(v)||label.test(v)))continue
+      // innerText can concatenate several neighbouring counters into one
+      // run of digits, even when each counter has a separate icon.
+      if(Array.from(e.children).filter(n=>visible(n)&&/\d/.test(text(n))).length>1)continue
+      const names=[e.getAttribute('aria-label'),e.title].filter(Boolean).map(s=>s.replace(/\s/g,''))
+      const icons=Array.from(e.querySelectorAll('svg,use,i,img,span')).filter(icon=>
+        !icon.closest('[hidden]')&&getComputedStyle(icon).display!=='none')
+      const kind=n=>['class','data-role','href','xlink:href'].some(k=>token.test(n.getAttribute(k)||''))
+      const semantic=kind(e)||names.some(s=>label.test(s))||label.test(v)||
+        icons.some(i=>kind(i)||['aria-label','title','alt'].some(k=>label.test(i.getAttribute(k)||'')))
+      if(!semantic)continue
+      const value=label.exec(v)?.[1]||v
+      if(!/^(?:\d{1,9}|\d{1,3}(?:,\d{3}){1,2})$/.test(value))continue
+      const el=e.closest(op)||e
+      const hints=[el.getAttribute('aria-label'),el.title].filter(Boolean)
+      if(hints.some(s=>!label.test(s.replace(/\s/g,''))))continue
+      numbers.add(Number(value.replace(/,/g,'')))
+      if(!row.contains(el)||!permitted(el)||el.closest('[form],.share,.forward,.send,.submit')||
+        !/^(?:[\d,]+|(?:查看)?(?:全部)?评论(?:数|量)?[:：]?[（(]?[\d,]+[）)]?)$/.test(compact(el)))continue
+      if(!el.matches(op)&&getComputedStyle(el).cursor!=='pointer'&&!el.matches('.comment-count,[data-role=comments]'))continue
+      controls.add(el)
+    }
+    const buttons=[...controls].filter(e=>![...controls].some(o=>o!==e&&e.contains(o)))
+    return {count:numbers.size===1?[...numbers][0]:null,button:numbers.size===1&&buttons.length===1?buttons[0]:null}
   }
   const records=[]
-  let incomplete=false
+  let incomplete=!!home?.missing
   for(const row of list){
+    const card=home?.items.get(row)
     const table=row.closest('table,[role=table],[role=grid]')
     const labels=table?all(table,'thead th,[role=columnheader]').map(compact):[]
     const cells=all(row,'td,[role=cell],[role=gridcell]')
     const column=re=>labels.length===cells.length?cells[labels.findIndex(v=>re.test(v))]:null
     const titleCell=column(/^(?:标题|(?:视频|内容|作品)(?:标题|描述|信息|名称)?)$/)
-    const titleEl=first(row,'.video-title,.feed-title,.feed-desc,.feed_desc,.feed-description,.video-desc,.video-name,.post-title,.post-desc,.work-title,.content-title,[data-role=title],.title,.desc,.description')||titleCell
+    const titleEl=card?.title||first(row,titleSel)||titleCell
     const title=text(titleEl)
     const tags=all(row,'.status,.state,.tag,.badge,.feed-status,.post-status,.video-status,.publish-status,.top-tag,.pin,[data-role=status],[data-role=pin]')
     const status=column(/^(?:(?:作品|视频|发布|发表)?状态|可见范围)$/)
@@ -256,8 +361,8 @@ function amuWxvCatalog(state={}){
         /^(?:已置顶|置顶|已发表|已发布|已公开|待发布|待发表|未发布|未发表|草稿|定时发布|定时发表|审核中|待审核|仅自己可见|私密|已删除|已下架)$/.test(compact(e)))badges.push(compact(e))
     }
     if(badges.some(v=>/未发表|未发布|审核中|审核失败|未通过|待审|草稿|定时|预约|待发布|待发表|发布中|发表中|失败|私密|仅自己|仅我|不可见|好友可见|已隐藏|下架|已删除|违规|受限|已撤/.test(v)))continue
-    const clock=column(/^(?:发表|发布)时间$/)||first(row,'.publish-time,.post-time,.publish_time,.published-at,.feed-publish-time,[data-role=publish-time],time,.date,.time')
-    if(!active&&!badges.some(t=>published.test(t))&&!/^(?:发布|发表)于/.test(text(clock))){incomplete=true;continue}
+    const clock=card?.clock||column(/^(?:发表|发布)时间$/)||first(row,clockSel)
+    if(!card&&!active&&!badges.some(t=>published.test(t))&&!/^(?:发布|发表)于/.test(text(clock))){incomplete=true;continue}
     const publishedAt=stamp(text(clock))
     if(!title||title.length>300||titleEl.querySelector('button,form')||titleEl.closest('button,form')){incomplete=true;continue}
     const ids=new Set(),fields=new Set()
@@ -282,15 +387,26 @@ function amuWxvCatalog(state={}){
     }
     if(ids.size>1||ids.has('invalid')){incomplete=true;continue}
     const item=[...ids][0]||''
-    const actions=all(row,'a[href],button,[role=button],[role=link],.comment-count,.comment-btn,.view-comment,.view-detail,[data-role=comments]').filter(e=>permitted(e))
+    const actions=all(row,'a[href],button,[role=button],[role=link],.comment-count,.comment-btn,.view-comment,.view-detail,[data-role=comments]')
+      .filter(e=>permitted(e)&&!e.parentElement?.closest('button,a,[role=button],[role=link]'))
     const commentCol=column(/^评论(?:数|量)?$/)
     const comments=actions.filter(e=>/^(?:查看(?:全部)?评论|(?:查看)?(?:全部)?评论(?:管理|详情|列表|[（(]?\d+[）)]?))$/.test(compact(e))||
-      ((commentCol?.contains(e)||e.matches('.comment-count,[data-role=comments]'))&&/^\d+$/.test(compact(e))))
+      (!card&&(commentCol?.contains(e)||e.matches('.comment-count,[data-role=comments]'))&&/^\d+$/.test(compact(e))))
     const details=actions.filter(e=>/^(?:(?:查看)?(?:作品|视频)?详情|查看(?:作品|视频))$/.test(compact(e)))
-    const button=comments.length===1?comments[0]:!comments.length&&details.length===1?details[0]:null
-    if(!item&&!button){incomplete=true;continue}
+    const metric=card?recentMetric(row):null
+    // Prefer a comment entry. The next choice is a work-detail link,
+    // never an arbitrary number, thumbnail or generic operations button.
+    const link=card&&actions.find(e=>e.matches('a[href]')&&(e.contains(titleEl)||titleEl.contains(e))&&
+      /^\/platform\/(?:post|feed|work|video|content)\/detail\/?$/.test(new URL(e.href).pathname))
+    const button=metric?.button||(comments.length===1?comments[0]:!comments.length&&details.length===1?details[0]:null)||link
+    if(!item&&!button&&!card){incomplete=true;continue}
     const note={item,title,published:publishedAt,url,action:button?'comment':''}
-    if(!url&&!button){
+    if(card){
+      note.source='recent'
+      if(metric.count!==null)note.commentCount=metric.count
+      if(!url&&!button&&!item)note.action='wait'
+    }
+    if(!url&&!button&&item){
       if(fields.size!==1){incomplete=true;continue}
       note.idField=[...fields][0]
     }
@@ -298,23 +414,26 @@ function amuWxvCatalog(state={}){
   }
   if(!records.length)return result(state.open?'changed':'noCards','noPublishedCards')
   const notes=records.map(r=>r.note)
-  const match=(a,b)=>a&&a.item===b.item&&a.title===b.title&&a.published===b.published
+  const match=(a,b)=>a&&a.source===b.source&&a.item===b.item&&a.title===b.title&&a.published===b.published
   if(state.open){
     if(!Array.isArray(state.notes)||state.notes.length!==notes.length||!notes.every((n,i)=>match(state.notes[i],n)))return result('changed','listChanged')
     const targets=records.filter(r=>match(state.open,r.note))
     if(targets.length!==1)return result('changed','ambiguous')
     const {button,note}=targets[0]
-    if(!button||state.open.action!==note.action||state.open.url!==note.url||!click(button))return result('noDetail','noDetail')
+    if(state.open.action!==note.action||state.open.url!==note.url)return result('changed','listChanged')
+    if(note.action==='wait')return result('opening','manual')
+    if(!button||!click(button))return home?result('opening','manual'):result('noDetail','noDetail')
     return result('opening','detail')
   }
-  const pages=all(document,'.pagination,.ant-pagination,.el-pagination,.weui-desktop-pagination,[aria-label*="分页"]')
+  const scope=home?.section||document
+  const pages=all(scope,'.pagination,.ant-pagination,.el-pagination,.weui-desktop-pagination,[aria-label*="分页"]')
   const isFirst=pages.every(p=>{
     const v=first(p,'.active,.current,.is-active,.ant-pagination-item-active,[aria-current=page],.weui-desktop-pagination__num')
     return v&&/^(?:第)?1(?:页|\/\d+)?$/.test(compact(v))
   })
-  const filters=all(document,'input[type=search],input[placeholder*="搜索"],input[placeholder*="日期"],input[placeholder*="时间"],select,.filter-selected,.filter .selected,.filter-item.active,.filter-tag')
+  const filters=all(scope,'input[type=search],input[placeholder*="搜索"],input[placeholder*="日期"],input[placeholder*="时间"],select,.filter-selected,.filter .selected,.filter-item.active,.filter-tag')
   const noFilter=filters.every(e=>e.closest(rowSel)||/^(?:|all|全部|全部视频|全部作品|不限|全部时间)$/.test(e.matches('select,input')?e.value.trim():compact(e)))
-  const sort=all(document,'.sort-selected,.sort-item.active,.sort-label,[aria-sort]').map(e=>compact(e)+(e.getAttribute('aria-sort')||''))
+  const sort=all(scope,'.sort-selected,.sort-item.active,.sort-label,[aria-sort]').map(e=>compact(e)+(e.getAttribute('aria-sort')||''))
   const ordinary=records.filter(r=>!r.pin)
   const newest=notes.map(n=>n.published).sort().reverse()
   const checks={
@@ -355,7 +474,7 @@ async function collectWxv(tabId,launch,post){
   const start=await tab(tabId)
   if(!start||start.url!==launch)return send('other')
   await chrome.tabs.update(tabId,{url:origin+'/platform',muted:true})
-  let last='',delay=450,selected,reader=tabId,before,owner
+  let last='',delay=450,selected,reader=tabId,before,owner,manual=false,probes=0
   const navigation=new Set()
   while(!selected){
     await wait(delay)
@@ -372,8 +491,8 @@ async function collectWxv(tabId,launch,post){
       continue
     }
     // No share tokens, tracking fields, signed URLs or page HTML on the bridge.
-    const notes=result.notes.map(({item,title,published})=>({item,title,published}))
-    const stamp=JSON.stringify([result.notes,result.canLatest,t.url])
+    const notes=result.notes.map(({item,title,published,source,commentCount})=>({item,title,published,source,commentCount}))
+    const stamp=JSON.stringify([result.notes.map(({commentCount,...work})=>work),result.canLatest,t.url])
     const ack=await post({status:'catalog',notes,canLatest:result.canLatest,checks:result.checks})
     if(ack.done)return
     delay=ack.delay||450
@@ -381,12 +500,14 @@ async function collectWxv(tabId,launch,post){
     selected=result.notes[ack.noteIndex]
     if(!selected||stamp!==last||!ack.note||['title','item','published'].some(k=>selected[k]!==ack.note[k])||
        (await tab(tabId))?.url!==t.url)return send('changed')
-    if(!selected.item&&notes.filter(n=>n.title===selected.title).length!==1)return send('uncertain')
-    if(selected.action==='comment'){
+    const titleKey=s=>s.normalize('NFC').trim().replace(/\s+/g,' ')
+    if(!selected.item&&notes.filter(n=>titleKey(n.title)===titleKey(selected.title)).length!==1)return send('uncertain')
+    if(selected.action==='comment'||selected.action==='wait'){
       // Some versions open a side panel instead of a separate detail page.
       owner=t
       before=new Set((await chrome.tabs.query({windowId:t.windowId})).map(x=>x.id))
-      const opened=await inject(tabId,amuWxvCatalog,{open:selected,notes})
+      const opened=await inject(tabId,amuWxvCatalog,{open:selected,notes,navigation:[...navigation]})
+      manual=opened?.step==='manual'
       if(opened?.status!=='opening'){
         // An interrupted click is never repeated. The user can open the
         // selected work manually after authentication in this same tab.
@@ -435,6 +556,9 @@ async function collectWxv(tabId,launch,post){
       }
       if(status==='other')return send('mismatch')
       if(status==='unbound'){status='awaitWork';step='unbound'}
+      if(status==='loading'&&selected.source==='recent'&&(manual||++probes>=6)){
+        status='awaitWork';step='manual'
+      }
     }
     const ack=await send(status,step)
     if(ack.done)return

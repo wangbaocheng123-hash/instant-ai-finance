@@ -33,7 +33,7 @@ w.chrome={webview:{
    const wxv=packet.p.platform==='wxv'||packet.p.key==='wxv-session'
    const sample={creator:true,item:wxv?'wxv:creator':'xhs:creator',key:wxv?'wxv-session':'session',title:'',main:0,replies:0,finished:!choose,
     status:choose?(wxv?'请选择作品':'请选择笔记'):'需核对',reason:choose?'请选择':'请在扩展管理页重新加载后再试。',
-    notes:choose?[{slot:wxv?'slotB':'slotA',title:wxv?'视频 <模拟>':'榫卯 <演示>',published:'2026-12-30 12:20'}]:[]}
+    notes:choose?[{...(wxv?{source:'recent',commentCount:0}:{}),slot:wxv?'slotB':'slotA',title:wxv?'视频 <模拟>':'榫卯 <演示>',published:'2026-12-30 12:20'}]:[]}
    // Keep another platform busy to verify platform-specific rendering, picks and scope.
    const other={...sample,item:'xhs:creator',key:'second',status:'请选择笔记',title:'另一平台正在获取',
     notes:[{slot:'slotA',title:'跨平台笔记'}],finished:false}
@@ -209,6 +209,7 @@ async function run(){
  const card=doc.querySelector('.noteOptions button')
  assert.equal(card.dataset.arg,'slotB')
  assert.match(card.textContent,/视频 <模拟>/)
+ assert.match(card.textContent,/最近视频 · 卡片参考 0 条评论/)
  await assert.rejects(act('notePick','slotA'),/作品列表已变化/)
  await act('notePick',card.dataset.arg)
  assert.equal(requests.at(-1).p.key,'wxv-session')
