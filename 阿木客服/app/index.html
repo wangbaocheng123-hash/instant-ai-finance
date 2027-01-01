@@ -55,6 +55,7 @@ select{font-size:13px;padding:7px 9px}#video{max-width:195px}
 #detail .bubble.commentText{background:white;box-shadow:0 0 0 1px #cce6dc}
 #detail .kbox:not(.warn){background:#f9fffc;border-color:#42987d}
 #detail .replyNote{color:#365d51}
+#detail .block b.sent{white-space:nowrap}
 #detail textarea,#detail button:not(.link):not(.primary){border-color:#b6d6ca}
 #detail .avatar{box-shadow:0 0 0 2px #fff}
 .entry{display:flex;align-items:flex-start;justify-content:flex-start;gap:13px;width:100%;border-radius:0;text-align:left;border:none;border-bottom:1px solid #e5e3f0;background:transparent;white-space:normal;padding:14px 23px;position:relative}
@@ -468,14 +469,18 @@ function renderIntake(){
  '<span class="small batchTime" title="按最后一次读取评论的批次统计。购买和定制可以同时属于一条咨询。">'+
  (recent.ts?esc(recent.source)+' · '+esc(recent.ts.slice(5,16)):'尚无新批次')+'</span>'
 }
+const biliOwner=r=>r.platform==='bili'&&r.tags==='8'
+const withBiliReply=r=>r.platform==='bili'&&r.hasAuthorReply
 function replyStatus(r){
+ if(biliOwner(r))return '<p class="line soft">UP 主本人的'+(r.parent?'楼中楼回复':'评论')+'，仅供查看。</p>'
  if(r.tags==='8')return '<p class="line soft">作者回复，仅供核对上下文。</p>'
  const locked=r.phase==='回复中'||r.phase==='待核对',done=r.phase==='已回复'
  const act=(text,key,style='')=>btn('logForm',text,style,key)
  const recent=r.log.find(x=>x.content&&x.phase==='已回复')
  const note=r.note||r.log.find(x=>x.note)?.note
+ const verify=withBiliReply(r)?'同楼有 UP 主回复，请先核实回复对象。':r.proof?r.proof+'，请核实回复对象。':'请核实处理结果。'
  const hint=done?(r.proof||'已确认')+' · 请勿重复回复。':r.phase==='回复中'?'已锁定。请在原作品核对结果，勿重复发送。':
-  r.phase==='待核对'?(r.proof?r.proof+'，请核实回复对象。':'请核实处理结果。')+'核对前暂停回复。':r.phase==='无需回复'?'已从待处理列表移出。':''
+  r.phase==='待核对'?verify+'核对前暂停回复。':r.phase==='无需回复'?'已从待处理列表移出。':''
  return '<section class="line replyInfo"><div class="row spread"><b class="'+(locked?'wait':'sent')+'">'+esc(r.phase)+'</b>'+
   act('添加备注','note','link')+'</div>'+
   (hint?'<div class="kbox '+(locked?'warn':'')+'">'+esc(hint)+(recent&&done?'<p>'+esc(recent.content)+'</p>':'')+'</div>':'')+
@@ -582,6 +587,8 @@ function commentEntry(r,i){
  const source=platform==='all'?'<small class="sourceInfo">'+platforms[r.platform]+'</small>':''
  const workLine=list.selected==='all'?'<small class="clip workLine">'+esc(r.title||'未关联作品')+'</small>':''
  let state=r.proof&&r.phase==='已回复'?r.proof:r.phase
+ if(biliOwner(r))state='UP 主本人'
+ else if(withBiliReply(r)&&r.phase==='待核对')state='同楼有 UP 主回复 · 待核对'
  if(lane==='todo'&&r.phase==='待回复')state=''
  if(r.stale&&r.canReply)state='需复核'
  else if(r.hasDraft&&r.canReply)state=r.approved?'已审核':'待审核'
@@ -606,7 +613,8 @@ async function refresh(prefer=0){
  show('clear',!!$('q').value)
  if(!full){current=null;detailRev++;$('detail').innerHTML=$('items').innerHTML=$('summary').innerHTML='';empty();return}
  const proof=list.proofs||{}
- const summary=lane==='done'?'人工确认 '+(proof['人工确认']||0)+' · 平台回执 '+(proof['平台回执']||0):
+ const summary=platform==='bili'&&tag==='8'?'UP 主本人的评论和楼中楼回复':
+  lane==='done'?'人工确认 '+(proof['人工确认']||0)+' · 平台回执 '+(proof['平台回执']||0):
   lane==='verify'?'仅检测到作者回复 '+(proof['检测到作者回复']||0)+' 条，核对前不会重发':list.pending+' 条可处理'
  $('summary').innerHTML=topicLane()?'':'<span>共 '+list.total+' 条　'+summary+'</span>'+actions
  $('items').innerHTML=list.items.map(commentEntry).join('')
@@ -620,7 +628,10 @@ async function select(id){
  const n=++detailRev;await flush();let r=await call('detail',{id});if(n!==detailRev||!$('r'+id))return
  if((platform!=='all'&&r.platform!==platform)||(list.selected!=='all'&&r.work!==list.selected))return
  current=r;document.querySelector('.chosen')?.classList.remove('chosen');$('r'+id).classList.add('chosen')
- const related=a=>a.map(o=>btn('jump',esc(o.name||'A'+String(o.id).padStart(5,'0'))+'　'+esc(o.body.slice(0,64)),'block',o.id)).join('')
+ const related=a=>a.map(o=>{
+  const mark=r.platform==='bili'&&o.tags==='8'?'<b class="sent">UP 主</b>':''
+  return btn('jump',mark+esc(o.name||'A'+String(o.id).padStart(5,'0'))+'　'+esc(o.body.slice(0,64)),'block',o.id)
+ }).join('')
  const mixed=platform==='all'
  const adjust=!mixed&&r.tags!=='8'?btn(r.inquiry&&r.canReply?'topicForm':'label','调整分类','link'):''
  const origin=list.selected==='all'?'<p class="small">'+esc(r.title||'未关联作品')+'</p>':''
@@ -629,7 +640,7 @@ async function select(id){
  '<p class="small byline">'+esc(r.published||r.received+' 导入')+'　赞 '+r.likes+'</p></div><small>'+r.code+'</small></div>'+
  '<div class="bubble commentText">'+esc(r.body)+'</div><div class="row spread">'+origin+'<span class="fill"></span>'+adjust+'</div></div>'+
  (mixed?'<div class="kbox">'+esc(r.phase)+(r.proof?' · '+esc(r.proof):'')+'<p>请进入原平台后处理此条评论。</p></div>':replyStatus(r))+
- (r.thread.length?'<details><summary>同楼对话（'+r.thread.length+'）</summary>'+related(r.thread)+'</details>':'')+
+ (r.thread.length?'<details'+(withBiliReply(r)||biliOwner(r)?' open':'')+'><summary>同楼对话（'+r.thread.length+'）</summary>'+related(r.thread)+'</details>':'')+
  (mixed?'':replyPanel(r))+
 
  (r.related.length?'<details><summary>同一用户的其他评论</summary>'+related(r.related)+'</details>':'')+

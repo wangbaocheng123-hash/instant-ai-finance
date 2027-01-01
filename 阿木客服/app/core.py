@@ -20,6 +20,14 @@ def rows(db,sql,*values):return [dict(r) for r in db.execute(sql,values)]
 def must(ok,msg):
     if not ok:raise ValueError(msg)
 
+BILI_AUTHOR_SCHEMA="""
+CREATE TABLE IF NOT EXISTS bili_authors(
+  ref INTEGER PRIMARY KEY REFERENCES comments(id),uid TEXT NOT NULL,verified TEXT NOT NULL);
+CREATE TEMP VIEW IF NOT EXISTS visible_comments AS
+  SELECT c.*,CASE WHEN b.ref IS NOT NULL THEN '8' ELSE c.tags END AS display_tags
+  FROM comments c LEFT JOIN bili_authors b ON b.ref=c.id AND b.uid=c.uid;
+"""
+
 DEMO=[
 ('小山竹','爷爷，鲁班凳多少钱一个？想买两个送家里人。'),
 ('木头人','鲁班凳能按家里餐桌的尺寸定制吗？'),
@@ -238,7 +246,7 @@ class Desk:
           ref INTEGER PRIMARY KEY REFERENCES comments(id),topic TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS action_kinds(action_id INTEGER PRIMARY KEY REFERENCES reply_log(id),kind TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, ts TEXT,label TEXT,added INT,duplicate INT,skipped INT);
-        """)
+        """+BILI_AUTHOR_SCHEMA)
         self.books=None
         self.preview=None;self.session=None;self.cache=None;self.web=browser.Tasks()
         if demo:
@@ -320,8 +328,8 @@ class Desk:
     def author_signal(self,ref):
         """A thread can contain several customers. Never infer a target from a nickname."""
         author=self.get(ref)
-        group=rows(self.conn,"""SELECT id,cid,parent,body,uid,state,tags FROM comments
-            WHERE account=? AND (cid=? OR parent=?) AND tags!='8' AND row_group(account,vid,source,url)=?""",
+        group=rows(self.conn,"""SELECT id,cid,parent,body,uid,state FROM visible_comments
+            WHERE account=? AND (cid=? OR parent=?) AND display_tags!='8' AND row_group(account,vid,source,url)=?""",
             author['account'],author['parent'],author['parent'],group_key(platform_of(author),author['account'],author['vid']))
         if not group:return
         only=group[0]
@@ -345,6 +353,7 @@ class Desk:
         if phase=='待回复' and r['draft']:phase='已生成草稿'
         r['phase']=phase
         r['proof']=label
+        r['hasAuthorReply']=bool(legacy and r['tags']!='8')
         r['canReply']=phase in ('待回复','已生成草稿') and r['kb']!='skip'
         r['revision']=record.get('id',0)
         r['inquiry'],r['buy'],r['custom']=demands(r)
@@ -371,8 +380,36 @@ class Desk:
 
     def legacy_authors(self):
         signals={(r['work'],r['parent']) for r in self.cache if r['tags']=='8' and r['parent']}
-        return {r['id'] for r in self.cache if r['cid'] and r['state'] in ('待回复','已回复','待核对','回复中')
-                and (r['work'],r['cid']) in signals}
+        return {r['id'] for r in self.cache if (r['work'],self.thread_key(r)) in signals}
+
+    @staticmethod
+    def thread_key(r):
+        # A Bilibili subreply identifies the thread, not an individual recipient.
+        if r['tags']=='8':return ''
+        if r['platform']=='bili':return r['parent'] or r['cid']
+        return r['cid'] if r['state'] in ('待回复','已回复','待核对','回复中') else ''
+
+    def mark_bili_author(self,vid,cid,uid,body,parent):
+        """Attach verified uploader evidence within the caller's transaction.
+
+        Older browser runs may have treated a reply as a customer comment.
+        Preserve its original row, manual decisions, notes and review history.
+        """
+        if not (isinstance(vid,str) and re.fullmatch(r'bili:(?:BV[A-Za-z0-9]{10}|av[0-9]{1,24})',vid)
+                and isinstance(uid,str) and re.fullmatch(r'[1-9][0-9]{0,23}',uid) and cid and body):
+            return False
+        signature=digest([False,'哔哩哔哩网页',vid,cid])
+        match=self.conn.execute("""INSERT OR IGNORE INTO bili_authors(ref,uid,verified)
+            SELECT c.id,c.uid,? FROM comments c
+            WHERE c.signature IN (?,?) AND c.source='哔哩哔哩浏览器' AND c.account='哔哩哔哩网页'
+              AND c.vid=? AND c.cid=? AND c.uid=? AND c.body=? AND c.parent=?
+              AND c.tags!='8' AND c.modified=0 AND c.state='待回复' AND c.receipt=''
+              AND NOT EXISTS (SELECT 1 FROM reply_log l LEFT JOIN action_kinds k ON k.action_id=l.id
+                WHERE l.ref=c.id AND (l.operator!='系统' OR l.phase!='待核对' OR k.kind IS NOT NULL))
+              AND NOT EXISTS (SELECT 1 FROM inquiry_choices WHERE ref=c.id)""",
+            (now(),signature,digest(['bili',signature]),vid,cid,uid,body,parent))
+        if match.rowcount:self.cache=None
+        return bool(match.rowcount)
 
     def handle_reply(self,p):
         idx=int(p['id'])
@@ -433,6 +470,7 @@ class Desk:
             else:self.intake(run,source)
             touched=set();sites=set()
             for x in raw:
+                verified_owner=(x.get('ownerVerified') is True and x.get('mine') is True)
                 x={k:clean(v) for k,v in x.items()}
                 body=x.get('body','')
                 if not body or len(body)>12000 or any(len(v)>12000 for v in x.values()):bad+=1;continue
@@ -478,7 +516,9 @@ class Desk:
                     if old['body']!=body or old['parent']!=parent or (uid and old['uid'] and old['uid']!=uid):
                         self.guard_review(old['id'],'评论标识相同，但作者、正文或回复归属冲突。')
                         bad+=1;continue
-                    # Duplicates are read-only, including title, URL and like count.
+                    if (verified_owner and not official and platform=='bili' and
+                            source=='哔哩哔哩浏览器' and account=='哔哩哔哩网页'):
+                        self.mark_bili_author(vid,cid,uid,body,parent)
                     dups+=1;continue
                 mine=x.get('mine','').lower() in ('1','是','true') or (official and account==uid)
                 tags,score,reason=classify(body,samples,mine)
@@ -638,6 +678,8 @@ class Desk:
         return dict(r)
     def detail(self,idx):
         row=self.get(idx)
+        if self.conn.execute('SELECT 1 FROM bili_authors WHERE ref=? AND uid=?',(row['id'],row['uid'])).fetchone():
+            row.update(tags='8',score=0,reason='评论账号与当前视频的 UP 主账号相同')
         choice=self.conn.execute('SELECT topic FROM inquiry_choices WHERE ref=?',(idx,)).fetchone()
         row['topicChoice']=choice[0] if choice else ''
         row['code']='A%05d'%row['id']
@@ -647,8 +689,9 @@ class Desk:
         actions,decisions,row['log']=self.decisions(row['id'])
         row['platform']=platform_of(row)
         row['work']=group_key(row['platform'],row['account'],row['vid'])
-        legacy=row['cid'] and self.conn.execute("SELECT 1 FROM comments WHERE account=? AND parent=? AND tags='8' AND row_group(account,vid,source,url)=? LIMIT 1",
-              (row['account'],row['cid'],row['work'])).fetchone()
+        thread=self.thread_key(row)
+        legacy=thread and self.conn.execute("SELECT 1 FROM visible_comments WHERE account=? AND parent=? AND display_tags='8' AND row_group(account,vid,source,url)=? LIMIT 1",
+              (row['account'],thread,row['work'])).fetchone()
         self.flow(row,actions.get(row['id'],{}),bool(legacy),row['id'] in self.manual_confirmations(),decisions.get(row['id'],{}))
         row['target']=row['work']
         row['scope']=work_key(row)
@@ -662,7 +705,13 @@ class Desk:
         row['thread']=[]
         if row['cid'] or row['parent']:
             pid=row['parent'] or row['cid']
-            row['thread']=rows(self.conn,'SELECT id,name,body FROM comments WHERE account=? AND id<>? AND (cid=? OR parent=?) AND row_group(account,vid,source,url)=? ORDER BY id LIMIT 25',row['account'],row['id'],pid,pid,row['work'])
+            # In a busy Bilibili thread keep the root and author replies in
+            # the preview even if the uploader commented after the first page.
+            row['thread']=rows(self.conn,"""SELECT id,name,body,display_tags AS tags FROM visible_comments
+                WHERE account=? AND id<>? AND (cid=? OR parent=?) AND row_group(account,vid,source,url)=?
+                ORDER BY CASE WHEN ?='bili' THEN CASE WHEN cid=? THEN 0 WHEN display_tags='8' THEN 1 ELSE 2 END END,
+                         id LIMIT 25""",row['account'],row['id'],pid,pid,row['work'],row['platform'],pid)
+            row['thread'].sort(key=lambda r:r['id'])
         return row
     def latest_work(self):
         """Latest identified publication, never guessed from the newest comment."""
@@ -776,7 +825,7 @@ class Desk:
             self.cache=self.books=None
         if self.cache is None:
             self.read_version=self.conn.execute('PRAGMA data_version').fetchone()[0]
-            self.cache=rows(self.conn,'SELECT id,name,body,tags,state,title,vid,cid,parent,published,received,score,likes,uid,account,edited,reason,url,draft,modified,receipt,source FROM comments ORDER BY id')
+            self.cache=rows(self.conn,"SELECT id,name,body,display_tags AS tags,state,title,vid,cid,parent,published,received,CASE WHEN display_tags='8' THEN 0 ELSE score END AS score,likes,uid,account,edited,reason,url,draft,modified,receipt,source FROM visible_comments ORDER BY id")
             self.work_runs()
             marks={m['ref']:m for m in rows(self.conn,'SELECT * FROM draft_review')}
             actions,decisions,_=self.decisions()
@@ -833,7 +882,7 @@ class Desk:
     def listpage(self,p):
         out,bucket,pending,filtered=self.filtered(p)
         start=max(0,min(int(p.get('start',0)),max(0,(len(out)-1)//60*60)))
-        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply','work','platform','proof','topic')} for r in out[start:start+60]]
+        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply','work','platform','proof','topic','hasAuthorReply')} for r in out[start:start+60]]
         vids={w['vid']:w['title'] for w in self.selection['options'] if w['vid']}
         keys={work_key(r) for r in self.scoped}
         n=sum(e['scope']=='*' or e['scope'] in keys for e in self.knowledge())
@@ -853,7 +902,7 @@ class Desk:
                 a=self.filtered(p)[0]
                 for s in a:
                     r=self.get(s['id']);vals=[r[k] for k in ['name','body','published','cid','title','url','vid','uid','parent','likes','account']]
-                    w.writerow(list(map(safe,vals+[PLATFORMS[s['platform']],'、'.join(LABELS[int(t)] for t in r['tags'].split(',')),s['phase'],r['draft'],s['code'],TOPIC_LABELS.get(s['topic'],'')])))
+                    w.writerow(list(map(safe,vals+[PLATFORMS[s['platform']],'、'.join(LABELS[int(t)] for t in s['tags'].split(',')),s['phase'],r['draft'],s['code'],TOPIC_LABELS.get(s['topic'],'')])))
         return fp
 
     def change(self,op,p):

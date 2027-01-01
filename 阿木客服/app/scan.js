@@ -53,15 +53,61 @@ function amuScan(job, state) {
     const count=text(find(header,'#count,.total-reply,.results,.comment-count,#title .count')||find(header,'#title')).replace(/[,，\s]/g,'')
     const num=count.match(/^(?:评论(?:区)?|共)?[(（]?(\d+)[）)]?(?:条评论|条|评论)?$/)
     const total=num?Number(num[1]):null
+    // Compare visible profile links on this video with the sender's own
+    // profile. Mentions, reply targets, nicknames and recommendations cannot
+    // establish authorship. A collaboration may have several uploaders.
+    const userId=value=>/^[1-9]\d{0,23}$/.test(value||'')?value:''
+    function spaceId(a){
+      const raw=a?.getAttribute('href')
+      if(!raw)return ''
+      let u
+      try{u=new URL(raw,url)}catch{return ''}
+      if(u.origin!=='https://space.bilibili.com'||u.username||u.password)return ''
+      return userId(u.pathname.match(/^\/(\d+)\/?$/)?.[1])
+    }
+    const content='bili-rich-text,#content,.content,.text,.reply-content,.reply-text,.reply-box-text,.reply-to,.reply-target'
+    const owners=new Set()
+    for(const a of all(document,'#v_upinfo a[href],.up-info-container a[href],.up-info a.up-name[href],#up-info a.up-name[href],.video-owner a[href]')){
+      if(a.closest('#comment,#commentapp,.bb-comment,.reply-warp,.reply-item,.sub-reply-item,bili-comments,.recommend-list,.video-card,.rec-list,.video-card-reco,.user-card'))continue
+      if(!a.matches('.up-name,.up-face,.up-avatar,.user-name,[data-role=owner],.up-name a,.up-face a,.up-avatar a,.up-info--left a,.video-owner a'))continue
+      const mid=spaceId(a)
+      if(mid)owners.add(mid)
+    }
+    const owner=owners.size===1?[...owners][0]:''
+    const sender=(part,user,el)=>{
+      const belongs=e=>{
+        const thread=e.closest('.sub-reply-item,.reply-item.reply-wrap')
+        return !e.closest(content)&&(!thread||thread===el)
+      }
+      const who=all(user,'#user-name,.user-name,.sub-user-name,.user a.name').find(belongs)||
+        all(user,'a[href*="space.bilibili.com/"]').find(belongs)
+      const link=who?.closest('a[href]')||who?.querySelector('a[href]')
+      const ids=new Set([spaceId(link),...['data-user-profile-id','data-user-id','data-mid'].map(k=>userId(who?.getAttribute(k)))].filter(Boolean))
+      const uid=ids.size===1?[...ids][0]:''
+      const verified=!!owner&&uid===owner
+      const badge=all(user,'#up,#up-icon,.up-icon,.up-identify,.is-up,[title="UP主"],[aria-label="UP主"]').some(e=>
+        belongs(e)&&!e.matches('a,#user-name,.user-name,.sub-user-name'))
+      // An explicit mismatch takes precedence over a badge. Avoid using
+      // labels from the body or the badge of a child reply as evidence.
+      const mine=verified||ids.size<=1&&owners.size<=1&&(!uid||!owner)&&badge
+      return {who,uid,verified,mine}
+    }
+    // Restrict expansion to read-only navigation even across component roots.
+    function safeExpand(button){
+      for(let e=button;e;e=e.parentElement||e.getRootNode()?.host){
+        if(e.matches('form,[form],input,textarea,[contenteditable=true],[disabled],[aria-disabled=true],.disabled,button[type=submit],button[type=reset],a[href]:not([href="#"]),.content,.reply-content,bili-rich-text'))return false
+        if(/发送|发表|提交|发布|删除|点赞|转发|分享|举报|回复评论|写回复/.test([e.getAttribute('aria-label'),e.title].join(' ')))return false
+        if(e===host)break
+      }
+      return true
+    }
     const rows=[],groups=[],buttons=[]
     let invalid=0
     function read(el,parent,thread){
       const part=view(el),user=view(find(part,'bili-comment-user-info'))||part
-      const author=find(user,'#user-name,.user-name,.sub-user-name,.user a.name')||find(user,'a[href*="space.bilibili.com/"]')
-      const uid=author?.getAttribute('data-user-profile-id')||author?.getAttribute('data-user-id')||
-        author?.getAttribute('href')?.match(/\/\/space\.bilibili\.com\/(\d+)/)?.[1]||''
+      const {who:author,uid,verified,mine}=sender(part,user,el)
       const native=[el,thread].filter(Boolean).map(e=>e.dataset.rpid||e.dataset.replyId||e.dataset.id||e.id.match(/^(?:reply|comment)[-_]?(\d+)$/)?.[1]).find(v=>/^\d{1,30}$/.test(v))
-      if(native&&knownIds.has(native)){
+      if(native&&knownIds.has(native)&&!mine){
         const key='id:'+native
         rows.push({key,parent,uid,known:true})
         return key
@@ -76,8 +122,7 @@ function amuScan(job, state) {
       const actions=view(find(part,'bili-comment-action-buttons-renderer'))||part
       const published=text(find(actions,'#pubdate,.reply-time,.sub-reply-time,.time'))
       const likes=text(find(actions,'#like #count,.reply-like .like-num,.like-num,.like span')).replace(/,/g,'')
-      const mine=!!find(user,'#up,.up-icon,.up-identify,.is-up,[title="UP主"],[aria-label="UP主"]')
-      rows.push({key,parent,name,uid,body,published,mine,likes:/^\d+$/.test(likes)?Number(likes):0})
+      rows.push({key,parent,name,uid,body,published,mine,...(verified?{ownerVerified:true}:{}),likes:/^\d+$/.test(likes)?Number(likes):0})
       return key
     }
     const threads=all(root,modern?'bili-comment-thread-renderer':'.reply-item,.list-item.reply-wrap')
@@ -95,8 +140,7 @@ function amuScan(job, state) {
         const button=find(view(trigger),'button')||trigger
         const label=text(button).replace(/\s/g,'').replace('，',',')
         if(!/^(?:(?:共|还有)\d+条回复,?)?(?:点击查看|查看全部|查看全部回复|查看\d+条回复|展开(?:更多|\d+条)?回复|更多回复|下一页)$/.test(label))continue
-        if(button.matches('[disabled],[aria-disabled=true],.disabled'))continue
-        if(button.closest('a[href]:not([href="#"]),.content,.reply-content,bili-rich-text'))continue
+        if(!safeExpand(button))continue
         groups.push(key);buttons.push(button);break
       }
     }
@@ -121,7 +165,7 @@ function amuScan(job, state) {
         if(!inner||inner===hit)break
         hit=inner
       }
-      if(button.contains(hit)&&shown(button)&&!hit.closest('a[href]:not([href="#"])')){button.click();out.clicked=groups[i]}
+      if(button.contains(hit)&&shown(button)&&safeExpand(hit)){button.click();out.clicked=groups[i]}
     }
     return out
   }

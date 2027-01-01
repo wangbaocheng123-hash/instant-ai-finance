@@ -23,7 +23,7 @@ const root=shadow(doc.querySelector('bili-comments'),'<bili-comments-header-rend
 const header=shadow(root.querySelector('bili-comments-header-renderer'),'<span id="count">2</span>')
 const thread=shadow(root.querySelector('bili-comment-thread-renderer'),'<bili-comment-renderer data-reply-id="101"></bili-comment-renderer><bili-comment-replies-renderer></bili-comment-replies-renderer>')
 const main=shadow(thread.querySelector('bili-comment-renderer'),'<bili-comment-user-info></bili-comment-user-info><div id="content"><bili-rich-text></bili-rich-text></div><bili-comment-action-buttons-renderer></bili-comment-action-buttons-renderer>')
-shadow(main.querySelector('bili-comment-user-info'),'<a id="user-name" data-user-profile-id="12">测试用户</a>')
+const sender=shadow(main.querySelector('bili-comment-user-info'),'<a id="user-name" data-user-profile-id="12">测试用户</a>')
 const content=shadow(main.querySelector('bili-rich-text'),'<span id="contents">请问木材<img alt="[星]"><span hidden>隐藏</span></span>')
 shadow(main.querySelector('bili-comment-action-buttons-renderer'),'<span id="pubdate">昨天</span><span id="like"><span id="count">9</span></span><button>回复</button>')
 const replies=shadow(thread.querySelector('bili-comment-replies-renderer'),'<div id="view-more"><bili-text-button></bili-text-button></div>')
@@ -51,14 +51,58 @@ assert.equal(clicks,1)
 button.textContent='回复'
 assert.equal(scan(expand).more,0)
 assert.equal(clicks,1)
+// A seemingly safe label is insufficient if the underlying action submits.
+button.textContent='下一页'
+for(const [attr,value] of [['type','submit'],['aria-label','发表回复']]){
+  button.setAttribute(attr,value)
+  assert.equal(scan(expand).clicked,undefined,attr)
+  assert.equal(clicks,1)
+  button.removeAttribute(attr)
+}
 replies.innerHTML='<bili-comment-reply-renderer data-rpid="102"></bili-comment-reply-renderer>'
-shadow(replies.firstElementChild,'<span class="user-name">示例作者</span><i class="up-icon"></i><span id="content">示例回复</span>')
+const sub=shadow(replies.firstElementChild,'<span class="user-name">示例作者</span><i class="up-icon"></i><span id="content">示例回复</span>')
+assert.equal(scan().rows[0].mine,false)
 content.querySelector('#contents').remove()
 const next=scan({known:['101']})
 assert.deepEqual(next.rows[0],{key:'id:101',parent:'',uid:'12',known:true})
 assert.equal(next.rows[1].parent,'id:101')
 assert.equal(next.rows[1].mine,true)
 assert.equal(next.rows[1].body,'示例回复')
+// Recheck an existing author's original body and identity even if the ID
+// appeared in an older import that did not recognise the uploader.
+content.innerHTML='<span id="contents">还原的原文</span>'
+const uploader='<a class="up-name" href="//space.bilibili.com/12/?from=mock">示例作者</a>'
+doc.body.insertAdjacentHTML('afterbegin','<div id="v_upinfo">'+uploader+'</div>')
+const owner=doc.querySelector('#v_upinfo')
+const knownAuthor=scan({known:['101']}).rows[0]
+assert.equal(knownAuthor.key,'id:101')
+assert.equal(knownAuthor.mine,true)
+assert.equal(knownAuthor.ownerVerified,true)
+assert.equal(knownAuthor.uid,'12')
+assert.equal(knownAuthor.body,'还原的原文')
+// A customer can have the uploader's name and mention the uploader.
+sender.innerHTML='<a id="user-name" data-user-profile-id="44">示例作者</a>'
+content.innerHTML='<span id="contents">回复 <a href="//space.bilibili.com/12/">@示例作者</a>：测试</span>'
+sub.innerHTML='<a class="user-name" href="https://space.bilibili.com/12">示例作者</a><span id="content">示例跟评</span>'
+const byProfile=scan({known:['102']}).rows
+assert.deepEqual(byProfile.map(r=>r.mine),[false,true])
+assert.equal(byProfile[1].ownerVerified,true)
+assert.equal(byProfile[1].parent,'id:101')
+assert.equal(byProfile[1].body,'示例跟评')
+// A conflicting badge, multiple uploader IDs, or a profile on a different
+// host must never override the actual sender and work evidence.
+sender.innerHTML+='<i class="up-icon"></i>'
+assert.equal(scan().rows[0].mine,false)
+sender.querySelector('i').remove()
+owner.innerHTML+=uploader.replace('/12/','/44/')
+assert.deepEqual(scan().rows.map(r=>r.mine),[false,false])
+owner.innerHTML=uploader.replace('space.bilibili.com','space.bilibili.com.example.org')
+assert.deepEqual(scan().rows.map(r=>r.mine),[false,false])
+owner.innerHTML=uploader
+sub.querySelector('.user-name').setAttribute('data-user-id','44')
+assert.equal(scan().rows[1].mine,false)
+sub.innerHTML='<a class="user-name" href="//space.bilibili.com/44">示例作者</a><span id="content">回复 <a href="//space.bilibili.com/12" title="UP主">@示例作者</a></span>'
+assert.equal(scan().rows[1].mine,false)
 header.querySelector('#count').textContent='1.2万'
 assert.equal(scan().total,null)
 doc.body.insertAdjacentHTML('beforeend','<div role="dialog">请先登录</div>')
@@ -70,6 +114,13 @@ assert.equal(legacy.rows.length,2)
 assert.equal(legacy.rows[0].key,legacy.rows[1].parent)
 assert.equal(legacy.rows[1].body,'示例子回复')
 assert.deepEqual(scan().rows,legacy.rows)
+doc.body.insertAdjacentHTML('afterbegin','<div id="v_upinfo">'+uploader+'</div>')
+doc.querySelector('.sub-user-name').href='//space.bilibili.com/12/'
+doc.querySelector('.reply-content').innerHTML+='<a href="//space.bilibili.com/12/" title="UP主">@示例作者</a>'
+const legacyAuthors=scan().rows
+assert.deepEqual(legacyAuthors.map(r=>r.mine),[false,true])
+assert.equal(legacyAuthors[1].ownerVerified,true)
+assert.equal(legacyAuthors[1].parent,legacyAuthors[0].key)
 doc.querySelector('.reply-list').innerHTML='<div class="empty">暂无评论</div>'
 doc.querySelector('.total-reply').textContent='0'
 assert.equal(scan().total,0)

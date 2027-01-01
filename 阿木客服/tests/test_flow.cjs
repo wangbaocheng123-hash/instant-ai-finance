@@ -331,6 +331,40 @@ async function run(){
  await act('site','all')
  assert.equal(selectTopic('').getAttribute('aria-pressed'),'true')
  assert.ok(doc.querySelector('#items').textContent.includes('界面合成作品'))
+ await call('preview',{platform:'bili',url:'https://www.bilibili.com/video/BV1xx411c7mD',title:'合成视频',
+  text:JSON.stringify([
+   {cid:'101',uid:'101',name:'观众',text:'这是什么木料？'},
+   {cid:'102',parent:'101',uid:'102',name:'同名用户',text:'测试 <原文>',mine:true},
+   {cid:'103',parent:'101',uid:'103',name:'同名用户',text:'我也想知道'},
+   {cid:'104',uid:'102',name:'同名用户',text:'作品补充说明',mine:true}
+  ])})
+ await act('commit')
+ assert.equal(selectedSite(),'bili')
+ const entries=()=>[...doc.querySelectorAll('#items .entry')]
+ assert.equal(entries().length,4)
+ const question=entries().find(e=>e.textContent.includes('这是什么木料'))
+ assert.match(question.textContent,/同楼有 UP 主回复 · 待核对/)
+ await act('pick',question.dataset.arg)
+ assert.match(doc.querySelector('.replyInfo').textContent,/核实回复对象/)
+ const ownerReply=doc.querySelector('#detail details[open] [data-act=jump] b.sent')
+ assert.equal(ownerReply.textContent,'UP 主')
+ assert.match(ownerReply.parentElement.textContent,/测试 <原文>/)
+ assert.equal(doc.querySelectorAll('#detail details[open] b.sent').length,1)
+ assert.equal(doc.querySelector('#draft'),null)
+ await act('category','8')
+ assert.equal(entries().length,2)
+ assert.ok(entries().every(e=>e.textContent.includes('UP 主本人')))
+ assert.match(doc.querySelector('#summary').textContent,/评论和楼中楼回复/)
+ assert.doesNotMatch(doc.querySelector('#items').textContent,/我也想知道/)
+ for(const row of entries()){
+  await act('pick',row.dataset.arg)
+  assert.match(doc.querySelector('#detail').textContent,row.textContent.includes('原文')?/本人的楼中楼回复/:/本人的评论/)
+  assert.equal(has('logForm'),null)
+  assert.equal(doc.querySelector('#draft'),null)
+ }
+ await act('lane','done')
+ assert.equal(entries().length,0)
+ console.log('Bilibili creator comments, thread hints, separate author filter and reply lock OK')
  console.log('Grouped inquiries, corrections, topic switching, draft and title visibility OK')
  console.log('Startup once, next opening time and manual-only mode OK')
  console.log('Platform switching, unified search, platform-specific handling and receipt counts OK')

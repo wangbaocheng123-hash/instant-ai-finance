@@ -238,6 +238,7 @@ class Job:
         self.platform = spec['platform']
         self.item = self.platform+':'+spec['item']
         self.seen = {}
+        self.verified_authors = set()
         self.run = self.key
         self.prior = {}
         self.registered = False
@@ -346,7 +347,7 @@ class Job:
             self.server.stop()
 
     def ingest(self, desk, records):
-        batch, pending = [], {}
+        batch, pending, late = [], {}, {}
         if not isinstance(records,list) or len(records)>MAX_ROWS:
             raise ValueError('单页内容超出范围。')
         if not self.registered:
@@ -371,10 +372,16 @@ class Job:
                 self.invalid = len(self.bad_keys)
                 continue
             stamp = (parent, row.get('uid') or name, body)
+            # Only a full freshly rendered Bilibili row can add uploader evidence.
+            strong = (self.platform=='bili' and row.get('known') is not True and
+                      row.get('mine') is True and row.get('ownerVerified') is True and
+                      isinstance(row.get('uid'),str) and bool(re.fullmatch(r'[1-9][0-9]{0,23}',row['uid'])))
             if key in self.seen or key in pending:
                 if (self.seen.get(key) or pending.get(key)) != stamp:
                     self.bad_keys.add(key)
                     self.invalid = len(self.bad_keys)
+                elif strong and key in self.seen and key not in self.verified_authors:
+                    late[key]=(row['uid'],body,parent)
                 continue
             if parent and parent not in self.seen and parent not in pending:
                 self.bad_keys.add(key)
@@ -382,7 +389,14 @@ class Job:
                 continue
             pending[key] = stamp
             batch.append(dict(name=name,body=body,cid=key,parent=parent,uid=row.get('uid','')[:300],
-                published=row.get('published','')[:50],likes=row.get('likes',0),mine=row.get('mine') is True))
+                published=row.get('published','')[:50],likes=row.get('likes',0),mine=row.get('mine') is True,ownerVerified=strong))
+        # Profile links can load later than the comments. Add only the
+        # evidence, preserving this run's duplicate counts and original rows.
+        if late:
+            with desk.conn:
+                for key in late.keys()-self.bad_keys:
+                    desk.mark_bili_author(self.item,key,*late[key])
+            self.verified_authors.update(late)
         if not batch:
             return 0
         label = PLATFORMS[self.platform]
@@ -392,6 +406,7 @@ class Job:
         for k in ('added','duplicate','skipped'):
             self.stats[k] += res[k]
         self.seen.update(pending)
+        self.verified_authors.update(r['cid'] for r in batch if r['ownerVerified'])
         for parent,_,_ in pending.values():
             if parent:
                 self.turn.counts[parent] = self.turn.counts.get(parent,0)+1
@@ -404,6 +419,8 @@ class Job:
         self.last = time.monotonic()
         phase = packet.get('status')
         if phase=='legacy':
+            if self.platform=='bili':
+                return self.finish(PARTIAL,'请在扩展管理页重新加载「阿木客服 · 浏览器助手」至 '+version()+'，以便识别 UP 主的回复。')
             return self.finish(PARTIAL,'请在扩展管理页重新加载「阿木客服 · 浏览器助手」，再试一次。')
         if phase in ('access','login'):
             if self.paused_at is None:self.paused_at=self.last
@@ -1098,6 +1115,7 @@ class Bridge:
                             used=True
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
+                                or (job.platform=='bili' and data.get('biliAuthor')!=1)
                                 or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=2)
                                 or (isinstance(job,CreatorJob) and job.platform=='xhs' and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
