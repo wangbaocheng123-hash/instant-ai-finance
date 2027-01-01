@@ -51,6 +51,39 @@ const blankManager=(mode,opened)=>'<main><h1>评论管理</h1><section>'+
     '<section><header><div>新作品</div><time>2026年12月20日 15:21</time></header>'+
     '<div role="tab">全部评论</div><button>评论权限</button><button>写评论</button>'+comments+'</section>':
     '<section>视频号助手 · 评论</section>')+'</main>'
+// No numeric feed ID anywhere in these pages. A visible account label
+// and a work-specific image are separate pieces of evidence. jsdom does
+// not load any of the synthetic resources below.
+const owner='sphFakeOwner123',otherOwner='sphFakeOwner456'
+const localItem='local-'+'a'.repeat(64)
+const account=name=>'<div class="account-info"><span>视频号ID：</span><span>'+name+'</span></div>'
+const thumb='<img alt="封面" src="https://media.invalid/cover/mock-resource-874219.jpg?signature=transientValue">'
+const ownerOf=mode=>mode==='recentManagerLocalAlternate'?otherOwner:owner
+function localPage(mode,page,homePage,bound){
+  const cover=['recentManagerLocalCover','recentManagerLocalConflict'].includes(mode)
+  const changed=mode==='recentManagerLocalConflict'||(bound&&mode==='recentManagerLocalSwitchAccount')
+  if(mode==='recentManagerLocalRelated'||mode==='recentManagerLocalSingle'){
+    if(homePage)return account(owner)+page
+      .replace(/<\/div><\/section>$/,recentCard('更早作品','2026年12月14日 11:41',12,true)+'</div></section>')
+    const related='<article><img><p>旧作品</p><time>2026/12/15 16:40</time><span><i></i>7</span></article>'+
+      '<article><img><p>更早作品</p><time>2026/12/14 11:41</time><span><i></i>1</span></article>'
+    return page.replace('data-feed-id="'+id+'"','').replace('</article></section>','</article>'+related+'</section>')
+      .replace('2026/12/14 11:41',mode==='recentManagerLocalSingle'?'2026/12/10 11:41':'2026/12/14 11:41')
+  }
+  if(homePage)return account(ownerOf(mode))+(cover?page.replace('<img alt="封面">',thumb):page)
+  const label=['recentManagerLocalCover','recentManagerLocalWeak'].includes(mode)?'':account(changed?otherOwner:ownerOf(mode))
+  let content=page.replace('data-feed-id="'+id+'"','data-test-target="yes"')
+  if(mode==='recentManagerLocalSpoof'){
+    // A hidden account label and text submitted by a commenter cannot
+    // establish that this creator owns the selected video.
+    return '<div hidden>'+account(owner)+'</div>'+content.replace('样例？','视频号ID：'+owner)
+  }
+  if(cover)content=content.replaceAll('<img>',thumb).replace('<header>','<header>'+thumb)
+    .replaceAll('transientValue','newSignature')
+  if(bound&&mode==='recentManagerLocalSwitchNative')content=content.replace('data-test-target="yes"','data-feed-id="'+id+'"')
+  if(bound&&mode==='recentManagerLocalSwitchTitle')content=content.replace('<header><div>新作品','<header><div>同日其他作品')
+  return label+content
+}
 async function run(mode){
   let location=address,html='',child=null,granted=!['allow','deny'].includes(mode),round=0
   const recent=mode.startsWith('recent')
@@ -58,6 +91,9 @@ async function run(mode){
   const framed=mode==='recentFrame',component=mode==='recentComponent'
   const manager=mode.startsWith('recentManager')
   const blank=mode.startsWith('recentManagerBlank')
+  const local=manager&&mode.includes('Local')
+  const delayed=mode==='recentManagerBlankLocalDelayed'
+  let ownerKey='',managerPolls=0
   const fallback=mode.endsWith('Fallback')
   const popup=mode.endsWith('Child')
   const stalled=mode==='recentManagerBlankStalled'
@@ -95,6 +131,12 @@ async function run(mode){
         page=blankManager(changed?'recentManagerBlankMissing':mode,!stalled&&afterPick>2)
         if(mode==='recentManagerBlankReplaced'&&afterPick>2)page=page.replace(id,'999')
       }
+      if(local){
+        const bound=posted.some(p=>p.status==='bound')
+        page=localPage(mode,page,url===home,bound)
+        if(delayed&&page.includes('全部评论')&&++managerPolls>1)page=page.replaceAll('<i></i>3','<i></i>4')
+        if(mode==='recentManagerLocalCatalogSwitch'&&url===home&&round>0)page=page.replace(owner,otherOwner)
+      }
       const {window:w}=new JSDOM(page,{url,runScripts:'outside-only'})
       let inner=w.document
       if(framed||component){
@@ -123,6 +165,12 @@ async function run(mode){
         ev.preventDefault()
         const label=ev.target.textContent
         if(blank&&url===managerURL){
+          if(local){
+            assert.ok(ev.target.closest('article[data-test-target]'))
+            actions.push(['no-id',label])
+            picked=true
+            return
+          }
           const row=ev.target.closest('article[data-feed-id]')
           actions.push([row?.dataset.feedId,label])
           if(row?.dataset.feedId===id&&label==='新作品')picked=true
@@ -152,7 +200,7 @@ async function run(mode){
       const p=JSON.parse(options.body)
       const ack=v=>({ok:true,json:()=>v})
       if(p.nonce){
-        assert.equal(p.wxvCreator,5)
+        assert.equal(p.wxvCreator,6)
         const info=JSON.stringify({spec,sites:{wxv:host},known:[],session:'testing'})
         return ack({info,proof:await ctx.sign(p.nonce+':'+info)})
       }
@@ -164,11 +212,22 @@ async function run(mode){
       if(p.status==='catalog'){
         assert.equal(p.canLatest,true)
         if(recent){
-          assert.deepEqual(p.notes.map(n=>n.title),['新作品','旧作品'])
+          const related=mode==='recentManagerLocalRelated'||mode==='recentManagerLocalSingle'
+          assert.deepEqual(p.notes.map(n=>n.title),related?['新作品','旧作品','更早作品']:['新作品','旧作品'])
           assert.equal(p.notes[0].item,'')
           assert.equal(p.notes[0].published,'2026-12-20 15:21')
           assert.equal(p.notes[0].source,'recent')
-          assert.deepEqual(p.diag,{recent:1,articles:1,dates:2,cards:2,frames:+framed,openRoots:+component,unreadable:0})
+          const homeDiag={recent:1,articles:1,dates:related?3:2,cards:related?3:2,frames:+framed,openRoots:+component,unreadable:0}
+          if(local){
+            assert.match(p.ownerKey,/^[a-f0-9]{64}$/)
+            if(ownerKey){
+              if(mode==='recentManagerLocalCatalogSwitch')assert.notEqual(p.ownerKey,ownerKey)
+              else assert.equal(p.ownerKey,ownerKey)
+            }
+            ownerKey=p.ownerKey
+            homeDiag.accountFound=1
+          }
+          assert.deepEqual(p.diag,homeDiag)
           assert.equal(p.notes[0].commentCount,automatic?2:undefined)
           assert.equal(p.notes[1].commentCount,12)
           return ack(++round===1?{noteIndex:-1}:{noteIndex:0,note:p.notes[0]})
@@ -179,7 +238,8 @@ async function run(mode){
         return ack({noteIndex:1,note:p.notes[1]})
       }
       if(manager&&p.status==='awaitWork'){
-        if(p.step==='managerId')return ack({done:true})
+        if(['managerId','managerAccount','managerEvidence'].includes(p.step))return ack({done:true})
+        if(local&&p.step==='managerLocal')return ack({done:false})
         if(blank){
           assert.ok(['managerLoading','managerMatch','managerOpening','managerSelect','managerManual','managerAmbiguous'].includes(p.step),mode+' '+p.step)
           assert.ok(!('candidate' in p)&&!JSON.stringify(p).includes(id))
@@ -201,6 +261,21 @@ async function run(mode){
         return ack({done:false})
       }
       if(p.status==='bound'){
+        if(local){
+          assert.equal(p.localMatch,true)
+          assert.equal(p.item,'')
+          assert.equal(p.link,'')
+          assert.equal(p.title,'新作品')
+          assert.equal(p.published,'2026-12-20 15:21')
+          assert.equal(p.ownerKey,ownerKey)
+          assert.equal(p.managerCount,delayed?4:3)
+          assert.equal(posted.at(-2).step,'managerLocal')
+          if(mode==='recentManagerLocalCover')assert.equal(p.diag.coverMatch,1)
+          if(mode==='recentManagerLocalRelated')assert.equal(p.diag.relatedMatches,2)
+          if(mode==='recentManagerLocalOwner')assert.equal(p.diag.accountMatch,1)
+          if(mode==='recentManagerLocalBadAck')return ack({readItem:id})
+          return ack({known:['k1'],skip:-2,readItem:localItem})
+        }
         assert.equal(p.item,id)
         if(manager){
           assert.equal(p.managerCount,3)
@@ -218,19 +293,20 @@ async function run(mode){
   vm.runInContext(source('worker.js'),ctx)
   await ctx.collect(address,1)
   assert.doesNotMatch(JSON.stringify(posted),/private=|\/platform\/post|\/platform\?/)
+  assert.doesNotMatch(JSON.stringify(posted),/sphFakeOwner|media\.invalid|mock-resource-|transientValue|newSignature/)
   if(recent){
     assert.deepEqual(moves,fallback?[home,managerURL]:[home])
     if(manager)assert.ok(!JSON.stringify(posted).includes('interaction/comment'))
     if(blank&&!noPick){
-      assert.deepEqual(actions,['2',[id,'新作品']],mode)
+      assert.deepEqual(actions,['2',[local?'no-id':id,'新作品']],mode)
       assert.ok(posted.some(p=>p.step==='managerMatch'&&p.diag?.emptyPanel===1&&p.diag?.matchedCards===1),mode)
       assert.ok(posted.some(p=>p.step==='managerOpening'&&p.diag?.selectionClicks===1),mode)
       assert.ok(afterPick>=2,mode)
-    }else assert.deepEqual(actions,automatic?['2']:[],mode)
+    }else assert.deepEqual(actions,automatic&&mode!=='recentManagerLocalCatalogSwitch'?['2']:[],mode)
     assert.equal(round,2)
     assert.equal(posted.some(p=>p.status==='awaitWork'&&p.step==='manual'),!automatic)
   }else assert.ok(actions.every(x=>x==='作品管理'||x==='查看评论'))
-  return {actions,posted,moves,last:posted.at(-1)}
+  return {actions,posted,moves,ownerKey,last:posted.at(-1)}
 }
 async function main(){
   for(const mode of ['allow','direct','field','drawer','child','noId','recent','recentManual','recentFrame','recentComponent',
@@ -265,7 +341,36 @@ async function main(){
     assert.equal(last.status,status,mode)
     assert.ok(!posted.some(p=>p.rows))
     if(mode==='recentWrong'||mode==='recentManagerBlankReplaced')assert.ok(!posted.some(p=>p.status==='bound'))
+    if(mode==='recentManagerNoId')assert.equal(last.step,'managerAccount')
   }
-  console.log('Channels offline worker: home, manager selection, delayed pane, cancellation, navigation, approval, links, drawer, child, mixed and switched works passed')
+  const ownerKeys=[]
+  for(const mode of ['recentManagerLocalOwner','recentManagerLocalCover','recentManagerBlankLocalDelayed','recentManagerLocalRelated','recentManagerLocalAlternate']){
+    const {last,posted,ownerKey}=await run(mode)
+    assert.equal(last.status,'reading',mode+' '+JSON.stringify(last))
+    assert.equal(last.item,localItem)
+    assert.equal(last.total,2)
+    assert.equal(last.rows[0].known,true)
+    assert.equal(last.rows[1].parent,'id:k1')
+    assert.equal(posted.filter(p=>p.status==='bound').length,1)
+    assert.equal(posted.filter(p=>p.status==='catalog').length,2)
+    ownerKeys.push(ownerKey)
+  }
+  assert.equal(new Set(ownerKeys.slice(0,-1)).size,1)
+  assert.notEqual(ownerKeys.at(-1),ownerKeys[0])
+  const weak=['recentManagerLocalWeak','recentManagerLocalSingle','recentManagerLocalSpoof']
+  for(const mode of [...weak,'recentManagerLocalConflict','recentManagerLocalSwitchTitle','recentManagerLocalSwitchAccount',
+                    'recentManagerLocalCatalogSwitch','recentManagerLocalSwitchNative','recentManagerLocalBadAck']){
+    const {last,posted}=await run(mode)
+    const wasBound=mode.includes('LocalSwitch')||mode==='recentManagerLocalBadAck'
+    assert.equal(posted.some(p=>p.status==='bound'),wasBound,mode)
+    assert.ok(!posted.some(p=>p.rows),mode)
+    if(weak.includes(mode))assert.equal(last.step,'managerEvidence',mode)
+    else if(mode==='recentManagerLocalCatalogSwitch')assert.equal(last.status,'changed')
+    else if(mode==='recentManagerLocalBadAck')assert.equal(last.status,'mismatch')
+    else if(['recentManagerLocalSwitchTitle','recentManagerLocalSwitchNative'].includes(mode))assert.equal(last.status,'other')
+    else if(mode==='recentManagerLocalSwitchAccount')assert.ok(['other','accountChanged'].includes(last.status))
+    else assert.equal(last.status,'accountChanged')
+  }
+  console.log('Channels offline worker: home, manager selection, no-ID account checks, delayed pane, cancellation, navigation, approval, links, drawer, child, mixed and switched works passed')
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

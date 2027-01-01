@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import threading
 import time
+import unicodedata
 from datetime import datetime
 from urllib.parse import urlsplit, parse_qs, urlencode
 from formats import WEB_SITES, work_link
@@ -272,6 +273,10 @@ class Job:
 
     def index_existing(self,desk):
         if self.platform=='tabs' or not (self.spec.get('canonical') or getattr(self,'bound',False)):return
+        if (self.platform=='wxv' and re.fullmatch(r'wxv:[1-9][0-9]{0,23}',self.item) and
+            desk.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wxv_work_links'").fetchone()):
+            alias=desk.conn.execute('SELECT storage FROM wxv_work_links WHERE native=?',(self.item[4:],)).fetchone()
+            if alias and re.fullmatch('local-[a-f0-9]{64}',alias[0]):self.item='wxv:'+alias[0]
         # Only send native IDs for this specific work to the isolated scanner.
         self.prior={r['cid']:r for r in desk.conn.execute("""SELECT cid,parent,uid,name,body FROM comments
             WHERE account=? AND row_group(account,vid,source,url)=row_group(account,?,source,url)
@@ -798,6 +803,7 @@ WXV_CREATOR_URL='https://channels.weixin.qq.com/platform'
 WXV_ISSUES={
     'noCards':'未能核实已发表作品。请检查视频号助手首页的「最近视频」或「作品管理」列表。',
     'noDetail':'已选中作品，但未找到可核实的评论入口。可打开该作品详情后选择已打开的作品。',
+    'accountChanged':'视频号账号已变化，已停止读取。请确认当前登录账号后重新获取。',
     'managerUnsupported':'当前评论管理页的地址参数不受支持。请从视频号助手打开「评论管理」中的「视频」，再获取一次。',
     'changed':'作品列表发生变化，已停止。请重新选择作品。',
     'mismatch':'作品编号或标题与所选作品不符，已停止，未混入其他作品。',
@@ -969,15 +975,17 @@ class CreatorJob(Job):
             if (isinstance(item,str) and re.fullmatch(self.item_pattern,item) and
                 (expected['item']==item or (not expected['item'] and expected['title'] and p.get('title')==expected['title']
                   and sum(n['title']==expected['title'] for n in self.notes)==1)) and self.bind(p,item)):
-                self.item=self.site+':'+item
-                self.bound=True
-                self.index_existing(desk)
-                self.status='已确认'+self.noun+'，正在获取'
-                self.reason=''
-                self.idle=0
-                return
+                return self.complete_binding(desk,item)
             return self.finish(PARTIAL,self.issues['mismatch'])
         self.finish(PARTIAL,self.issues['uncertain'])
+
+    def complete_binding(self,desk,item):
+        self.item=self.site+':'+item
+        self.bound=True
+        self.index_existing(desk)
+        self.status='已确认'+self.noun+'，正在获取'
+        self.reason=''
+        self.idle=0
 
     def bind(self,packet,item):
         self.spec=work_url('https://www.xiaohongshu.com/explore/'+item)
@@ -1005,19 +1013,70 @@ class ChannelsJob(CreatorJob):
         'managerManual':('请手动选中视频','请在「评论管理」左侧点击{target}的标题。右侧显示评论后会继续核对。'),
         'managerAmbiguous':('请核对目标视频','无法唯一确定视频。请核对发布时间，在「评论管理」左侧手动选择{target}。'),
         'managerSelect':('等待选中作品','请在「评论管理」左侧选择上方作品。右侧标题和发布时间与所选作品一致后继续核对。'),
-        'managerId':('等待作品编号','标题和发布时间相符，但未找到可核实的作品编号。请在同一标签页打开带编号的作品详情和评论区。'),
+        'managerLocal':('正在核对本地作品','已找到对应视频，正在复核账号、完整标题和发布时间。'),
+        'managerAccount':('需要核对账号','未找到账号标识，请在视频号助手首页确认能看到视频号 ID，再重新获取。'),
+        'managerEvidence':('需要核对跨页作品','请让管理页显示视频封面和其他已发布作品，保持页面打开。'),
+        'managerId':('需要核对作品','当前账号或作品信息不足，请在同一标签页打开带作品编号的独立详情。'),
         'commentRows':('等待评论内容','已打开评论区，暂未识别到可读评论。请确认「全部评论」下已显示评论或明确的空列表提示。'),
         'managerMode':('等待切换到视频','请在「评论管理」左侧点「视频」，再选中上方作品。'),
         'managerFilter':('等待切换到全部评论','请在「评论管理」右侧切到「全部评论」，保持页面打开。')}
     diag_counts=('recent','articles','dates','cards','frames','openRoots','unreadable',
                  'managerCards','matchedCards','headers','ids','commentRows','managerCount')
-    diag_flags=('selectionClicks','emptyPanel')
+    diag_flags=('selectionClicks','emptyPanel','accountFound','accountMatch','coverMatch')
 
     def __init__(self,engine,mode):
         super().__init__(engine,mode)
         self.diag={}
         self.diag_step=''
         self.manager_count=None
+        self.owner_key=''
+        self.local_identity=self.local_ready=self.auth_interrupted=False
+        self.proof_wait=0
+
+    def local_key_for_choice(self):
+        # This namespace is deliberately disjoint from platform numbers.
+        # Minute precision is shared by the home and management lists.
+        note=self.notes[self.index]
+        if not self.owner_key or note.get('source')!='recent' or not note['published']:return ''
+        title=' '.join(unicodedata.normalize('NFC',note['title']).replace('\u200b','').replace('\ufeff','').split())
+        if not title or title.endswith(('…','...')):return ''
+        parts=['wxv-work-v1',self.owner_key,title,note['published'][:16]]
+        return 'local-'+hashlib.sha256(json.dumps(parts,ensure_ascii=False).encode()).hexdigest()
+
+    def verified_evidence(self):
+        d=self.diag
+        return (d.get('accountFound')==1 and d.get('matchedCards')==1 and d.get('headers')==1
+                and d.get('emptyPanel')==0 and d.get('ids')==0 and
+                (d.get('accountMatch')==1 or d.get('coverMatch')==1 or d.get('relatedMatches',0)>=2))
+
+    def complete_binding(self,desk,item):
+        # Retain the original storage key if a numeric ID becomes available
+        # later (or disappears). Never rewrite comments, replies or knowledge.
+        scope=self.local_key_for_choice()
+        storage=item
+        if scope:
+            db=desk.conn
+            native=None if self.local_identity else item
+            with db:
+                db.execute("""CREATE TABLE IF NOT EXISTS wxv_work_links(
+                    scope TEXT PRIMARY KEY,native TEXT UNIQUE,storage TEXT NOT NULL)""")
+                known=db.execute('SELECT native,storage FROM wxv_work_links WHERE scope=?',(scope,)).fetchone()
+                if native:
+                    old=db.execute('SELECT scope FROM wxv_work_links WHERE native=?',(native,)).fetchone()
+                    if (old and old[0]!=scope) or (known and known[0] and known[0]!=native):
+                        return self.finish(PARTIAL,'本地作品记录与平台编号冲突。请核对当前账号和作品，未合并评论。')
+                if known:
+                    storage=known[1]
+                    if storage not in (scope,known[0]):
+                        return self.finish(PARTIAL,'本地作品记录无法核实，请核对来源。')
+                    if native and not known[0]:
+                        exists=db.execute("SELECT 1 FROM comments WHERE account='视频号网页' AND vid=? LIMIT 1",
+                                          ('wxv:'+native,)).fetchone()
+                        if exists:return self.finish(PARTIAL,'本地标识和平台编号已有不同记录，未自动合并。')
+                        db.execute('UPDATE wxv_work_links SET native=? WHERE scope=? AND native IS NULL',(native,scope))
+                else:
+                    db.execute('INSERT INTO wxv_work_links(scope,native,storage) VALUES(?,?,?)',(scope,native,storage))
+        super().complete_binding(desk,storage)
 
     def accept(self,desk,p):
         if self.finished:return
@@ -1027,6 +1086,46 @@ class ChannelsJob(CreatorJob):
         if isinstance(diag,dict):
             self.diag={k:diag[k] for k in self.diag_counts if type(diag.get(k)) is int and 0<=diag[k]<=1000000}
             self.diag.update({k:diag[k] for k in self.diag_flags if type(diag.get(k)) is int and diag[k] in (0,1)})
+            if type(diag.get('relatedMatches')) is int and 0<=diag['relatedMatches']<=300:
+                self.diag['relatedMatches']=diag['relatedMatches']
+        phase=p.get('status')
+        if phase=='accountChanged':
+            return self.finish(PARTIAL,self.issues['accountChanged'])
+        if not self.bound and phase=='catalog':
+            owner=p.get('ownerKey','')
+            if (not isinstance(owner,str) or owner and not re.fullmatch('[a-f0-9]{64}',owner)
+                    or self.owner_key and self.owner_key!=owner):
+                return self.finish(PARTIAL,self.issues['accountChanged'])
+            if owner!=self.owner_key:
+                if self.index>=0:return self.finish(PARTIAL,self.issues['accountChanged'])
+                self.notes,self.pending=[],None
+            self.owner_key=owner
+        if not self.bound and phase=='bound':
+            if p.get('ownerKey','')!=self.owner_key:return self.finish(PARTIAL,self.issues['accountChanged'])
+            if p.get('localMatch') is True:
+                if self.index<0:return self.finish(PARTIAL,self.issues['uncertain'])
+                note=self.notes[self.index]
+                scope=self.local_key_for_choice()
+                if (not scope or note['item'] or p.get('item')!='' or p.get('link')!='' or
+                    p.get('title')!=note['title'] or p.get('published')!=note['published'] or
+                    sum(n['title']==note['title'] for n in self.notes)!=1 or
+                    not self.local_ready or not isinstance(diag,dict) or not self.verified_evidence() or
+                    not self.bind(p,scope)):
+                    return self.finish(PARTIAL,self.issues['uncertain'])
+                self.local_identity=True
+                self.diag_step='managerLocal'
+                return self.complete_binding(desk,scope)
+        if not self.bound:
+            self.local_ready=(phase=='awaitWork' and p.get('step')=='managerLocal' and
+                              isinstance(diag,dict) and self.verified_evidence())
+        if self.bound and self.local_identity and phase=='reading':
+            if (p.get('reader')!=2 or p.get('localMatch') is not True or not isinstance(diag,dict)
+                or not self.verified_evidence()):
+                return self.finish(PARTIAL,'本地作品核对信息已变化，已停止读取。')
+        if self.index>=0 and phase=='login' and self.owner_key:
+            self.auth_interrupted=True
+        if self.auth_interrupted and phase not in ('login','closed','minimized','access','error','retry'):
+            return self.finish(PARTIAL,'登录状态已改变，请在完成登录后重新获取，以便核实视频号账号。')
         if p.get('status')=='managerUnsupported':
             self.diag_step='managerUnsupported'
             return self.finish(PARTIAL,self.issues['managerUnsupported'])
@@ -1040,6 +1139,7 @@ class ChannelsJob(CreatorJob):
 
     def state(self):
         out=super().state()
+        if self.local_identity and self.bound:out['readItem']=self.spec['item']
         if not self.bound and self.index<0 and self.idle>=5 and self.paused_at is None:
             # 40 remaining polls at 3 s give time for a manual tab switch.
             out['delay']=3000
@@ -1062,6 +1162,7 @@ class ChannelsJob(CreatorJob):
         if (self.diag and self.reason and
             (self.status==PARTIAL or (not self.finished and not self.bound and (self.index>=0 or not self.notes)))):
             out.update(diag=self.diag.copy(),diagStep=self.diag_step)
+        if self.local_identity and self.bound:out['localIdentity']=True
         if self.manager_count is not None:out['managerCount']=self.manager_count
         if self.index>=0:
             picked=self.notes[self.index]
@@ -1107,6 +1208,9 @@ class ChannelsJob(CreatorJob):
             if step in self.manager_steps:
                 self.diag_step=step
                 self.status,self.reason=self.manager_steps[step]
+                self.proof_wait=self.proof_wait+1 if step in ('managerAccount','managerEvidence','managerId') else 0
+                if self.proof_wait>=10:
+                    return self.finish(PARTIAL,self.reason+' 无法核实本地作品，未导入任何评论。')
                 if step in ('managerManual','managerAmbiguous'):
                     title=' '.join(self.notes[self.index]['title'].split())
                     self.reason=self.reason.format(target='《'+title+'》' if title else '上方作品')
@@ -1203,7 +1307,7 @@ class Bridge:
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
                                 or (job.platform=='bili' and data.get('biliAuthor')!=1)
-                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=5)
+                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=6)
                                 or (isinstance(job,CreatorJob) and job.platform=='xhs' and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)

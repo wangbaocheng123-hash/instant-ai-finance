@@ -282,7 +282,7 @@ class ChannelsTests(unittest.TestCase):
         self.assertNotIn('diag',x.view())
 
     def test_versions_and_permissions(self):
-        for version in (0,1,2,3,4,5):
+        for version in (0,1,2,3,4,5,6):
             j=self.begin()
             secret='offline-test'
             b=Bridge(j,secret)
@@ -299,8 +299,8 @@ class ChannelsTests(unittest.TestCase):
                 body=json.dumps(dict(nonce=nonce,proof=proof,sites=1,creator=2,wxvCreator=version))
                 conn.request('POST',host.path,body,{'Origin':'chrome-extension://'+'a'*32})
                 response=conn.getresponse()
-                self.assertEqual(response.status,200 if version==5 else 409)
-                if version==5:
+                self.assertEqual(response.status,200 if version==6 else 409)
+                if version==6:
                     task=json.loads(json.loads(response.read())['info'])
                     self.assertEqual(task['sites'],{'wxv':'channels.weixin.qq.com'})
                     self.assertTrue(task['spec']['creator'])
@@ -401,5 +401,122 @@ class ChannelsTests(unittest.TestCase):
         self.assertIn('等待评论内容超时',j.reason)
         self.assertEqual(j.view()['diag'],dict(commentRows=0))
         self.assertEqual(self.d.listpage({})['all'],0)
+
+    def local_start(self,owner='a'*64,note=None,count=2):
+        j=self.begin()
+        choice=note or dict(NEW,item='',source='recent')
+        p=dict(status='catalog',notes=[dict(choice,commentCount=count)],ownerKey=owner,canLatest=True)
+        j.accept(self.d,p)
+        j.accept(self.d,p)
+        self.assertEqual(j.index,0)
+        diag=dict(emptyPanel=0,accountFound=1,accountMatch=0,coverMatch=1,matchedCards=1,headers=1,ids=0,managerCount=count)
+        j.accept(self.d,dict(status='awaitWork',step='managerLocal',diag=diag))
+        payload=dict(status='bound',title=choice['title'],published=choice['published'],item='',link='',localMatch=True,
+                     ownerKey=owner,managerCount=count,diag=diag)
+        return j,payload
+
+    def local_read(self,j,p,**data):
+        j.accept(self.d,p)
+        self.assertTrue(j.bound,j.reason)
+        self.assertTrue(j.view()['localIdentity'])
+        item=j.state()['readItem']
+        self.assertRegex(item,r'^local-[0-9a-f]{64}$')
+        self.assertEqual(j.spec['canonical'],'')
+        event=dict(READ,item=item,localMatch=True,diag=p['diag'])
+        event.update(data)
+        self.finish(j,event)
+        return j.item
+
+    def test_local_manager_preserves_drafts_replies_knowledge_and_incremental_dedup(self):
+        j,p=self.local_start()
+        first=self.local_read(j,p)
+        self.assertTrue(first.startswith('wxv:local-'))
+        self.assertNotIn(p['ownerKey'],json.dumps(j.view()))
+        self.assertEqual(self.d.listpage(dict(platform='wxv',work='current'))['total'],2)
+        self.assertEqual(self.d.detail(1)['vid'],first)
+        scope=self.d.detail(1)['scope']
+        self.d.call('kb.put',dict(scope=scope,category='木材知识',title='样例知识',questions=ROW['body'],answer='模拟木材',enabled=True))
+        self.d.call('reply.record',dict(self.d.detail(1),action='done',operator='样例',confirmed=True,content='模拟确认'))
+        self.d.call('save',dict(self.d.detail(2),draft='草稿'))
+        j,p=self.local_start(count=3)
+        newrow=dict(ROW,key='id:c3',body='新增样例')
+        self.assertEqual(self.local_read(j,p,rows=[ROW,REPLY,newrow],total=3),first)
+        self.assertEqual((j.stats['added'],j.stats['duplicate']),(1,2))
+        self.assertEqual(self.d.detail(1)['phase'],'已回复')
+        self.assertEqual(self.d.detail(2)['draft'],'草稿')
+        self.assertEqual(self.d.detail(1)['scope'],scope)
+        self.assertEqual(len(self.d.knowledge()),1)
+        self.assertEqual(self.d.listpage(dict(platform='wxv',work='current'))['total'],3)
+
+    def test_local_account_date_title_isolation(self):
+        works=set()
+        for owner,n in [('a',NEW),('b',NEW),('a',dict(NEW,published='2026-02-18 09:43')),('a',dict(NEW,title='新样例'))]:
+            j,p=self.local_start(owner*64,dict(n,item='',source='recent'))
+            works.add(self.local_read(j,p))
+            self.assertEqual(j.stats['added'],2)
+        self.assertEqual(len(works),4)
+        self.assertEqual(len({self.d.detail(i)['scope'] for i in range(1,9)}),4)
+
+    def test_no_unverified_local_bindings(self):
+        for change in [dict(item='123'),dict(ownerKey='b'*64),dict(title='不同'),dict(published='2026-02-18 09:44'),
+                       dict(link=BASE+'123'),dict(diag={}),dict(localMatch=False)]:
+            j,p=self.local_start()
+            j.accept(self.d,dict(p,**change))
+            self.assertEqual(j.status,PARTIAL)
+            self.assertFalse(j.bound)
+        for diag in [dict(matchedCards=2),dict(headers=2),dict(ids=1),dict(accountFound=False),dict(coverMatch=0,relatedMatches=1)]:
+            j,p=self.local_start()
+            p['diag'].update(diag)
+            j.accept(self.d,p)
+            self.assertFalse(j.bound)
+        self.assertEqual(self.d.listpage({})['all'],0)
+
+    def test_local_requires_two_checks_and_continuity(self):
+        j,p=self.local_start()
+        j.accept(self.d,dict(status='awaitWork',step='managerLoading'))
+        j.accept(self.d,p)
+        self.assertFalse(j.bound)
+        for event in [dict(status='accountChanged'),dict(READ,localMatch=False),dict(READ,localMatch=True,diag={})]:
+            j,p=self.local_start()
+            j.accept(self.d,p)
+            j.accept(self.d,dict(event,item=j.state()['readItem']))
+            self.assertEqual(j.status,PARTIAL)
+            self.assertEqual(self.d.listpage({})['all'],0)
+        j,p=self.local_start()
+        j.accept(self.d,dict(status='login'))
+        j.accept(self.d,p)
+        self.assertEqual(j.status,PARTIAL)
+        self.assertFalse(j.bound)
+
+    def test_no_id_missing_owner_or_evidence_exits_with_guidance(self):
+        for step in ('managerAccount','managerEvidence'):
+            j,p=self.local_start()
+            for i in range(10):j.accept(self.d,dict(status='awaitWork',step=step,diag=p['diag']))
+            self.assertTrue(j.finished)
+            self.assertEqual(j.status,PARTIAL)
+            self.assertIn('未导入',j.reason)
+
+    def test_native_id_arrives_late_and_alias_conflict(self):
+        local=self.local_read(*self.local_start())
+        j,p=self.local_start()
+        j.accept(self.d,dict(p,item=NEW['item'],localMatch=False,link=BASE+NEW['item']))
+        self.assertEqual(j.item,local)
+        self.finish(j)
+        self.assertEqual(j.stats['duplicate'],2)
+        self.assertEqual(self.local_read(*self.local_start()),local)
+        j,p=self.local_start()
+        j.accept(self.d,dict(p,item='777',localMatch=False))
+        self.assertEqual(j.status,PARTIAL)
+        self.assertFalse(j.bound)
+        self.assertEqual(self.d.listpage({})['all'],2)
+
+    def test_native_first_local_repeat_uses_same_work(self):
+        j,p=self.local_start()
+        j.accept(self.d,dict(p,item=NEW['item'],localMatch=False))
+        self.finish(j)
+        key=j.item
+        again,p=self.local_start()
+        self.assertEqual(self.local_read(again,p),key)
+        self.assertEqual(again.stats['duplicate'],2)
 
 if __name__=='__main__':unittest.main(verbosity=2)

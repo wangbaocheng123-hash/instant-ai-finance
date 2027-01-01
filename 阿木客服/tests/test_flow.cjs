@@ -57,7 +57,7 @@ w.chrome={webview:{
   proc.stdin.write(JSON.stringify(packet)+'\n')
  }
 }}
-const desk=w.eval(doc.querySelector('script').textContent+'\n;({call,action,refresh,setUpdateInfo,webPoll,changeScope})')
+const desk=w.eval(doc.querySelector('script').textContent+'\n;({call,action,refresh,setUpdateInfo,webPoll,changeScope,workText,visibleVid})')
 const has=act=>doc.querySelector('#detail [data-act="'+act+'"]')
 async function run(){
  const call=desk.call,act=desk.action
@@ -235,9 +235,20 @@ async function run(){
   await act('wxvDiag',diagnostic().querySelector('button').dataset.arg)
   assert.equal(clip.at(-1),'视频号 · '+label+'　评论诊断　自动点击次数 1　右栏空白 1')
  }
- pollJobs=[pollJobs[0],{...pollJobs[1],finished:true,status:'需核对',diag:{matchedCards:0,selectionClicks:3,emptyPanel:true}}]
+ const localVid='wxv:local-'+'ab'.repeat(32)
+ const localDiag={accountFound:1,accountMatch:0,coverMatch:1,relatedMatches:300,
+   account:'模拟账号',ownerKey:localVid,cover:'https://example.org/private',title:'模拟标题'}
+ for(const [diagStep,label] of [['managerAccount','核对账号'],['managerEvidence','核对跨页作品'],['managerLocal','核对本地作品']]){
+  pollJobs=[pollJobs[0],{...pollJobs[1],diagStep,diag:localDiag}]
+  await desk.webPoll()
+  assert.ok(diagnostic().open)
+  await act('wxvDiag',diagnostic().querySelector('button').dataset.arg)
+  assert.equal(clip.at(-1),'视频号 · '+label+'　评论诊断　首页识别账号 1　管理页账号匹配 0　封面匹配 1　其他匹配作品 300')
+ }
+ pollJobs=[pollJobs[0],{...pollJobs[1],finished:true,status:'需核对',
+   diag:{matchedCards:0,selectionClicks:3,emptyPanel:true,accountFound:'1',accountMatch:2,coverMatch:-1,relatedMatches:301}}]
  await desk.webPoll()
- assert.doesNotMatch(diagnostic().textContent,/自动点击次数|右栏空白/)
+ assert.doesNotMatch(diagnostic().textContent,/自动点击次数|右栏空白|账号|封面匹配|其他匹配作品/)
  await act('noteList')
  assert.equal(diagnostic(),null)
  await assert.rejects(act('wxvDiag','wxv-session'),/任务已变化/)
@@ -267,6 +278,23 @@ async function run(){
  assert.match(doc.querySelector('#webJobs').textContent,/卡片参考 4 条评论 · 评论管理 5 条/)
  assert.match(diagnostic().textContent,/读取评论内容/)
  assert.doesNotMatch(diagnostic().textContent,/模拟|链接|123/)
+ assert.doesNotMatch(doc.querySelector('#webJobs').textContent,/本地识别/)
+ pollJobs=[pollJobs[0],{...pollJobs[1],localIdentity:true,item:localVid,title:'本地作品 <样例>',finished:false,status:'正在读取',diag:localDiag,diagStep:'managerLocal'}]
+ await desk.webPoll()
+ const identity='本地识别 · 已核对账号、标题和发布时间'
+ assert.ok(doc.querySelector('#webJobs').textContent.includes(identity))
+ assert.ok(doc.querySelector('#latestSummary').textContent.includes(identity))
+ assert.match(doc.querySelector('#webJobs').textContent,/本地作品 <样例>/)
+ assert.doesNotMatch(doc.querySelector('#webJobs').textContent,/local-|模拟账号|example\.org/)
+ pollJobs=[pollJobs[0],{...pollJobs[1],finished:true,status:'需核对'}]
+ await desk.webPoll()
+ await act('wxvDiag',diagnostic().querySelector('button').dataset.arg)
+ assert.doesNotMatch(clip.at(-1),/local-|样例|模拟账号|example\.org/)
+ assert.equal(desk.workText({title:'测试',vid:localVid,account:'视频号网页'}),'测试 · 本地识别 · 视频号网页')
+ for(const id of [localVid+'a','wxv:12345','wxv:local-note','dy:local-'+'ab'.repeat(32)])assert.equal(desk.visibleVid(id),id)
+ pollJobs=[pollJobs[0],{...pollJobs[1],title:''}]
+ await desk.webPoll()
+ assert.doesNotMatch(doc.querySelector('#webJobs').textContent,/local-/)
  pollJobs=[]
  await desk.webPoll()
  await act('close')
@@ -291,7 +319,7 @@ async function run(){
  await act('site','all')
  await act('lane','')
  assert.equal(doc.querySelectorAll('#items .entry').length,3)
- assert.equal(clip.length,7)
+ assert.equal(clip.length,11) // one draft and ten explicitly copied diagnostics
  const currentSection=()=>doc.querySelector('#menu [aria-pressed=true]').dataset.arg
  const selectedSite=()=>doc.querySelector('#sites [aria-pressed=true]').dataset.arg
  assert.equal(currentSection(),'comments')

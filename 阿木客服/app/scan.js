@@ -197,7 +197,8 @@ function amuScan(job, state) {
          (feed(url.pathname)&&ids.length!==1)||ids.length>1||
          ids.some(id=>!valid(id)||job.item&&id!==job.item))return 'other'
     }
-    if(job.platform!=='wxv'||!valid(job.item)&&!((probe||picking)&&(job.item==null||job.item==='')))return {status:'other'}
+    const localRead=management(u)&&job.localRead===true&&job.item===''
+    if(job.platform!=='wxv'||!valid(job.item)&&!localRead&&!((probe||picking)&&(job.item==null||job.item==='')))return {status:'other'}
     if(picking&&(!management(u)||job.managerPage!==u.href))return {status:'other'}
     const gate=check(u)
     if(gate==='managerMode')return probe||picking?{status:'awaitWork',step:'managerMode'}:{status:'other'}
@@ -286,16 +287,32 @@ function amuScan(job, state) {
       // avatar and a separate body. Never interpret the nickname as a badge.
       const date=/^20\d\d[年/.-]\d{1,2}[月/.-]\d{1,2}日?\s+\d{1,2}:\d\d(?::\d\d)?$/
       const inside=n=>{for(let p=n;p&&p!==root;p=p.parentElement)if(entries.has(p))return p}
-      const fields='div,span,p,time,small,strong,a,b,em'
-      const leaves=within(root,fields).filter(e=>!e.children.length&&!e.closest(actions+','+bodySel+',form,[contenteditable=true]'))
-      for(const clock of leaves.filter(n=>date.test(text(n)))){
-        if(entries.has(clock.closest(rowSel)))continue
+      const fields='div,span,p,time,small,strong,a,b,em,i'
+      const ignored=actions+',form,[contenteditable=true],[role=dialog]'
+      const clocks=within(root,fields).filter(e=>!e.children.length&&!e.closest(ignored)&&date.test(text(e)))
+      for(const clock of clocks){
+        if(entries.has(clock.closest(rowSel))||entries.get(inside(clock))?.cell.contains(clock))continue
         let head=clock.parentElement
         while(head&&head!==root&&text(head)===text(clock))head=head.parentElement
         if(!head||head===root)continue
-        const names=leaves.filter(n=>head.contains(n)&&text(n)&&n.compareDocumentPosition(clock)&4)
-        if(!names.length||names.length>2||names.length===2&&text(names[1])!=='作者')continue
-        const user=names[0]
+        // A name may be an unwrapped text node. A standalone author
+        // marker must follow a distinct name and precede the timestamp.
+        const names=[]
+        const collectName=n=>{
+          if(n.nodeType===3){
+            if(n.textContent.trim())names.push({value:n.textContent.trim(),node:n.parentElement})
+          }else if(n.nodeType===1&&visible(n)&&!n.matches('img,svg,'+actions)){
+            if(n.matches(userSel)||!n.children.length){
+              if(text(n))names.push({value:text(n),node:n})
+            }else for(const child of n.childNodes)collectName(child)
+          }
+        }
+        for(const n of head.childNodes){
+          if(n===clock||n.contains(clock))break
+          collectName(n)
+        }
+        if(!names.length||names.length>2||names.length===2&&names[1].value!=='作者')continue
+        const user=names[0].node
         for(let el=head.parentElement;el&&el!==root;el=el.parentElement){
           if(entries.has(el))break
           const avatar=all(el,'img,.avatar,[class*="avatar"],[style*="background-image"]').find(n=>n.compareDocumentPosition(head)&4)
@@ -308,16 +325,24 @@ function amuScan(job, state) {
             }
           }
           if(!cell||cell.contains(clock)||all(cell,'time').length)break
-          entries.set(el,{user,cell,clock,mine:names.length===2})
+          entries.set(el,{user,cell,avatar,clock,name:names[0].value,mine:names.length===2})
           break
         }
       }
       const nodes=[...entries.keys()].sort((a,b)=>a.compareDocumentPosition(b)&4?-1:1)
       for(const el of within(root,rowSel))if(!entries.has(el)&&!nodes.some(n=>el.contains(n)))invalid++
       const outside=s=>within(root,s).filter(e=>!inside(e)&&!e.closest(rowSel))
-      for(const label of outside('.comment-count,.comment-header,.comment-title,.comment-total,[data-role=comment-count],h3,[role=tab]')){
-        const m=text(label).replace(/[\s,，]/g,'').match(/^(?:(?:全部)?评论[:：]?[（(]?|共)?(\d{1,9})(?:[)）]|条评论|条)?$/)
-        if(m)counts.add(Number(m[1]))
+      // Restrict totals to the area between the active tab and the
+      // first row. Accept generated classes only with an explicit unit.
+      const counter='.comment-count,.comment-header,.comment-title,.comment-total,[data-role=comment-count]'
+      const first=nodes[0]
+      for(const el of outside(counter+',h3,[role=tab],div,p,span,strong,small,b')){
+        if(first&&(!(el.compareDocumentPosition(first)&4)||el.contains(first)))continue
+        if(el!==tab&&el.closest(ignored+','+userSel+',.comment-text,.comment-content,.reply-content'))continue
+        const s=text(el).replace(/[\s,，]/g,'')
+        const m=s.match(/^(?:共(\d{1,9})条评论|(?:全部)?评论[:：]?[（(]?(\d{1,9})[）)]?)$/)
+        if(m)counts.add(Number(m[1]||m[2]))
+        else if(el.matches(counter)&&/^(?:共)?\d{1,9}条?$/.test(s))counts.add(Number(s.match(/\d+/)[0]))
       }
       const empty=!nodes.length&&!invalid&&outside('.empty,.empty-tip,.comment-empty,.no-comment,.no-comments,[data-role=empty]').some(e=>/^(?:暂无评论|还没有评论|暂无留言|暂时没有评论)[。！!]?$/.test(text(e)))
       if(!nodes.length&&(!empty||[...counts].some(Boolean)))return pending
@@ -329,13 +354,25 @@ function amuScan(job, state) {
         if(outer)return outer
         const group=el.closest(thread)
         if(group)return nodes.find(n=>group.contains(n))
+        // Some builds indent only the avatar, leaving sibling row
+        // boxes aligned. Only attach within the same visible group.
+        const indent=main=>{
+          const a=entries.get(el)?.avatar||el,b=entries.get(main)?.avatar||main
+          return a.getBoundingClientRect().left>b.getBoundingClientRect().left+8||
+            el.getBoundingClientRect().left>main.getBoundingClientRect().left+8
+        }
+        if(entries.get(el)?.avatar){
+          for(let prev=el.previousElementSibling;prev&&entries.get(prev)?.avatar;prev=prev.previousElementSibling){
+            if(indent(prev))return prev
+          }
+        }
         // A main row and an indented reply container may be siblings.
         // Never attach an author to a comment by name or adjacency alone.
         for(let p=el.parentElement;p&&p!==root;p=p.parentElement){
           const main=p.firstElementChild
           if(main===el)continue
           if(entries.has(main)&&main.parentElement===p&&!main.contains(el)&&el.parentElement!==p&&
-             (el.closest(children)||el.getBoundingClientRect().left>main.getBoundingClientRect().left+8))return main
+             (el.closest(children)||indent(main)))return main
         }
       }
       for(const el of nodes){
@@ -344,7 +381,7 @@ function amuScan(job, state) {
         const pid=el.dataset.parentId==='0'?'':el.dataset.parentId
         const parent=nested?keys.get(par):pid?'id:'+pid:''
         if(nested&&!parent||pid&&(parent!=='id:'+pid||!rows.some(r=>r.key===parent&&!r.parent))){invalid++;continue}
-        const name=text(user),uid=user.dataset.userId||el.dataset.userId||''
+        const name=entries.get(el).name||text(user),uid=user.dataset?.userId||el.dataset.userId||''
         const body=visibleContent(cell,actions)
         if(!name||!body||body.length>12000){invalid++;continue}
         const raw=el.dataset.commentId||el.dataset.replyId||el.id.match(/^comment[-_](\w+)$/)?.[1]
@@ -356,15 +393,27 @@ function amuScan(job, state) {
           {key,parent,uid,name,body,mine,likes:/^\d+$/.test(likes)?Number(likes):0,published:text(clock)})
       }
       if(!rows.length&&!empty)return pending
-      for(const b of within(root,'button,[role=button],.show-more,.more-replies,.reply-more,.expand')){
-        if(b.closest(bodySel+',form')||!/^(?:(?:展开|查看|加载)(?:全部|更多)?(?:\d+条?)?回复|更多回复|展开更多)$/.test(text(b).replace(/\s/g,'')))continue
+      for(const b of within(root,'button,[role=button],.show-more,.more-replies,.reply-more,.expand,span')){
+        if(b.matches('span')&&(!inside(b)&&!b.closest(thread+','+children)||b.closest('button,[role=button]')))continue
+        if(b.closest('form,.comment-content,.comment-text,.reply-content,[data-role=content]')||
+          entries.get(inside(b))?.cell.contains(b)&&!b.matches('button,[role=button]')||!/^(?:(?:展开|查看|加载)(?:全部|更多)?(?:\d+条?)?回复|更多回复|展开更多)$/.test(text(b).replace(/\s/g,'')))continue
         const key=keys.get(inside(b)||owner(b))
         if(key)groups.add(key)
         else invalid++
       }
       const result={status:'reading',rows,invalid,groups:[...groups],total,title:'',empty,ended,more:groups.size}
-      if(state.skip===-3)root.scrollIntoView({block:'start',behavior:'instant'})
-      if((state.skip??-1)===-1&&!ended)nodes.at(-1)?.scrollIntoView({block:'end',behavior:'instant'})
+      if(nodes.length&&(state.skip===-3||(state.skip??-1)===-1&&!ended)){
+        // Page within the comment viewport, leaving the work rail intact.
+        const rewind=state.skip===-3,anchor=rewind?nodes[0]:nodes.at(-1)
+        let viewport=anchor.parentElement
+        while(viewport&&root.contains(viewport)){
+          if(viewport.clientHeight&&viewport.scrollHeight>viewport.clientHeight+3&&
+            /auto|scroll|overlay/.test(viewport.ownerDocument.defaultView.getComputedStyle(viewport).overflowY))break
+          viewport=viewport.parentElement
+        }
+        if(viewport&&root.contains(viewport))viewport.scrollTop=rewind?0:viewport.scrollTop+Math.ceil(viewport.clientHeight*.75)
+        else anchor.scrollIntoView({block:rewind?'start':'end',behavior:'instant'})
+      }
       if(state.skip>=0&&!state.cooldown&&groups.size){
         const target=state.target||result.groups[state.skip]
         if(groups.has(target))result.attempt=target
@@ -515,6 +564,24 @@ function amuScan(job, state) {
       diag.commentRows=tab?all(right,row).filter(e=>after(tab,e)).length:0
       const [id]=ids
       if(ids.size>1||ids.size&&(!valid(id)||id[0]==='0'||job.item&&id!==job.item))return {status:'other'}
+      // A catalogue with no work ID needs a second, independent connection
+      // to the selected creator. Counters are never evidence of identity.
+      const context=job.catalogue
+      if(context){
+        const owners=new Set()
+        for(const {node} of trees){
+          for(const el of node.querySelectorAll('div,p,span,section,li,strong,small,header,label')){
+            if(right.contains(el)||left.contains(el)||el.contains(left)||el.contains(right)||
+               el.closest(excluded+',article')||!/^视频号\s*(?:ID|帐号|账号)/i.test((el.textContent||'').trim())||
+               !visible(el))continue
+            const match=text(el).match(/^视频号\s*(?:ID|帐号|账号)\s*[:：]?\s*([a-zA-Z0-9_-]{4,80})\s*[?？]?$/i)
+            if(match)owners.add(match[1])
+          }
+        }
+        diag.accountFound=1
+        diag.accountMatch=+(owners.size===1&&owners.has(context.channel))
+        if(owners.size&&!diag.accountMatch)return {status:'accountChanged',diag}
+      }
       if(!tab){
         // This action is separate from both the read-only probe and the
         // verified comment reader. Never select from an active detail pane.
@@ -560,17 +627,55 @@ function amuScan(job, state) {
         return {...wait('managerOpening'),clicked:true,clickedItem:id||''}
       }
       if(picking)return wait('managerLoading')
-      if(!ids.size&&(!job.item||job.requireTitle||!active(card)))return wait('managerId')
+      const local=!ids.size&&!job.item
+      if(job.localRead&&!local)return {status:'other'}
+      if(!ids.size&&!local&&(job.requireTitle||!active(card)))return wait('managerId')
+      if(local){
+        if(!context?.channel)return wait(job.allowLocal?'managerAccount':'managerId')
+        if(!job.allowLocal||!probe&&!job.localRead)return {status:'other'}
+        const coverPath=block=>{
+          const paths=new Set()
+          for(const image of all(block,'img[src],video[poster],[style*="background-image"]')){
+            const src=image.getAttribute('src')||image.getAttribute('poster')||
+              image.style.backgroundImage.match(/^url\(["']?([^"')]+)["']?\)$/)?.[1]
+            if(!src)continue
+            try{
+              const url=new URL(src,location.href)
+              if(url.protocol==='https:'&&!url.username&&!url.password&&url.pathname.length>=6&&
+                 !/placeholder|\/default[._/-]|\/avatar[._/-]|\/icon[._/-]|\.svg$/i.test(url.pathname))
+                paths.add(url.origin+url.pathname)
+            }catch{}
+          }
+          return paths.size===1?[...paths][0]:''
+        }
+        const cover=context.cover
+        diag.coverMatch=+(!!cover&&coverPath(card)===cover&&coverPath(header)===cover&&
+          !cards.some(c=>c&&c!==card&&coverPath(c)===cover))
+        // A manager may resize covers and omit the account label. Compare
+        // two other independently dated titles, not their list positions.
+        const corroborated=new Set()
+        for(let i=0;i<cards.length;i++){
+          const other=cards[i]
+          if(!other||other===card)continue
+          const date=whenOf(times[i]).slice(0,16)
+          const pair=context.others.filter(([name,at])=>at.slice(0,16)===date&&
+            Array.from(other.querySelectorAll('*')).some(n=>after(n,times[i])&&!n.contains(times[i])&&
+            normalize(n.textContent)===normalize(name)&&visible(n)&&label(n)===normalize(name)))
+          if(pair.length===1)corroborated.add(JSON.stringify(pair[0]))
+        }
+        diag.relatedMatches=corroborated.size
+        if(!diag.accountMatch&&!diag.coverMatch&&diag.relatedMatches<2)return wait('managerEvidence')
+      }
       const item=id||job.item
       if(all(right,'[data-feed-id],[data-object-id]').some(el=>['data-feed-id','data-object-id'].some(k=>
          el.hasAttribute(k)&&el.getAttribute(k)!==item)))return {status:'other'}
       if(right.closest('.mixed-comments,[data-scope=all]')||all(right,'.mixed-comments,[data-scope=all]').length)return wait('managerSelect')
       const lists=all(right,list).filter(e=>after(tab,e)&&!e.closest(row))
       if(lists.filter(e=>!lists.some(n=>n!==e&&n.contains(e))).length>1)return wait('managerSelect')
-      if(probe)return {status:'bound',item,manager:true,managerCount:diag.managerCount,diag}
+      if(probe)return {status:'bound',item,manager:true,localMatch:local,managerCount:diag.managerCount,diag}
       const output=managementRows(right,tab)
       if(output.status==='loading')return {...output,diag}
-      return output
+      return local?{...output,localMatch:true,diag}:output
     }
     if(management(u))return manager()
     if(!panels.length)return {status:'loading'}

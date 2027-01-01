@@ -136,6 +136,7 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 #latestActions{flex-shrink:0;align-items:flex-end;gap:4px}#latestActions .row{gap:5px}
 .latestNums{font-size:13px;gap:6px 14px;color:#35544b;font-variant-numeric:tabular-nums}
 .latestNums span{white-space:nowrap}.latestReason{color:#934d0c;font-size:13px}
+.latestNums span.localWorkInfo{white-space:normal}
 #latestSetup{overflow-wrap:anywhere}#latestEngine{display:block;margin-top:4px;height:40px}
 @media(max-height:730px){#latestBar{padding-block:8px}#latestSummary{gap:3px}#latestActions button{padding-block:5px}}
 @media(max-width:1024px){#latestBar{padding-inline:16px;gap:8px}#latestSummary .row{gap:4px 8px}#latestActions .row{flex-wrap:wrap;justify-content:end}#latestActions{max-width:145px}}
@@ -341,7 +342,7 @@ let platforms={}
 const siteConfig=()=>list.sites?.find(s=>s.id===platform)
 const creatorSites={
  xhs:{kind:'笔记',hint:'打开所选浏览器的小红书创作后台，按发布时间查找最新笔记。首次使用请按提示授权。'},
- wxv:{kind:'作品',hint:'先按提示授权并登录视频号助手。从首页「最近视频」或已发表作品中按发布时间选择视频，核对评论区后读取。'}
+ wxv:{kind:'作品',hint:'按提示授权并登录视频号助手。未显示作品编号时，会核对账号、完整标题和发布时间，在本地识别作品。'}
 }
 const creatorSite=()=>creatorSites[platform]
 let platform='dy',work='current',switching=false
@@ -377,6 +378,8 @@ async function chooseSection(next){
 const selection=()=>({platform,work})
 const rowScope=r=>({platform,work:list.selected,target:r.work})
 const activeWork=()=>list.options?.find(x=>x.key===list.selected)
+const localWxv=vid=>/^wxv:local-[a-f0-9]{64}$/.test(vid)
+const visibleVid=vid=>localWxv(vid)?'本地识别':vid
 const manualOnly=()=>platform!=='all'&&!siteConfig()
 function drawScope(){
  platforms={...Object.fromEntries(list.sites.map(s=>[s.id,s.label])),other:'未归类',all:'全部平台'}
@@ -386,7 +389,7 @@ function drawScope(){
  $('sites').setAttribute('aria-label','选择'+name+'平台')
  $('sites').innerHTML=family.map(k=>'<button data-act="site" data-arg="'+k+'" aria-pressed="'+(k===platform)+'">'+platforms[k]+'</button>').join('')
  const current=list.options.find(w=>w.key===list.current)
- const workName=x=>(x.title||x.vid)+' · '+x.account+(x.vid&&!x.vid.includes(':~')?' · '+x.vid:'')
+ const workName=x=>(x.title||(localWxv(x.vid)?'视频作品':x.vid))+' · '+x.account+(x.vid&&!x.vid.includes(':~')?' · '+visibleVid(x.vid):'')
  const entries=platform==='all'?[['all','全部平台的'+name]]:
   [['current',(list.noteLabel||(list.identified?'最新作品':current?'最近入库':'当前作品'))+(current?' · '+workName(current):' · 尚未确认')],['all','全部作品 · '+platforms[platform]],
     ...list.options.filter(w=>w.key!==list.current||w.key===work).map(w=>[w.key,workName(w)])]
@@ -508,7 +511,7 @@ async function logForm(r,key){
  const [title,tip,submit]=forms[key]
  recordTarget={...kbRef(r),action:key}
  const operator=r.phase==='回复中'?r.log.find(e=>e.phase==='回复中'&&e.content)?.operator:''
- modal(title,'<div class="column gap" id="replyForm"><div><b>'+esc(r.code)+' · '+esc(r.name)+'</b><p>'+esc(r.title||r.vid)+'</p><div class="bubble">'+esc(r.body)+'</div></div>'+
+ modal(title,'<div class="column gap" id="replyForm"><div><b>'+esc(r.code)+' · '+esc(r.name)+'</b><p>'+esc(r.title||visibleVid(r.vid))+'</p><div class="bubble">'+esc(r.body)+'</div></div>'+
   '<div class="kbox '+(key==='release'?'warn':'')+'">'+tip+'</div>'+
   (key==='claim'?'<div class="bubble">'+esc(r.draft)+'</div>':'')+
   (key==='done'?'<label>实际回复内容<textarea maxlength="3000" rows="3" id="sentBody">'+esc(r.draft)+'</textarea></label>':'')+
@@ -690,11 +693,12 @@ function recentCard(j){
  const labels=[]
  if(j.source==='recent')labels.push('最近视频'+(Number.isInteger(j.commentCount)?' · 卡片参考 '+j.commentCount+' 条评论':''))
  if(Number.isInteger(j.managerCount)&&j.managerCount>=0)labels.push('评论管理 '+j.managerCount+' 条')
+ if(j.localIdentity===true)labels.push('本地识别 · 已核对账号、标题和发布时间')
  return labels.join(' · ')
 }
 function latestNums(j){
- const n=j.main+j.replies, diff=j.total==null?null:Math.abs(n-j.total)
- return (recentCard(j)?'<span>'+recentCard(j)+'</span>':'')+
+ const n=j.main+j.replies, diff=j.total==null?null:Math.abs(n-j.total), card=recentCard(j)
+ return (card?'<span'+(j.localIdentity===true?' class="localWorkInfo"':'')+'>'+card+'</span>':'')+
   '<span>本次已读 <b>'+n+'</b> / 页面 <b>'+(j.total??'未知')+'</b></span>'+
   '<span>主评论 '+j.main+' · 回复 '+j.replies+'</span><span>新增 <b>'+j.added+'</b></span>'+
   '<span>重复 '+j.duplicate+'</span><span>失败 '+j.skipped+'</span>'+
@@ -800,14 +804,17 @@ function wxvDiagnostic(j){
    recentCards:'识别最近视频',recentLabels:'核对视频标签',multipleLists:'多个列表',frameUnavailable:'内嵌页不可读',
    managerLoading:'加载评论管理',managerSelect:'选择视频',managerId:'管理页核对编号',managerMode:'切换到视频',
    managerMatch:'核对左侧作品',managerOpening:'等待右侧评论区',managerManual:'手动选中视频',managerAmbiguous:'核对目标视频',
+   managerAccount:'核对账号',managerEvidence:'核对跨页作品',managerLocal:'核对本地作品',
    managerFilter:'切换到全部评论',commentRows:'读取评论内容',managerUnsupported:'管理页参数不支持',
    published:'已发表',cards:'等待列表',listBusy:'列表加载',manual:'等待打开评论',unbound:'核对作品编号',detail:'核对评论区'}
  const labels={recent:'视频标签',articles:'图文标签',dates:'日期',cards:'识别作品',frames:'可见内嵌页',openRoots:'开放组件',unreadable:'不可读内嵌页',
    managerCards:'管理页作品',matchedCards:'匹配作品',headers:'详情标题',ids:'编号个数',commentRows:'评论行',managerCount:'管理页计数',
-   selectionClicks:'自动点击次数',emptyPanel:'右栏空白'}
+   selectionClicks:'自动点击次数',emptyPanel:'右栏空白',accountFound:'首页识别账号',accountMatch:'管理页账号匹配',
+   coverMatch:'封面匹配',relatedMatches:'其他匹配作品'}
+ const limits={selectionClicks:1,emptyPanel:1,accountFound:1,accountMatch:1,coverMatch:1,relatedMatches:300}
  const counts=Object.entries(labels).flatMap(([k,label])=>{
    const n=j.diag[k]
-   const limit=k==='selectionClicks'||k==='emptyPanel'?1:1000000
+   const limit=limits[k]??1000000
    return Number.isInteger(n)&&n>=0&&n<=limit?[label+' '+n]:[]
  })
  const stage=Object.hasOwn(steps,j.diagStep)?steps[j.diagStep]:'选择作品'
@@ -825,7 +832,7 @@ function notePicker(j){
    (recentCard(j)?'<p class="small">'+recentCard(j)+'　'+esc(j.published||'')+'</p>':'')+
    (j.reason?'<p class="'+(j.finished?'jobAlert':'small')+'">'+esc(j.reason)+'</p>':'')+
    wxvDiagnosticPanel(j)+
-   (notes.length?'<div class="noteOptions">'+notes.map(n=>btn('notePick','<span class="clip">'+esc(n.title||n.item)+'</span><small>'+esc(n.published||'时间未显示')+(recentCard(n)?'<br>'+recentCard(n):'')+'</small>'+icon('chevron'),'block',n.slot)).join('')+'</div>':'')+'</article>'
+   (notes.length?'<div class="noteOptions">'+notes.map(n=>btn('notePick','<span class="clip">'+esc(n.title||visibleVid(n.item))+'</span><small>'+esc(n.published||'时间未显示')+(recentCard(n)?'<br>'+recentCard(n):'')+'</small>'+icon('chevron'),'block',n.slot)).join('')+'</div>':'')+'</article>'
 }
 function showJobs(){
  drawLatest()
@@ -853,7 +860,7 @@ function showJobs(){
     '<div class="row wrap latestNums">'+latestNums(j)+'</div><p>'+esc(j.reason||j.status)+'</p><div class="row">'+
     (j.retry?btn('webRetry','重试展开','primary',j.key):'')+(j.finished?btn('latestNow','获取最新评论','link'):btn('webStop','停止获取','link',j.key))+'</div></article>'
    const n=j.main+j.replies,good=j.status==='数量相符', note=(j.status.includes('登录')?'请在对应浏览器完成登录或验证，随后自动继续。':j.reason)
-   return '<article class="job"><div class="row spread"><b class="clip">'+esc(j.name)+'　'+esc(j.title||j.item.split(':')[1])+'</b><span class="badge '+(good?'sent':j.finished||note?'b1':'')+'">'+esc(j.status)+'</span></div>'+
+   return '<article class="job"><div class="row spread"><b class="clip">'+esc(j.name)+'　'+esc(j.title||(localWxv(j.item)?'视频作品':j.item.split(':')[1]))+'</b><span class="badge '+(good?'sent':j.finished||note?'b1':'')+'">'+esc(j.status)+'</span></div>'+
     (recentCard(j)?'<p class="small">'+recentCard(j)+'</p>':'')+
     '<div class="row spread" style="margin-top:8px"><span>已读 <b>'+n+'</b> 条'+(j.total!=null?' / 页面 '+j.total+' 条':' / 页面数量未知')+'</span><small>主评论 '+j.main+'　回复 '+j.replies+'</small></div>'+
     '<progress style="width:100%;height:7px;accent-color:var(--teal)" '+(j.total?'value="'+n+'" max="'+j.total+'"':j.finished?'value="0"':'')+'></progress>'+
@@ -934,7 +941,7 @@ function webSchedule(){
 }
 let library=null,editing=null,plan=null
 const opts=entries=>entries.map(([v,t])=>'<option value="'+esc(v)+'">'+esc(t)+'</option>').join('')
-const workText=w=>w?w.title+' · '+w.vid+' · '+w.account:'作品不可用'
+const workText=w=>w?w.title+' · '+visibleVid(w.vid)+' · '+w.account:'作品不可用'
 const scopeText=k=>k==='*'?'通用知识':workText(library.works.find(w=>w.key===k))
 const workOptions=()=>[['*','通用知识 · 所有作品'],...library.works.map(w=>[w.key,workText(w)])]
 async function bookLoad(){

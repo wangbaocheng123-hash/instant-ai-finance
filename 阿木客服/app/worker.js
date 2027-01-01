@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:5,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:6,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -140,10 +140,13 @@ async function readWork(tabId,launch,origin,platform,item,state,post,creator=fal
       else if(creator&&platform==='xhs'&&tabLink('xhs',new URL(tab.url))!==origin+'/explore/'+item)
         data={status:/^\/(?:login|verify|captcha)(?:\/|$)/.test(new URL(tab.url).pathname)?'login':'other'}
       else {
-        const spec=creator&&platform==='wxv'?{item,platform,creator:true,expectedTitle:bound?.title,expectedPublished:bound?.published,requireTitle:bound?.requireTitle}:{item,platform}
+        const spec=creator&&platform==='wxv'?{item:bound.local?'':item,platform,creator:true,expectedTitle:bound.title,
+          expectedPublished:bound.published,requireTitle:bound.requireTitle,catalogue:bound.catalogue,
+          allowLocal:bound.local,localRead:bound.local}:{item,platform}
         const [reply]=await chrome.scripting.executeScript({target:{tabId},func:amuScan,args:[spec,state]})
         data=reply.result || {status:'error'}
         if(bound&&(await chrome.tabs.get(tabId)).url!==bound.url)data={status:'other'}
+        if(bound?.local&&data.status==='reading'&&data.localMatch!==true)data={status:'other'}
       }
     } catch {
       try { await chrome.tabs.get(tabId); data={status:'retry'} }
@@ -530,12 +533,51 @@ function amuWxvCatalog(state={}){
       if(fields.size!==1){incomplete=true;continue}
       note.idField=[...fields][0]
     }
-    records.push({note,button,pin:badges.some(t=>/^(?:已)?置顶$/.test(t))})
+    records.push({note,button,card:row,pin:badges.some(t=>/^(?:已)?置顶$/.test(t))})
   }
   if(!records.length)return result(state.open?'changed':'noCards','noPublishedCards')
   const notes=records.map(r=>r.note)
+  // Raw account labels and stripped image paths stay within the extension.
+  let channel='',covers=[]
+  if(home&&state.identity===true){
+    // A visible channel ID identifies the creator. Never infer it from a
+    // nickname, a comment author or private page state.
+    const owners=new Set()
+    for(const {root} of surfaces){
+      for(const e of root.querySelectorAll('div,p,span,section,li,strong,small,header,label')){
+        const raw=(e.textContent||'').trim()
+        if(raw.length>110||!/^视频号\s*(?:ID|帐号|账号)/i.test(raw)||!visible(e)||
+           e.closest(rowSel+',form,article,[role=dialog],.comment-list,.comment-content')||
+           records.some(r=>r.card.contains(e)||e.contains(r.card)))continue
+        const m=text(e).match(/^视频号\s*(?:ID|帐号|账号)\s*[:：]?\s*([a-zA-Z0-9_-]{4,80})\s*[?？]?$/i)
+        if(m)owners.add(m[1])
+      }
+    }
+    if(owners.size===1)channel=[...owners][0]
+    const coverPath=block=>{
+      const paths=new Set()
+      for(const image of all(block,'img[src],video[poster],[style*="background-image"]')){
+        const src=image.getAttribute('src')||image.getAttribute('poster')||
+          image.style.backgroundImage.match(/^url\(["']?([^"')]+)["']?\)$/)?.[1]
+        if(!src)continue
+        try{
+          const url=new URL(src,location.href)
+          if(url.protocol==='https:'&&!url.username&&!url.password&&url.pathname.length>=6&&
+             !/placeholder|\/default[._/-]|\/avatar[._/-]|\/icon[._/-]|\.svg$/i.test(url.pathname))
+            paths.add(url.origin+url.pathname)
+        }catch{}
+      }
+      return paths.size===1?[...paths][0]:''
+    }
+    if(channel){
+      const paths=records.map(r=>coverPath(r.card))
+      covers=paths.map(path=>path&&paths.indexOf(path)===paths.lastIndexOf(path)?path:'')
+    }
+  }
+  const identity=state.identity===true?{channel,covers}:{}
   const match=(a,b)=>a&&a.source===b.source&&a.item===b.item&&a.title===b.title&&a.published===b.published
   if(state.open){
+    if(state.identity&&state.channel!==channel)return result('changed','listChanged')
     if(!Array.isArray(state.notes)||state.notes.length!==notes.length||!notes.every((n,i)=>match(state.notes[i],n)))return result('changed','listChanged')
     const targets=records.filter(r=>match(state.open,r.note))
     if(targets.length!==1)return result('changed','ambiguous')
@@ -566,7 +608,7 @@ function amuWxvCatalog(state={}){
     dated:notes.every(n=>!!n.published),
     evidence:ordinary.length>=2||sort.some(s=>/最新|降序|倒序|descending|从新到旧|↓/.test(s))||(!pages.length&&notes.length===1&&!records[0].pin)
   }
-  return {status:'catalog',notes,checks,diag,canLatest:Object.values(checks).every(Boolean)}
+  return {status:'catalog',notes,checks,diag,...identity,canLatest:Object.values(checks).every(Boolean)}
 }
 // END_AMU_WXV_CATALOG
 
@@ -595,14 +637,14 @@ async function collectWxv(tabId,launch,post){
   if(!start||start.url!==launch)return send('other')
   await chrome.tabs.update(tabId,{url:origin+'/platform',muted:true})
   let last='',delay=450,selected,reader=tabId,before,owner,manual=false,probes=0
-  let managerStamp='',fallback=false
+  let managerStamp='',fallback=false,context=null,ownerKey=''
   let pendingChoice='',attempted=false,clicked=false,clickedItem='',openWait=0
   const navigation=new Set()
   while(!selected){
     await wait(delay)
     const t=await tab(tabId)
     const gate=await stateOf(t)
-    const result=gate?{status:gate}:await inject(tabId,amuWxvCatalog,{navigation:[...navigation]})
+    const result=gate?{status:gate}:await inject(tabId,amuWxvCatalog,{identity:true,navigation:[...navigation]})
     if(result?.status!=='catalog'){
       if(result?.navigation)navigation.add(result.navigation)
       if(result?.status==='login')navigation.clear()
@@ -614,8 +656,11 @@ async function collectWxv(tabId,launch,post){
     }
     // No share tokens, tracking fields, signed URLs or page HTML on the bridge.
     const notes=result.notes.map(({item,title,published,source,commentCount})=>({item,title,published,source,commentCount}))
-    const stamp=JSON.stringify([result.notes.map(({commentCount,...work})=>work),result.canLatest,t.url])
-    const ack=await post({status:'catalog',notes,canLatest:result.canLatest,checks:result.checks,diag:result.diag})
+    ownerKey=result.channel?hex(new Uint8Array(await crypto.subtle.digest('SHA-256',
+      new TextEncoder().encode('amu-wxv-owner-v1/'+result.channel)))):''
+    const stamp=JSON.stringify([result.notes.map(({commentCount,...work})=>work),result.canLatest,t.url,ownerKey])
+    const ack=await post({status:'catalog',notes,canLatest:result.canLatest,checks:result.checks,
+      ownerKey:ownerKey||undefined,diag:ownerKey?{...result.diag,accountFound:1}:result.diag})
     if(ack.done)return
     delay=ack.delay||450
     if(!Number.isInteger(ack.noteIndex)||ack.noteIndex<0){last=stamp;continue}
@@ -624,11 +669,16 @@ async function collectWxv(tabId,launch,post){
        (await tab(tabId))?.url!==t.url)return send('changed')
     const titleKey=s=>s.normalize('NFC').trim().replace(/\s+/g,' ')
     if(!selected.item&&notes.filter(n=>titleKey(n.title)===titleKey(selected.title)).length!==1)return send('uncertain')
+    if(ownerKey&&selected.source==='recent'&&selected.published){
+      context={channel:result.channel,cover:result.covers[ack.noteIndex],
+        others:notes.filter((n,i)=>i!==ack.noteIndex&&n.published&&n.title!==selected.title)
+          .map(n=>[n.title,n.published]).slice(0,30)}
+    }
     if(selected.action==='comment'||selected.action==='wait'){
       // Some versions open a side panel instead of a separate detail page.
       owner=t
       before=new Set((await chrome.tabs.query({windowId:t.windowId})).map(x=>x.id))
-      const opened=await inject(tabId,amuWxvCatalog,{open:selected,notes,navigation:[...navigation]})
+      const opened=await inject(tabId,amuWxvCatalog,{open:selected,notes,identity:true,channel:result.channel,navigation:[...navigation]})
       manual=opened?.step==='manual'
       if(opened?.status!=='opening'){
         // An interrupted click is never repeated. The user can open the
@@ -665,7 +715,8 @@ async function collectWxv(tabId,launch,post){
     if(!status){
       // Require the visible comment panel itself to establish its association.
       // Probe never returns comments or presses a control.
-      const target={platform:'wxv',creator:true,item:selected.item,expectedTitle:selected.title,expectedPublished:selected.published}
+      const target={platform:'wxv',creator:true,item:selected.item,expectedTitle:selected.title,
+        expectedPublished:selected.published,catalogue:context,allowLocal:!selected.item&&!clickedItem}
       const probe=await inject(reader,amuScan,{...target,probe:true},{})
       status=probe?.status||'error'
       if(probe?.step)step=probe.step
@@ -705,23 +756,27 @@ async function collectWxv(tabId,launch,post){
       if(status==='bound'&&probe.manager){
         // Ignore mutable counts. Require stable identity across two polls
         // while a newly selected video's header and comments settle.
-        const signature=JSON.stringify([reader,t.url,probe.item])
+        const signature=JSON.stringify([reader,t.url,probe.item,probe.localMatch,ownerKey])
         if(managerStamp!==signature){
           managerStamp=signature
-          if((await send('awaitWork','managerLoading',diag)).done)return
+          if((await send('awaitWork',probe.localMatch?'managerLocal':'managerLoading',diag)).done)return
           continue
         }
       }else managerStamp=''
       if(status==='bound'){
-        const item=probe.item
-        if(!/^[1-9]\d{0,23}$/.test(item)||selected.item&&selected.item!==item)return send('mismatch')
+        const item=probe.item,local=probe.localMatch===true
+        if(local){
+          if(item!==''||!context||!ownerKey||!probe.manager||selected.item||clickedItem)return send('mismatch')
+        }else if(!/^[1-9]\d{0,23}$/.test(item)||selected.item&&selected.item!==item)return send('mismatch')
         const link=tabLink('wxv',new URL(t.url))
         if(link&&!(new URL(link).searchParams.get('objectId')===item||new URL(link).searchParams.get('feedId')===item))return send('mismatch')
         if((await tab(reader))?.url!==t.url)return send('changed')
-        const ack=await post({status:'bound',item,title:selected.title,link,managerCount:probe.managerCount,diag})
+        const ack=await post({status:'bound',item,title:selected.title,published:selected.published,link,
+          ownerKey:ownerKey||undefined,localMatch:local,managerCount:probe.managerCount,diag})
         if(ack.done)return
-        return readWork(reader,'',origin,'wxv',item,ack,post,true,{url:t.url,title:selected.title,
-          published:selected.published,requireTitle:!selected.item})
+        if(local&&!/^local-[0-9a-f]{64}$/.test(ack.readItem))return send('mismatch')
+        return readWork(reader,'',origin,'wxv',local?ack.readItem:item,ack,post,true,{url:t.url,title:selected.title,
+          published:selected.published,requireTitle:!selected.item,catalogue:context,local})
       }
       if(status==='other')return send('mismatch')
       if(status==='unbound'){status='awaitWork';step='unbound'}
@@ -730,12 +785,12 @@ async function collectWxv(tabId,launch,post){
         // video management view once, only within this task's own tab.
         if(!fallback&&selected.published&&selected.commentCount!=null&&reader===tabId&&owner?.url===t.url&&
            /^\/platform(?:\/(?:home|index))?\/?$/.test(new URL(t.url).pathname)){
-          const check=await inject(reader,amuWxvCatalog,{navigation:[...navigation]})
+          const check=await inject(reader,amuWxvCatalog,{identity:true,navigation:[...navigation]})
           if(check?.status==='login'||check?.status==='restricted'){
             if((await send(check.status)).done)return
             continue
           }
-          if(check?.status!=='catalog'||check.notes.filter(n=>n.title===selected.title&&n.published===selected.published&&
+          if(check?.status!=='catalog'||context&&check.channel!==context.channel||check.notes.filter(n=>n.title===selected.title&&n.published===selected.published&&
              n.item===selected.item&&n.source===selected.source).length!==1)return send('changed')
           if((await send('awaitWork','managerLoading',check.diag)).done)return
           const current=await tab(reader)
