@@ -33,18 +33,26 @@ def normal(row):
     if row.get('kind') in ['author','author_comment','author_reply']:out['mine']='1'
     return out
 
-PLATFORMS={'dy':'抖音','xhs':'小红书','wxv':'视频号','bili':'哔哩哔哩','other':'未归类'}
+# These capabilities drive the workbench, tab picker and browser permission list.
+WEB_SITES={
+    'dy':dict(label='抖音',host='www.douyin.com',builtin=True,kind='作品',hint='使用视频或图文作品的完整网址。'),
+    'xhs':dict(label='小红书',host='www.xiaohongshu.com',builtin=True,kind='笔记',hint='先在浏览器中打开笔记，选择已打开的笔记或粘贴地址栏完整链接。'),
+    'wxv':dict(label='视频号',host='channels.weixin.qq.com',builtin=False,kind='作品',hint='使用带 objectId 或 feedId 的网页作品详情。只有分享卡片、播放器或未显示评论区时，请改用导入。'),
+    'bili':dict(label='哔哩哔哩',host='www.bilibili.com',builtin=False,kind='视频',hint='打开视频后使用地址栏的 BV 或 av 完整链接。若发生跳转，请用最终地址。'),
+}
+PLATFORMS={k:v['label'] for k,v in WEB_SITES.items()}
+PLATFORMS['other']='未归类'
 _PLAT_NAMES={alias:k for k,v in PLATFORMS.items() for alias in (k,v)}
 _PLAT_NAMES.update({'douyin':'dy','xiaohongshu':'xhs','微信视频号':'wxv','b站':'bili','bilibili':'bili'})
 _SOURCES={label+suffix:k for k,label in PLATFORMS.items() for suffix in ('','浏览器','授权','导入')}
-_PREFIX=re.compile(r'^(dy|xhs|wxv|bili):(.+)$')
+_PREFIX=re.compile(r'^('+'|'.join(map(re.escape,WEB_SITES))+r'):(.+)$')
 _BVID=re.compile(r'BV[A-Za-z0-9]{10}|av[0-9]{1,24}')
 _DY_HOSTS=('www.douyin.com','m.douyin.com','creator.douyin.com','v.douyin.com')
 
 def _text(x):
     return '' if x is None else str(x).strip()
 
-def _link(value):
+def work_link(value):
     """Return platform, work ID, and an allowlisted public URL. Never resolve redirects."""
     s=_text(value)
     if len(s)>4096 or '\\' in s or s.count('://')!=1:return None
@@ -69,8 +77,8 @@ def _link(value):
         else:return None
         return 'dy',item,'https://www.douyin.com/'+kind+'/'+item
     if host=='www.xiaohongshu.com':
-        note=re.fullmatch(r'/(?:explore|discovery/item|search_result)/([a-fA-F0-9]{16,32})/?',u.path)
-        if note:return 'xhs',note[1],'https://www.xiaohongshu.com/explore/'+note[1]
+        note=re.fullmatch(r'/(?:explore|discovery/item|search_result|user/profile/[A-Za-z0-9_-]{1,100})/([a-fA-F0-9]{16,32})/?',u.path)
+        if note:return 'xhs',note[1].lower(),'https://www.xiaohongshu.com/explore/'+note[1].lower()
     if host in ('www.bilibili.com','m.bilibili.com','bilibili.com'):
         video=re.fullmatch(r'/video/([^/]+)/?',u.path)
         if video and _BVID.fullmatch(video[1]):return 'bili',video[1],'https://www.bilibili.com/video/'+video[1]
@@ -83,7 +91,7 @@ def _link(value):
     return None
 
 def safeurl(value):
-    info=_link(value)
+    info=work_link(value)
     return info[2] if info else ''
 
 def platform_of(row):
@@ -95,7 +103,7 @@ def platform_of(row):
     if source:return source
     for value in (row.get('url'),vid if vid.startswith('https://') else ''):
         if value:
-            info=_link(value)
+            info=work_link(value)
             if info:return info[0]
     return _PLAT_NAMES.get(_text(row.get('platform')).lower(),'other')
 
@@ -114,7 +122,7 @@ def import_scope(row,defaults):
     tagged=False
     labels=set()
     def add_link(value):
-        info=_link(value)
+        info=work_link(value)
         if not info:raise ValueError('请核对作品链接。不支持的链接可留空，并手动填写平台和作品编号。')
         k,item,url=info
         if not item:raise ValueError('请先打开短链接，复制作品完整网址，或留空并手动填写作品编号。')

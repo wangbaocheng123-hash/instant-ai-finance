@@ -13,9 +13,12 @@ import threading
 import time
 from datetime import datetime
 from urllib.parse import urlsplit, parse_qs, urlencode
+from formats import WEB_SITES, work_link
 
 HERE = Path(__file__).resolve().parent
-PLATFORMS = {'dy': '抖音', 'xhs': '小红书', 'tabs':'已打开的作品'}
+PLATFORMS = {k:v['label'] for k,v in WEB_SITES.items()}
+PLATFORMS['tabs']='已打开的作品'
+WEB_SOURCES={v['label']+'浏览器' for v in WEB_SITES.values()}
 BROWSERS = {'chrome': ('Google/Chrome/Application/chrome.exe', 'chrome://extensions/'),
             'edge': ('Microsoft/Edge/Application/msedge.exe', 'edge://extensions/')}
 WAIT = '等待浏览器'
@@ -29,35 +32,31 @@ MAX_ROWS = 50000
 
 def work_url(value):
     """Canonical public URL is the only URL saved. XHS share parameters live in RAM."""
-    error = '请使用浏览器中打开的抖音作品或小红书笔记完整网址。'
-    if len(value) > 4096 or '\\' in value or any(ord(x) < 32 for x in value):
+    error = '请打开作品详情，复制浏览器地址栏中的完整网址。短链接、主页或分享卡片无法确认作品。'
+    if not isinstance(value,str) or not value.startswith('https://') or re.search(r'[\s\\\x00-\x1f]',value):
         raise ValueError(error)
-    u = urlsplit(value)
-    if u.scheme != 'https' or u.netloc != u.hostname:
+    link=work_link(value)
+    if not link or not link[1] or link[0] not in WEB_SITES:raise ValueError(error)
+    platform,item,canonical=link
+    u=urlsplit(value)
+    if u.hostname!=WEB_SITES[platform]['host'] and not (platform=='bili' and u.hostname in ('m.bilibili.com','bilibili.com')):
         raise ValueError(error)
-    query = parse_qs(u.query)
-    if u.hostname == 'www.douyin.com':
-        m = re.fullmatch(r'/(video|note)/(\d{5,24})/?', u.path)
-        modal = (query.get('modal_id') or [''])[0]
-        if re.fullmatch(r'\d{5,24}', modal):
-            kind, item = 'video', modal
-        elif m:
-            kind, item = m.groups()
-        else:
-            raise ValueError(error)
-        url = 'https://www.douyin.com/'+kind+'/'+item
-        return dict(platform='dy', item=item, canonical=url, url=url)
-    if u.hostname == 'www.xiaohongshu.com':
-        m = re.fullmatch(r'/(?:explore|discovery/item|search_result)/([a-fA-F0-9]{16,32})/?', u.path)
-        if m:
-            item = m[1]
-            url = 'https://www.xiaohongshu.com/explore/'+item
-            qs = urlencode({k:query[k][0] for k in ('xsec_token','xsec_source') if query.get(k)})
-            return dict(platform='xhs', item=item, canonical=url, url=url+('?' + qs if qs else ''))
-    raise ValueError(error)
+    url=canonical
+    if platform=='xhs':
+        query=parse_qs(u.query,max_num_fields=128)
+        qs=urlencode({k:query[k][0] for k in ('xsec_token','xsec_source') if query.get(k)})
+        if qs:url+='?'+qs
+    return dict(platform=platform,item=item,canonical=canonical,url=url)
+
+
+def selected_sites(selected):
+    if not isinstance(selected,list) or not selected or any(not isinstance(k,str) or k not in WEB_SITES for k in selected):
+        raise ValueError('请勾选要获取评论的平台。')
+    return [k for k in WEB_SITES if k in selected]
 
 
 def parse_works(text, selected):
+    selected=selected_sites(selected)
     urls = re.findall(r'https?://[^\s，。；、“”<>"]+', text)
     if not urls or len(urls)>30:
         raise ValueError('每次请提供 1 到 30 条完整作品链接。')
@@ -65,7 +64,8 @@ def parse_works(text, selected):
     for url in urls:
         w = work_url(url.rstrip(')）】,;'))
         if w['platform'] in selected:
-            works[w['canonical']] = w
+            key=(w['platform'],w['item'])
+            if key not in works or w['url']!=w['canonical']:works[key]=w
     if not works:
         raise ValueError('请勾选与作品链接对应的平台。')
     return list(works.values())
@@ -92,12 +92,21 @@ def prepare(desk):
     secret = re.fullmatch(r"const amuPair='([a-f0-9]{64})'\s*", key.read_text(encoding='ascii'))
     if not secret:
         raise ValueError('本机浏览器助手配对文件损坏，请移走助手目录后重新连接。')
+    origins=lambda builtin:['https://'+v['host']+'/*' for v in WEB_SITES.values() if v['builtin']==builtin]
     manifest = dict(manifest_version=3, name='阿木客服 · 浏览器助手',
         description='仅响应本机阿木客服发起的作品任务，读取网页评论和回复。', version=version(),
         permissions=['scripting'],
-        host_permissions=['https://www.douyin.com/*','https://www.xiaohongshu.com/*','http://127.0.0.1/*'],
+        host_permissions=origins(True)+['http://127.0.0.1/*'],
+        optional_host_permissions=origins(False),
         background={'service_worker':'worker.js'},
         content_scripts=[dict(matches=['http://127.0.0.1/amu-v1/*'], js=['launch.js'])])
+    options=''.join('<button hidden id="'+key+'" data-host="'+site['host']+'">允许读取'+site['label']+' · '+site['host']+'</button>'
+                    for key,site in WEB_SITES.items() if not site['builtin'])
+    (addon/'access.html').write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>阿木客服 · 平台授权</title>'
+        '<style>body{margin:14vh auto;max-width:580px;font:16px/1.8 "Microsoft YaHei";color:#18473d}'
+        'button{margin:5px;padding:12px;border:0;border-radius:8px;background:#126653;color:white;cursor:pointer}</style>'
+        '<h2>阿木客服 · 允许读取作品评论</h2><p>请逐个确认本次所选网站。授权后继续当前任务。可在浏览器扩展管理中撤销权限。</p>'
+        +options+'<p id="status">如不授权，请关闭此页或在阿木客服中停止任务。</p><script src="launch.js"></script></html>',encoding='utf8')
     (addon/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False),encoding='utf8')
     for name in ['worker.js','launch.js','scan.js']:
         (addon/name).write_bytes((HERE/name).read_bytes())
@@ -231,10 +240,12 @@ class Job:
         self.run = self.key
         self.prior = {}
         self.registered = False
+        self.db = None
         self.discovered = []
         self.stats = dict(added=0, duplicate=0, skipped=0, main=0, replies=0, approximate=0)
         self.total = None
         self.title = ''
+        self.started_at=0
         self.status = '排队中'
         self.reason = ''
         self.started = self.finished = self.opened = False
@@ -250,6 +261,8 @@ class Job:
 
     def view(self):
         return dict(key=self.key, name=PLATFORMS[self.platform], item=self.item, title=self.title,
+                    selected=self.spec.get('selected',[self.platform]),startedAt=display_time(self.started_at) if self.started_at else '',
+                    invalid=self.invalid+self.invalid_seen,
                     url=self.spec['canonical'], total=self.total, status=self.status, reason=self.reason,
                     finished=self.finished, works=self.discovered, groups=self.turn.left,
                     confirmed=self.turn.confirmed, retry=self.turn.phase=='assist' and not self.finished,
@@ -275,6 +288,7 @@ class Job:
     def start(self, desk):
         self.last = self.begun = time.monotonic()
         self.status = WAIT
+        if not self.started_at:self.started_at=time.time()
         self.started = True
         try:
             self.index_existing(desk)
@@ -309,6 +323,17 @@ class Job:
         self.pipe.stdin.flush()
 
     def finish(self, status, reason):
+        if status==DONE:
+            if (self.total is None or len(self.seen)!=self.total or self.turn.left or self.invalid or
+                    self.invalid_seen or self.stats['skipped'] or self.stats['added']+self.stats['duplicate']!=self.total):
+                status,reason=PARTIAL,'本次已读、保存和页面数量尚未全部核实。'
+            elif self.seen:
+                # Reconcile the current run against saved IDs and parent threads on this work only.
+                stored={cid:parent for cid,parent in self.db.execute(
+                    'SELECT cid,parent FROM comments WHERE account=? AND row_group(account,vid,source,url)=row_group(account,?,source,url)',
+                    (PLATFORMS[self.platform]+'网页',self.item))}
+                if any(stored.get(key)!=stamp[0] for key,stamp in self.seen.items()):
+                    status,reason=PARTIAL,'已读编号或回复归属与本机记录不符，请核对。'
         self.status, self.reason, self.finished = status, reason, True
         self.spec['url'] = self.spec['canonical']
         if self.pipe:
@@ -324,6 +349,7 @@ class Job:
         if not isinstance(records,list) or len(records)>MAX_ROWS:
             raise ValueError('单页内容超出范围。')
         if not self.registered:
+            self.db=desk.conn
             with desk.conn:desk.intake(self.run,PLATFORMS[self.platform]+'浏览器',PLATFORMS[self.platform]+'网页',self.item)
             self.registered=True
             desk.cache=None
@@ -376,6 +402,14 @@ class Job:
     def accept(self, desk, packet):
         self.last = time.monotonic()
         phase = packet.get('status')
+        if phase=='legacy':
+            return self.finish(PARTIAL,'请在扩展管理页重新加载「阿木客服 · 浏览器助手」，再试一次。')
+        if phase in ('access','login'):
+            if self.paused_at is None:self.paused_at=self.last
+            self.status=LOGIN if phase=='login' else '等待平台授权'
+            self.reason='请在浏览器中完成登录或验证，随后自动继续。' if phase=='login' else '请在浏览器打开的助手页面确认所选网站权限。'
+            self.idle=0
+            return
         if phase=='minimized':
             if self.paused_at is None:
                 self.paused_at=self.last
@@ -401,12 +435,14 @@ class Job:
             found={}
             for tab in packet.get('works',[])[:100]:
                 try:
-                    url=work_url(tab['url'])['canonical']
-                    found[url]=dict(url=url,title=str(tab['title'])[:90])
-                except (KeyError,ValueError):
+                    link=work_url(tab['url'])
+                    site=link['platform']
+                    if site not in self.spec['selected']:continue
+                    found[site,link['item']]=dict(platform=site,url=link['canonical'],title=str(tab['title'])[:90])
+                except (KeyError,ValueError,TypeError):
                     continue
             self.discovered=list(found.values())
-            self.finish('已连接','已找到 '+str(len(found))+' 个作品。')
+            self.finish('已连接','已找到 '+str(len(found))+' 个作品。' if found else '未找到所选平台的作品，请先在浏览器中打开作品详情。')
             return
         if phase in ('closed','error','unavailable'):
             self.finish(PARTIAL,{'closed':'窗口已关闭','error':'网页无法读取，请检查浏览器或重新获取','unavailable':'作品不可用，请核对链接'}[phase])
@@ -414,23 +450,22 @@ class Job:
         if phase == 'other':
             self.finish(PARTIAL,'浏览器已切换作品，已停止以免混入其他评论。')
             return
+        if phase in ('opening','loading'):
+            self.status='等待评论区加载'
         if phase == 'opening':
             self.opened = True
-        if phase == 'login':
-            self.status = LOGIN
-            self.idle = 0
-        if phase in ('login','reading'):
-            if phase=='reading' and not isinstance(packet.get('groups'),list):
-                self.finish(PARTIAL,'仍在使用旧版助手。请在扩展管理页重新加载「阿木客服 · 浏览器助手」，再获取一次。')
+        if phase=='reading':
+            if self.platform=='tabs' or not isinstance(packet.get('groups'),list):
+                self.finish(PARTIAL,'请重新加载浏览器助手后再获取。')
                 return
             if packet.get('title'):
                 self.title = packet['title'][:140]
-            if type(packet.get('total')) is int and 0<=packet['total']<=100000000:
-                self.total = packet['total']
+            total=packet.get('total')
+            if type(total) is not int or not 0<=total<=100000000 or (not total and not packet.get('empty')):total=None
+            if total!=self.total:self.turn.quiet=0
+            self.total=total
             self.invalid_seen = int(packet.get('invalid',0))
             fresh = self.ingest(desk,packet.get('rows',[]))
-            if phase=='login':
-                return
             self.idle=0
             if len(self.seen)>=MAX_ROWS:
                 self.finish(PARTIAL,'达到单次读取上限。')
@@ -441,7 +476,7 @@ class Job:
         else:
             self.idle += 1
             if self.idle>=32:
-                self.finish(PARTIAL,'未找到评论区，请核对登录与作品链接。')
+                self.finish(PARTIAL,'未识别到网页评论区。请检查登录，打开对应作品并展开评论，或改用导入。')
 
     def tick(self, desk):
         if self.finished or not self.started:
@@ -597,16 +632,8 @@ class LatestJob(Job):
 
     def finish(self,status,reason):
         if self.finished:return
-        if status==DONE and (self.step!='read' or not self.published or self.total is None
-                or len(self.seen)!=self.total or self.turn.left or self.invalid or self.invalid_seen
-                or self.stats['skipped'] or self.stats['added']+self.stats['duplicate']!=self.total):
+        if status==DONE and (self.step!='read' or not self.published):
             status,reason=PARTIAL,'尚未核实全部评论，已保存读取结果。'
-        if status==DONE:
-            # Verify only the IDs read by this run, never the historical total.
-            stored={cid:parent for cid,parent in self.log.db.execute(
-                'SELECT cid,parent FROM comments WHERE account=? AND row_group(account,vid,source,url)=row_group(account,?,source,url)',('抖音网页',self.item))}
-            if any(stored.get(key)!=stamp[0] for key,stamp in self.seen.items()):
-                status,reason=PARTIAL,'已读编号或回复归属与本机记录不符，请核对。'
         self.finished_at=time.time()
         super().finish(status,reason)
         self.log.record(self)
@@ -708,13 +735,6 @@ class LatestJob(Job):
         if phase=='reading':
             if p.get('url')!=self.url or p.get('ownerName')!=self.name or p.get('published')!=self.published:
                 return self.fail('当前作品或作者已变化，已停止读取。')
-            if type(p.get('total')) is not int or not 0<=p['total']<=100000000:
-                self.total=None
-            if p.get('total')==0 and not p.get('empty') and not p.get('rows'):
-                self.total=None
-                p=dict(p,total=None)
-            if p.get('total')!=self.total:
-                self.turn.quiet=0
             p=dict(p,title=self.title or p.get('title'))
         return super().accept(desk,p)
 
@@ -790,10 +810,12 @@ class Bridge:
                             if used or not hmac.compare_digest(mac('hello:'+address+':'+nonce),str(data.get('proof',''))):
                                 return self.send_error(403)
                             used=True
-                        if isinstance(job,LatestJob) and data.get('latest')!=1:
+                        if ((isinstance(job,LatestJob) and data.get('latest')!=1)
+                                or (job.platform!='dy' and data.get('sites')!=1)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)
-                        info = json.dumps(dict(spec=job.spec, session=session),ensure_ascii=True)
+                        sites={k:WEB_SITES[k]['host'] for k in job.spec.get('selected',[job.platform])}
+                        info = json.dumps(dict(spec=job.spec, sites=sites, known=list(job.prior), session=session),ensure_ascii=True)
                         return self.reply(dict(info=info,proof=mac(nonce+':'+info)))
                     if not used or not hmac.compare_digest(session,self.headers.get('X-Amu','')):
                         return self.send_error(403)
@@ -879,7 +901,8 @@ class Tasks:
             if any(not j.finished and j.platform=='tabs' for j in self.jobs):
                 raise ValueError('正在读取作品列表。')
             self.jobs=[j for j in self.jobs if j.platform!='tabs']
-            task=Job(dict(platform='tabs',item='list',canonical='',url=''),engine)
+            selected=selected_sites(p.get('selected',list(WEB_SITES)))
+            task=Job(dict(platform='tabs',item='list',canonical='',url='',selected=selected),engine)
             self.jobs.append(task)
             task.start(desk)
             return [j.view() for j in self.jobs]
@@ -888,6 +911,8 @@ class Tasks:
             if engine not in ('builtin',*BROWSERS):
                 raise ValueError('请选择浏览器。')
             works=parse_works(p.get('text',''),p.get('selected',[]))
+            if engine=='builtin' and any(not WEB_SITES[w['platform']]['builtin'] for w in works):
+                raise ValueError('所选平台需要使用 Chrome 或 Edge 和浏览器助手。')
             if any(w['platform']=='dy' for w in works) and any(isinstance(j,LatestJob) and not j.finished for j in self.jobs):
                 raise ValueError('最新作品正在核对，请完成后再添加其他抖音作品。')
             existing={j.item for j in self.jobs if not j.finished}
@@ -899,7 +924,9 @@ class Tasks:
                 raise ValueError('同时排队的作品不能超过 30 条。')
             run=secrets.token_hex(16)
             for j in jobs:j.run=run
-            self.jobs=[j for j in self.jobs if not j.finished]+jobs
+            # Retain other platforms' reports when starting a new batch.
+            sites={j.platform for j in jobs}
+            self.jobs=[j for j in self.jobs if not j.finished or (j.platform not in sites and j.platform!='tabs')]+jobs
         elif op=='web.retry':
             for job in self.jobs:
                 if job.key==p.get('key') and not job.finished and job.turn.phase=='assist':

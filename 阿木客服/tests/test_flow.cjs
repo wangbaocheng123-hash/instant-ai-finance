@@ -94,17 +94,36 @@ async function run(){
  await act('site','wxv')
  await act('lane','')
  assert.ok(!doc.querySelector('#latestSummary').textContent.includes('抖音'))
- assert.ok(doc.querySelector('#webBtn').classList.contains('hide'))
+ assert.ok(!doc.querySelector('#webBtn').classList.contains('hide'))
+ for(const site of ['wxv','bili','xhs','all']){
+  await act('site',site)
+  await act('web')
+  const checked=Array.from(doc.querySelectorAll('#sources input:checked'),c=>c.value)
+  assert.deepEqual(checked,site==='all'?['dy','xhs','wxv','bili']:[site])
+  assert.equal(doc.querySelector('#engine option[value=builtin]').disabled,site!=='xhs')
+  assert.ok(doc.querySelector('[data-act=webTabs]'))
+  if(site==='all'){
+   for(const el of doc.querySelectorAll('#sources input'))if(['bili','wxv'].includes(el.value))el.click()
+   assert.equal(doc.querySelector('#engine option[value=builtin]').disabled,false)
+  }
+  await act('close')
+ }
+ assert.ok(!ops.some(op=>['web.start','web.tabs','latest.manual'].includes(op)))
+ await act('site','wxv')
  await act('import')
  assert.equal(doc.querySelector('#originSite').value,'wxv')
  assert.equal(doc.querySelector('[data-arg=api]'),null)
  doc.querySelector('#raw').value=JSON.stringify([{cid:'first',text:'视频号能定制吗？'}])
- doc.querySelector('#manualItem').value='1234567890'
+ doc.querySelector('#manualItem').value='https://channels.weixin.qq.com/web/pages/feed?objectId=1234567890&tracking=ignore'
  await act('preview')
  await act('commit')
  await act('lane','todo')
  assert.equal(doc.querySelectorAll('#items .entry').length,1)
  assert.ok(doc.querySelector('#detail').textContent.includes('视频号能定制吗'))
+ assert.ok(doc.querySelector('#latestActions [data-act=webCurrent]'))
+ await act('webCurrent')
+ assert.equal(doc.querySelector('#webLinks').value,'https://channels.weixin.qq.com/web/pages/feed?objectId=1234567890')
+ await act('close')
  await act('site','all')
  assert.ok(has('enterSite')&&!has('locate')&&!has('kApprove')&&!doc.querySelector('#draft'))
  assert.ok(!doc.querySelector('#summary [data-act=batch]'))

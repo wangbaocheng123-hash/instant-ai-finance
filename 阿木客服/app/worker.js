@@ -5,6 +5,56 @@ async function sign(text) {
   const key = await crypto.subtle.importKey('raw',utf.encode(amuPair),{name:'HMAC',hash:'SHA-256'},false,['sign'])
   return hex(await crypto.subtle.sign('HMAC',key,utf.encode(text)))
 }
+// Keep URLs with login/share parameters in the browser. The desktop validates
+// these public work links again and limits them to the user's platform choice.
+function tabLink(site,page){
+  if(page.username||page.password)return ''
+  const path=page.pathname.replace(/\/$/,''), params=page.searchParams
+  if(site==='dy'){
+    const modal=params.get('modal_id')
+    if(modal)return /^\d{5,24}$/.test(modal)?page.origin+'/video/'+modal:''
+    if(/^\/(video|note)\/\d{5,24}$/.test(path))return page.origin+path
+  }
+  if(site==='xhs'){
+    const item=path.match(/^\/(?:explore|discovery\/item|search_result|user\/profile\/[\w-]{1,100})\/([0-9a-f]{16,32})$/i)?.[1]
+    if(item)return page.origin+'/explore/'+item.toLowerCase()
+  }
+  if(site==='bili' && /^\/video\/(?:BV[A-Za-z0-9]{10}|av\d{1,24})$/.test(path))return page.origin+path
+  if(site==='wxv' && path==='/web/pages/feed'){
+    const keys=['objectId','feedId'].filter(k=>params.has(k))
+    if(keys.length===1 && params.getAll(keys[0]).length===1 && /^\d{1,24}$/.test(params.get(keys[0])))
+      return page.origin+path+'?'+keys[0]+'='+params.get(keys[0])
+  }
+  return ''
+}
+
+async function requireSites(sites,tabId,url,post){
+  const optional=chrome.runtime.getManifest().optional_host_permissions||[]
+  const missing=[]
+  for(const [id,host] of Object.entries(sites)){
+    const origins=['https://'+host+'/*']
+    if(optional.includes(origins[0])&&!await chrome.permissions.contains({origins}))missing.push(id)
+  }
+  if(!missing.length)return url
+  // Only the user's click on an extension-owned page can grant an optional host.
+  const access=chrome.runtime.getURL('access.html')+'?sites='+missing.join(',')
+  if((await chrome.tabs.get(tabId)).url!==url){await post({status:'other'});return ''}
+  await chrome.tabs.update(tabId,{url:access})
+  while(true){
+    const ack=await post({status:'access'})
+    if(ack.done)return ''
+    await new Promise(ok=>setTimeout(ok,750))
+    let tab
+    try{tab=await chrome.tabs.get(tabId)}
+    catch{await post({status:'closed'});return ''}
+    if(tab.url!==access){
+      if(tab.pendingUrl===access)continue
+      await post({status:'other'});return ''
+    }
+    if(await chrome.permissions.contains({origins:missing.map(id=>'https://'+sites[id]+'/*')}))return access
+  }
+}
+
 async function collect(url,tabId) {
   let session = ''
   async function post(data) {
@@ -15,49 +65,54 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
   session=task.session
   if (spec.latest===true && spec.platform==='dy')return collectLatest(tabId,url,post)
+  const sites=task.sites
+  if(!sites||!Object.keys(sites).length)return
+  if((await chrome.tabs.get(tabId)).url!==url)return post({status:'other'})
+  const launch=await requireSites(sites,tabId,url,post)
+  if(!launch)return
   if (spec.platform==='tabs') {
-    const tabs=await chrome.tabs.query({url:['https://www.douyin.com/*','https://www.xiaohongshu.com/*']})
+    const patterns=Object.values(sites).map(h=>'https://'+h+'/*')
+    const tabs=await chrome.tabs.query({url:patterns})
     const works=[]
     for (const t of tabs) {
       if(!t.url)continue
       const page=new URL(t.url)
-      const dy=page.hostname==='www.douyin.com'
-      const item=dy?(page.searchParams.get('modal_id') || page.pathname.match(/^\/(?:video|note)\/(\d+)/)?.[1])
-        :page.pathname.match(/^\/(?:explore|discovery\/item|search_result)\/([0-9a-f]{16,32})/i)?.[1]
-      if(!item || !/^[0-9a-f]{5,32}$/i.test(item))continue
-      const path=dy?((page.pathname.startsWith('/note/')?'/note/':'/video/')+item):('/explore/'+item)
-      works.push({url:page.origin+path,title:(t.title||'').slice(0,90)})
+      const site=Object.keys(sites).find(k=>page.origin==='https://'+sites[k])
+      const link=site&&tabLink(site,page)
+      if(link)works.push({url:link,title:(t.title||'').slice(0,90)})
     }
+    if((await chrome.tabs.get(tabId)).url!==launch)return post({status:'other'})
     await post({status:'tabs',works})
     const current=await chrome.tabs.get(tabId)
-    if(current.url===url)await chrome.tabs.remove(tabId)
+    if(current.url===launch)await chrome.tabs.remove(tabId)
     return
   }
   const src=new URL(spec.url)
-  if (!['https://www.douyin.com','https://www.xiaohongshu.com'].includes(src.origin)) return
+  if(src.origin!=='https://'+sites[spec.platform] || tabLink(spec.platform,src)!==spec.canonical)
+    return post({status:'other'})
   // Use only the tab that was opened for this task. Website credentials remain in the browser.
   const {item,platform}=spec
   let target=spec.url
-  if(platform==='xhs' && !src.search) {
-    const tabs=await chrome.tabs.query({url:['https://www.xiaohongshu.com/*']})
-    for (const t of tabs) {
+  if(platform==='xhs' && !src.searchParams.has('xsec_token')) {
+    const tabs=await chrome.tabs.query({url:[src.origin+'/*']})
+    for(const t of tabs){
       if(!t.url)continue
       const page=new URL(t.url)
-      if(!['/explore/'+item,'/discovery/item/'+item,'/search_result/'+item].includes(page.pathname))continue
-      for (const k of ['xsec_token','xsec_source'])if(page.searchParams.has(k))src.searchParams.set(k,page.searchParams.get(k))
+      if(tabLink(platform,page)!==spec.canonical||!page.searchParams.has('xsec_token'))continue
+      for(const k of ['xsec_token','xsec_source'])if(page.searchParams.has(k))src.searchParams.set(k,page.searchParams.get(k))
       target=src.href
       break
     }
   }
-  if ((await chrome.tabs.get(tabId)).url!==url) return
+  if ((await chrome.tabs.get(tabId)).url!==launch)return post({status:'other'})
   await chrome.tabs.update(tabId,{url:target,muted:true})
-  let state={skip:-1}
+  let state={skip:-1,known:task.known||[]}
   for (;;) {
     await new Promise(ok=>setTimeout(ok,state.delay || 450))
     let data
@@ -65,8 +120,9 @@ async function collect(url,tabId) {
       const tab=await chrome.tabs.get(tabId)
       const win=await chrome.windows.get(tab.windowId)
       if(win.state==='minimized') data={status:'minimized'}
-      else if(tab.status==='loading' || tab.url===url) data={status:'loading'}
-      else if(!tab.url || new URL(tab.url).origin!==src.origin) data={status:'other'}
+      else if(tab.status==='loading' || tab.url===launch) data={status:'loading'}
+      else if(!tab.url)data={status:'login'}
+      else if(new URL(tab.url).origin!==src.origin)data={status:'other'}
       else {
         const [reply]=await chrome.scripting.executeScript({target:{tabId},func:amuScan,args:[{item,platform},state]})
         data=reply.result || {status:'error'}

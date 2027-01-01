@@ -1,24 +1,280 @@
 // Shared by the desktop browser and the optional Chrome/Edge extension.
 // Only interact with rendered comment controls on the selected work.
 function amuScan(job, state) {
+  // All adapters use the same stable keys. Time and like counts are mutable.
+  const knownIds=new Set(state.known||[]), occurrences=new Map()
+  function rowKey(id,parent,author,body){
+    const token=JSON.stringify([parent,author,body])
+    const n=(occurrences.get(token)||0)+1
+    occurrences.set(token,n)
+    return id?'id:'+id:'row:'+token+':'+n
+  }
+  function visibleContent(el,exclude){
+    function read(node){
+      if(node.nodeType===3)return node.nodeValue
+      if(node.nodeType!==1||node.matches('button,[role=button],style,script,svg,[hidden],[aria-hidden=true],.show-more,.expand,'+exclude))return ''
+      const css=getComputedStyle(node)
+      if(css.display==='none'||css.visibility==='hidden')return ''
+      if(node.tagName==='IMG')return node.alt||'[图片]'
+      if(node.tagName==='BR')return '\n'
+      return Array.from(node.childNodes,read).join('')
+    }
+    return read(el).trim().replace(/\u200b/g,'').slice(0,12001)
+  }
+  // Chrome serializes only amuScan. Keep site readers inside this function.
+  if(job.platform==='bili')return amuBili(job,state)
+  if(job.platform==='wxv')return amuWxv(job,state)
+  if(!['dy','xhs'].includes(job.platform))return {status:'other'}
+  function amuBili(job,state) {
+    const url=new URL(location.href)
+    const id=url.pathname.match(/^\/video\/(BV[A-Za-z0-9]{10}|av\d{1,24})\/?$/)?.[1]
+    if(url.origin!=='https://www.bilibili.com'||!id||id!==job.item)return {status:'other'}
+    const text=e=>(e?.innerText||'').trim()
+    const view=e=>e?.shadowRoot||e
+    const shown=e=>e&&!e.closest('[hidden],[aria-hidden=true]')&&getComputedStyle(e).visibility!=='hidden'&&
+      (e.getClientRects().length||e.shadowRoot?.querySelector(':not(style)')?.getClientRects().length)
+    const all=(root,sel)=>Array.from(root?.querySelectorAll(sel)||[]).filter(shown)
+    const find=(root,sel)=>all(root,sel)[0]
+    if(find(document,'.bili-mini-mask,.bili-mini-login,.geetest_panel,.geetest_panel_box,iframe[src*="captcha"]')||
+       all(document,'[role="dialog"],.bili-dialog,.login-tip').some(e=>/登录|验证|扫码/.test(text(e))))return {status:'login'}
+    if(find(document,'.error-container,.error-wrap')&&/稿件不存在|视频不存在|视频已失效|视频不见了/.test(text(document.body)))return {status:'unavailable'}
+    const hosts=all(document,'bili-comments')
+    if(hosts.length>1)return {status:'other'}
+    const modern=hosts.length>0
+    const host=hosts[0]||find(document,'#comment .reply-warp,#comment .comment-list,#comment .reply-list,.bb-comment,.reply-warp')
+    if(!host){
+      find(document,'#comment,#commentapp')?.scrollIntoView({block:'start'})
+      return {status:'loading'}
+    }
+    const root=view(host)
+    if(all(root,'#login-tip,.login-tip,.login-mask,.empty').some(e=>/登录|验证/.test(text(e))))return {status:'login'}
+    const header=view(find(root,'bili-comments-header-renderer'))||(modern?root:host.closest('#comment,.reply-warp,.bb-comment')||root)
+    const title=text(find(document,'h1.video-title,h1'))||document.title.replace(/[_-]哔哩哔哩.*$/,'')
+    const count=text(find(header,'#count,.total-reply,.results,.comment-count,#title .count')||find(header,'#title')).replace(/[,，\s]/g,'')
+    const num=count.match(/^(?:评论(?:区)?|共)?[(（]?(\d+)[）)]?(?:条评论|条|评论)?$/)
+    const total=num?Number(num[1]):null
+    const rows=[],groups=[],buttons=[]
+    let invalid=0
+    function read(el,parent,thread){
+      const part=view(el),user=view(find(part,'bili-comment-user-info'))||part
+      const author=find(user,'#user-name,.user-name,.sub-user-name,.user a.name')||find(user,'a[href*="space.bilibili.com/"]')
+      const uid=author?.getAttribute('data-user-profile-id')||author?.getAttribute('data-user-id')||
+        author?.getAttribute('href')?.match(/\/\/space\.bilibili\.com\/(\d+)/)?.[1]||''
+      const native=[el,thread].filter(Boolean).map(e=>e.dataset.rpid||e.dataset.replyId||e.dataset.id||e.id.match(/^(?:reply|comment)[-_]?(\d+)$/)?.[1]).find(v=>/^\d{1,30}$/.test(v))
+      if(native&&knownIds.has(native)){
+        const key='id:'+native
+        rows.push({key,parent,uid,known:true})
+        return key
+      }
+      const name=text(author)
+      const rich=find(part,'bili-rich-text')
+      const cell=rich?find(view(rich),'#contents,#content')||rich:find(part,'.reply-content,.text,#content')
+      if(!name||!cell||cell.contains(author)){invalid++;return ''}
+      const body=visibleContent(cell,'.more,.reply-btn')
+      if(!body||body.length>12000){invalid++;return ''}
+      const key=rowKey(native,parent,uid||name,body)
+      const actions=view(find(part,'bili-comment-action-buttons-renderer'))||part
+      const published=text(find(actions,'#pubdate,.reply-time,.sub-reply-time,.time'))
+      const likes=text(find(actions,'#like #count,.reply-like .like-num,.like-num,.like span')).replace(/,/g,'')
+      const mine=!!find(user,'#up,.up-icon,.up-identify,.is-up,[title="UP主"],[aria-label="UP主"]')
+      rows.push({key,parent,name,uid,body,published,mine,likes:/^\d+$/.test(likes)?Number(likes):0})
+      return key
+    }
+    const threads=all(root,modern?'bili-comment-thread-renderer':'.reply-item,.list-item.reply-wrap')
+      .filter(e=>!e.parentElement?.closest('.sub-reply-container,.reply-box,.reply-item,.list-item.reply-wrap'))
+    for(const thread of threads){
+      const t=view(thread)
+      const main=find(t,modern?'bili-comment-renderer':'.root-reply-container,.root-reply,.con')
+      if(!main){invalid++;continue}
+      const key=read(main,'',thread)
+      if(!key)continue
+      const replies=view(find(t,'bili-comment-replies-renderer,.sub-reply-container,.reply-box'))||t
+      for(const reply of all(replies,'bili-comment-reply-renderer,.sub-reply-item,.reply-item.reply-wrap'))read(reply,key)
+      const options=all(replies,'#view-more bili-text-button,#more bili-text-button,#pagination bili-text-button,.view-more .jump,.view-more .btn-more,.pagination .next,.reply-page .next')
+      for(const trigger of [...options,...all(replies,'#view-more,#more,.view-more')]){
+        const button=find(view(trigger),'button')||trigger
+        const label=text(button).replace(/\s/g,'').replace('，',',')
+        if(!/^(?:(?:共|还有)\d+条回复,?)?(?:点击查看|查看全部|查看全部回复|查看\d+条回复|展开(?:更多|\d+条)?回复|更多回复|下一页)$/.test(label))continue
+        if(button.matches('[disabled],[aria-disabled=true],.disabled'))continue
+        if(button.closest('a[href]:not([href="#"]),.content,.reply-content,bili-rich-text'))continue
+        groups.push(key);buttons.push(button);break
+      }
+    }
+    const tail=text(find(root,'#end,.no-more,.reply-end,.end,.empty,.empty-state,#empty'))
+    const empty=!threads.length&&/暂无评论|还没有评论|还没有人评论|快来发表/.test(tail)
+    const ended=empty||/没有更多|到底了|没有更多评论|到达底部/.test(tail)
+    const out={status:'reading',rows,invalid,total,title:title.slice(0,140),groups,more:groups.length,ended,empty}
+    const skip=state.skip??-1
+    if(skip===-3)host.scrollIntoView({block:'start',behavior:'instant'})
+    if(skip===-1&&!ended)(threads.at(-1)||host).scrollIntoView({block:'end',behavior:'instant'})
+    if(skip>=0){
+      const i=state.target?groups.indexOf(state.target):skip
+      const button=buttons[i]
+      if(!button?.isConnected)return out
+      button.scrollIntoView({block:'center',behavior:'instant'})
+      if(state.cooldown)return out
+      out.attempt=groups[i]
+      const r=button.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2
+      let hit=document.elementFromPoint(x,y)
+      for(let depth=0;hit?.shadowRoot?.elementFromPoint&&depth<8;depth++){
+        const inner=hit.shadowRoot.elementFromPoint(x,y)
+        if(!inner||inner===hit)break
+        hit=inner
+      }
+      if(button.contains(hit)&&shown(button)&&!hit.closest('a[href]:not([href="#"])')){button.click();out.clicked=groups[i]}
+    }
+    return out
+  }
+
+  // A player, a comment count alone or an unrecognised list cannot confirm zero.
+  function amuWxv(job,state){
+    const u=new URL(location.href), ids=['objectId','feedId'].flatMap(k=>u.searchParams.getAll(k))
+    if(job.platform!=='wxv'||u.origin!=='https://channels.weixin.qq.com'||u.username||u.password||
+       !/^\/web\/pages\/feed\/?$/.test(u.pathname)||ids.length!==1||!/^\d{1,24}$/.test(ids[0])||ids[0]!==job.item)
+      return {status:'other'}
+    const visible=e=>e.getClientRects().length&&!e.closest('[hidden],[aria-hidden=true]')&&getComputedStyle(e).visibility!=='hidden'
+    const all=(node,s)=>Array.from(node.querySelectorAll(s)).filter(visible)
+    const text=e=>(e?.innerText||'').trim()
+    const row='.comment-item,.comment_item,.commentItem,.comment-list-item,.reply-item,.reply_item,.sub-comment-item,li[data-comment-id],[data-role=comment-item]'
+    const thread='.comment-thread,.parent-comment,.comment-group', children='.reply-list,.reply-container,.sub-comments,.sub-comment-list'
+    const isGate=e=>/登录|扫码|验证|安全检查|滑块/.test(text(e))
+    if(all(document,'.login-mask,.login-container,.login-dialog,#captcha_container,iframe[src*="captcha"],.verify-mask').length||
+       all(document,'[role=dialog],.login-tip,.login-tips,.login-panel,.comment-login,.weui-dialog').some(isGate))return {status:'login'}
+    const roots=all(document,'.comment-list,.comment_list,.commentList,.feed-comment-list,.comment-panel,.comment-container,[data-role=comment-list],[aria-label="评论列表"]').filter(e=>!e.closest(row))
+    const panels=roots.filter(e=>!roots.some(x=>x!==e&&x.contains(e)))
+    if(!panels.length){
+      const msg=text(document.body).slice(0,450)
+      return {status:/请先登录|扫码登录|登录后(可)?查看|请完成验证|安全验证|滑块验证/.test(msg)?'login':
+        /作品不存在|视频已删除|内容不可见|该内容已被删除/.test(msg)?'unavailable':'loading'}
+    }
+    if(panels.length!==1)return {status:'other'}
+    const root=panels[0]
+    const conflicting=e=>['data-object-id','data-feed-id'].some(a=>e.hasAttribute(a)&&e.getAttribute(a)!==job.item)
+    for(let n=root;n;n=n.parentElement)if(conflicting(n))return {status:'other'}
+    if(roots.some(conflicting)||all(root,'[data-object-id],[data-feed-id]').some(conflicting))return {status:'other'}
+    const outside=s=>all(root,s).filter(e=>!e.closest(row))
+    if(outside('.empty,.empty-tip,.comment-tips,.no-comment').some(isGate))return {status:'login'}
+    const nodes=all(root,row)
+    const empty=!nodes.length&&outside('.empty,.empty-tip,.comment-empty,.no-comment,.no-comments,[data-role=empty]').some(e=>/^(?:暂无评论|还没有评论|暂无留言|暂时没有评论)(?:[，,。～!！].*)?$/.test(text(e)))
+    if(!nodes.length&&!empty)return {status:'loading'}
+    const heads='.comment-count,.comment-header,.comment-title,.comment-total,[data-role=comment-count]'
+    const labels=outside(heads)
+    if(root.previousElementSibling?.matches(heads)&&visible(root.previousElementSibling))labels.push(root.previousElementSibling)
+    const totals=new Set()
+    for(const label of labels){
+      const s=text(label).replace(/[\s,，]/g,'')
+      const m=s.match(/^(?:(?:全部)?评论[:：]?[（(]?|共)?(\d+)(?:[)）]|条评论|条)?$/)
+      if(m)totals.add(Number(m[1]))
+    }
+    if(empty&&labels.some(e=>/[1-9]/.test(text(e))))return {status:'loading'}
+    if(empty)totals.add(0)
+    const total=totals.size===1?[...totals][0]:null
+    const ended=empty||outside('.no-more,.end,.list-end,.comment-end').some(e=>/^(?:没有更多|暂无更多|到底了|已到底)/.test(text(e)))
+    const rows=[],keys=new Map(),anchors=new Set()
+    let invalid=0
+    const remember=(el,key,parent)=>{keys.set(el,key);if(!parent)anchors.add(key)}
+    const own=(e,s)=>all(e,s).find(x=>x.closest(row)===e)
+    const owner=e=>e.parentElement.closest(row)||e.closest(thread)?.querySelector(row)
+    for(const el of nodes){
+      const parentId=el.dataset.parentId==='0'?'':el.dataset.parentId
+      const nested=el.parentElement.closest(row)||el.closest(children)||el.matches('.reply-item,.reply_item,.sub-comment-item')
+      const parent=nested?keys.get(owner(el)):parentId?'id:'+parentId:''
+      if((nested&&!parent)||(parentId&&(parent!=='id:'+parentId||!anchors.has(parent)))){invalid++;continue}
+      const id=el.dataset.commentId||el.dataset.replyId||el.id.match(/^comment[-_](\w+)$/)?.[1]
+      let key=/^[\w-]{1,160}$/.test(id||'')?'id:'+id:''
+      const user=own(el,'.nickname,.nick-name,.nick_name,.user-name,.comment-nickname,.author-name,[data-role=nickname]')
+      const uid=user?.dataset.userId||el.dataset.userId||''
+      if(key&&knownIds.has(id)){
+        remember(el,key,parent);rows.push({key,parent,uid,known:true});continue
+      }
+      const name=text(user)
+      const cell=own(el,'.comment-content,.comment_content,.comment-text,.reply-content,.content,[data-role=content]')
+      if(!name||!cell||cell.contains(user)||cell.querySelector(row+','+children)){invalid++;continue}
+      const body=visibleContent(cell,'.reply-btn,.more')
+      if(!body||body.length>12000){invalid++;continue}
+      if(!key)key=rowKey('',parent,uid||name,body)
+      remember(el,key,parent)
+      const mine=text(own(el,'.author-tag,.author-label,.author-badge,[data-role=author-tag]'))==='作者'
+      const likes=text(own(el,'.like-count,.like_count,.like .count'))
+      rows.push({key,parent,uid,name,body,mine,likes:/^\d+$/.test(likes)?Number(likes):0,published:text(own(el,'time,.time,.comment-time,.date'))})
+    }
+    const groups=[],buttons=[]
+    const expand=b=>!b.closest('a,[role=link],.content,.comment-content,.comment-text,.reply-content')&&
+      /^(?:(?:展开|查看|加载)(?:全部|更多)?(?:\d+条?)?回复|更多回复|展开更多)$/.test(text(b).replace(/\s/g,''))
+    for(const b of all(root,'button,[role=button],.show-more,.more-replies,.reply-more,.expand').filter(expand)){
+      const key=keys.get(owner(b))
+      if(!anchors.has(key)){invalid++;continue}
+      if(!groups.includes(key)){groups.push(key);buttons.push(b)}
+    }
+    const title=document.title.replace(/\s*[-_]\s*(?:微信)?视频号.*$/,'').slice(0,140)
+    const result={status:'reading',rows,invalid,groups,total,title,empty,ended,more:groups.length}
+    const skip=state.skip??-1
+    if(skip===-3)root.scrollIntoView({block:'start',behavior:'instant'})
+    if(skip===-1&&!ended){
+      const last=nodes.at(-1)
+      last.scrollIntoView({block:'end',behavior:'instant'})
+      for(let n=last.parentElement;n;n=n.parentElement){
+        if(n.scrollHeight>n.clientHeight+3&&/auto|scroll|overlay/.test(getComputedStyle(n).overflowY)){
+          n.scrollTop+=Math.ceil(n.clientHeight*.7);break
+        }
+      }
+    }
+    if(skip<0)return result
+    const index=state.target?groups.indexOf(state.target):skip, b=buttons[index]
+    if(!b)return result
+    b.scrollIntoView({block:'center',behavior:'instant'})
+    if(state.cooldown)return result
+    result.attempt=groups[index]
+    const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
+    if(b.isConnected&&visible(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true'&&expand(b)&&hit&&b.contains(hit)&&!hit.closest('a,[role=link]')){
+      b.click();result.clicked=groups[index]
+    }
+    return result
+  }
+
   const dy = job.platform === 'dy'
   const here = new URL(location.href)
+  if (here.origin !== (dy ? 'https://www.douyin.com' : 'https://www.xiaohongshu.com')) return {status:'other'}
   const id = dy ? (here.searchParams.get('modal_id') || here.pathname.match(/^\/(?:video|note)\/(\d+)/)?.[1])
-                : here.pathname.match(/^\/(?:explore|discovery\/item|search_result)\/([a-f0-9]+)/i)?.[1]
-  if (here.origin !== (dy ? 'https://www.douyin.com' : 'https://www.xiaohongshu.com') || id !== job.item)
-    return {status:'other'}
+                : here.pathname.match(/^\/(?:explore|discovery\/item|search_result|user\/profile\/[\w-]+)\/([a-f0-9]{16,32})\/?$/i)?.[1]?.toLowerCase()
   const all = (p,s) => Array.from(p.querySelectorAll(s))
-  const shown = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'
+  const shown = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden' &&
+    (dy || !el.closest('[hidden],[aria-hidden="true"]'))
   const txt = el => (el?.innerText || '').trim()
   const find = (p,s) => all(p,s).find(shown)
-  const active = dy ? find(document,'[data-e2e="feed-active-video"]') : find(document,'.note-detail-mask, #noteContainer')
-  const playing = active?.className?.toString().match(/\bvideo_(\d+)\b/)
-  if (dy && playing && playing[1] !== id) return {status:'other'}
-  const rootSel = dy ? '[data-e2e="comment-list"]' : '.comments-container, .comments-el'
-  const root = (active && find(active,rootSel)) || find(document,rootSel)
+  if (!dy && (/^\/(?:login|captcha|verify)(?:\/|$)/.test(here.pathname) ||
+      find(document,'.login-container, .login-mask, .login-modal, #login-container, #captcha_container, .captcha-container, .verify-container, iframe[src*="captcha"]')))
+    return {status:'login'}
+  if (!id || id !== (dy ? job.item : job.item?.toLowerCase())) return {status:'other'}
   const dialogs = all(document,'[role="dialog"], [class*="login-mask"], .login-container, #captcha_container, [class*="captcha_verify"], iframe[src*="captcha"]').filter(shown)
   if (dialogs.some(e=>/验证|验证码|扫码登录|登录后|快速登录|安全检查/.test(txt(e)) || /captcha/.test(e.id) || e.tagName==='IFRAME'))
     return {status:'login'}
+  const sel = dy ? '[data-e2e="comment-item"]' : '.comment-item, .comment-item-sub'
+  let active,root
+  if (dy) {
+    active = find(document,'[data-e2e="feed-active-video"]')
+    const playing = active?.className?.toString().match(/\bvideo_(\d+)\b/)
+    if (playing && playing[1] !== id) return {status:'other'}
+    const rootSel = '[data-e2e="comment-list"]'
+    root = (active && find(active,rootSel)) || find(document,rootSel)
+  } else {
+    // During in-site navigation the previous note may still be mounted behind
+    // the new detail view. Never borrow a comment list from the background.
+    const outer = (p,s) => {
+      const visible = all(p,s).filter(shown)
+      return visible.filter(e=>!visible.some(wrapper=>e!==wrapper && wrapper.contains(e)))
+    }
+    const notes = outer(document,'.note-detail-mask, #noteContainer, .note-detail-container')
+    if (notes.length>1) return {status:'loading'}
+    active = notes[0]
+    const lists = outer(active||document,'.comments-container, .comments-el')
+    if (lists.length>1) return {status:'loading'}
+    root = lists[0]
+    const owner = root?.closest('[data-note-id]') || active
+    if ([owner,active,root].some(e=>e?.dataset.noteId && e.dataset.noteId.toLowerCase()!==id))return {status:'other'}
+    const gates = all(active||document,'.login-guide, .login-btn, .login-tip, .login-panel, .login-prompt, .verify-box')
+    if (gates.some(e=>shown(e) && !e.closest(sel) && /登录|验证|扫码/.test(txt(e)))) return {status:'login'}
+  }
   let verified={}
   if(state.route){
     const route=state.route
@@ -42,35 +298,55 @@ function amuScan(job, state) {
       /作品已删除|作品不存在|笔记不存在|笔记暂时无法浏览|当前内容无法展示/.test(t) ? 'unavailable' : 'loading'}
   }
   const around = root.parentElement
-  const header = dy ? txt(around.querySelector('.comment-header-inner-container')) || txt(around).slice(0,45)
-                    : txt(root.querySelector('.total, .comments-title')) || txt(root).slice(0,45)
-  const m = header.replace(/[,，]/g,'').match(/(?:全部评论|评论|共)\s*[(（]?\s*(\d+)(?![\d.万千+])/)
-  const alt = (icon || (dy && document.querySelector('[data-e2e="feed-comment-icon"]')))?.textContent?.trim().replace(/,/g,'')
-  const total = m ? Number(m[1]) : /^\d+$/.test(alt || '') ? Number(alt) : null
-  const sel = dy ? '[data-e2e="comment-item"]' : '.comment-item'
   const nodes = all(root,sel).filter(shown)
-  const keys = new Map(), rows = [], counts = new Map()
-  const knownIds = new Set(state.known || [])
+  const header = dy ? txt(around.querySelector('.comment-header-inner-container')) || txt(around).slice(0,45)
+                    : txt(all(root,'.total, .comment-total, .comments-title').find(e=>shown(e) && !e.closest(sel) && /\d/.test(txt(e))))
+  const digits = header.replace(/[,，\s]/g,'')
+  const m = dy ? header.replace(/[,，]/g,'').match(/(?:全部评论|评论|共)\s*[(（]?\s*(\d+)(?![\d.万千+])/)
+               : digits.match(/^(?:共|全部)?(\d+)(?:条)?评论$/) || digits.match(/^(?:全部)?评论[（(:：]?(\d+)[）)]?$/)
+  const alt = (icon || (dy && document.querySelector('[data-e2e="feed-comment-icon"]')))?.textContent?.trim().replace(/,/g,'')
+  // Read state messages outside the rows. A visitor's comment can itself
+  // contain phrases like “暂无评论” or “请先登录” and is never a status.
+  const notices = node => {
+    if(node.nodeType===3)return node.nodeValue
+    if(node.nodeType!==1 || node.matches(sel) || !shown(node))return ''
+    return Array.from(node.childNodes,notices).join('')
+  }
+  const tail = (dy ? txt(root) : notices(root)).trim().slice(-120)
+  const empty = !nodes.length && (dy ? /暂时没有评论|暂无评论|还没有评论/.test(tail)
+    : /(?:暂时|暂时还|目前还|还)?没有评论|暂无评论|还没有人评论|快来抢沙发/.test(tail))
+  const total = m ? Number(m[1]) : /^\d+$/.test(alt || '') ? Number(alt) : empty && !dy ? 0 : null
+  if (!dy && /登录后可?查看更多评论|登录查看更多评论|登录后查看评论|登录后才能查看|请先登录|请完成验证/.test(tail))return {status:'login'}
+  if (!dy && !nodes.length && !empty && !total) return {status:'loading'}
+  const keys = new Map(), rows = []
   let invalid = 0
   function content(el) {
     if (!el) return ''
+    if (!dy) return visibleContent(el,'.tag,.author-tag,.author-label,.date,.interactions,.reply-container,.sub-comments')
     const copy = el.cloneNode(true)
     copy.querySelectorAll('button,script,style,[hidden],[aria-hidden="true"],.expand,.show-more').forEach(x=>x.remove())
     copy.querySelectorAll('img').forEach(x=>x.replaceWith(x.alt || '[图片]'))
     copy.querySelectorAll('br').forEach(x=>x.replaceWith('\n'))
     return copy.textContent.trim().replace(/\u200b/g,'').slice(0,12001)
   }
-  function at(el,s) { return all(el,s).find(x=>x.closest(sel)===el) }
+  function at(el,s) { return all(el,s).find(x=>x.closest(sel)===el && (dy || shown(x))) }
+  const replies = '.reply-container, .sub-comments, .comment-item-sub'
+  const thread = el => {
+    const section = el.closest('.parent-comment')
+    return section && all(section,sel).find(x=>shown(x) && !x.closest(replies))
+  }
   for (const el of nodes) {
     const info = at(el,dy ? '.comment-item-info-wrap' : '.author-wrapper, .author')
-    const author = info?.querySelector(dy ? 'a[href*="/user/"]' : 'a[href*="/user/profile/"], .name')
+    const author = dy ? info?.querySelector('a[href*="/user/"]') :
+      at(el,'.author-wrapper a[href*="/user/profile/"], .author a[href*="/user/profile/"], a.author, a.name') ||
+      at(el,'.author-wrapper .name, .author .name, .name, .author')
     const uid = author?.getAttribute('href')?.split('/user/').pop()?.replace(/^profile\//,'').split(/[/?#]/)[0] || ''
     const nativeId = (el.getAttribute('data-comment-id') || el.getAttribute('data-cid') ||
-      (dy && info.querySelector('[data-e2e="video-comment-more"] [id^="tooltip_"]')?.id.match(/^tooltip_(\d{15,24})$/)?.[1]) ||
+      (dy && info?.querySelector('[data-e2e="video-comment-more"] [id^="tooltip_"]')?.id.match(/^tooltip_(\d{15,24})$/)?.[1]) ||
       el.id.match(/^comment[-_](\w+)$/)?.[1] || '').slice(0,160)
     let parentNode = el.parentElement.closest(sel)
-    if (!dy && !parentNode && el.closest('.reply-container, .sub-comments')) {
-      parentNode = el.closest('.parent-comment')?.querySelector(sel)
+    if (!dy && !parentNode && el.closest(replies)) {
+      parentNode = thread(el)
       if (!parentNode || parentNode===el) {invalid++;continue}
     }
     if (parentNode && !keys.has(parentNode)) {invalid++;continue}
@@ -83,8 +359,8 @@ function amuScan(job, state) {
       rows.push({key,parent,uid,known:true})
       continue
     }
-    const name = (txt(author) || content(author)).replace(/\s+作者$/,'') || (author?.getAttribute('href')?'昵称未显示':'')
-    const cell = dy ? info?.nextElementSibling : at(el,'.content')
+    const name = (dy ? txt(author) || content(author) : content(at(el,'.author-wrapper .name, .author .name') || author)).replace(/\s+作者$/,'') || (author?.getAttribute('href')?'昵称未显示':'')
+    const cell = dy ? info?.nextElementSibling : at(el,'.content, .comment-content')
     const stats = at(el,dy ? '.comment-item-stats-container' : '.interactions, .info')
     if (!name || !cell || cell.contains(stats) || cell.matches('button,[role="button"]') ||
         (dy && (!stats || !cell.nextElementSibling || cell.nextElementSibling.contains(stats)))) {invalid++;continue}
@@ -92,29 +368,30 @@ function amuScan(job, state) {
     if (!body || body.length>12000) {invalid++;continue}
     // Relative timestamps and likes change between two runs. Keep only the
     // identity, content and occurrence within this thread in the fallback key.
-    const base = JSON.stringify([parent,uid||name,body])
-    const occurrence = (counts.get(base)||0)+1
-    counts.set(base,occurrence)
-    const key = nativeId ? 'id:'+nativeId : 'row:'+base+':'+occurrence
+    const key = rowKey(nativeId,parent,uid||name,body)
     keys.set(el,key)
     const date = dy ? cell.nextElementSibling : at(el,'.date')
-    const likes = txt(stats?.querySelector(dy?'p span':'.like-wrapper .count, .like .count'))
-    const mine = all(info,'span, .tag, div').some(e=>e!==author && !e.children.length && txt(e)==='作者' && !e.closest('.meTuPoyz')) || /\s+作者$/.test(txt(author))
-    rows.push({key,parent,name,uid,body,published:txt(date).split(/[·\n]/)[0],mine,likes:/^\d+$/.test(likes)?Number(likes):0})
+    const likes = dy ? txt(stats?.querySelector('p span')) : txt(at(el,'.like-wrapper .count, .like .count')).replace(/[,，]/g,'')
+    const mine = dy ? all(info,'span, .tag, div').some(e=>e!==author && !e.children.length && txt(e)==='作者' && !e.closest('.meTuPoyz')) || /\s+作者$/.test(txt(author))
+      : !!info && all(info,'.tag, .author-tag, .author-label, span').some(e=>shown(e) && e!==author && !e.matches('.name') && (!author?.contains(e) || e.matches('.tag,.author-tag,.author-label')) && txt(e)==='作者')
+    const published = txt(dy ? date : (date && find(date,'span:not(.location)')) || date).split(/[·\n]/)[0]
+    rows.push({key,parent,name,uid,body,published,mine,likes:/^\d+$/.test(likes)?Number(likes):0})
   }
-  const tail = txt(root).slice(-120)
   const ended = /(?:^|\n)(?:暂时没有更多|没有更多|到底了|暂时没有评论|暂无评论|还没有评论|[-—]\s*THE END\s*[-—])[^\n]{0,10}$/i.test(tail)
-  const title = document.title.replace(/\s*[-_]\s*(抖音|小红书).*$/,'').slice(0,140)
+    || (!dy && (empty || /(?:没有更多(?:评论|了)?|到底了|[-—\s]*THE END[-—\s]*)[~～。！!]*$/i.test(tail)))
+  const title = (!dy && txt(find(active||around,'#detail-title, .note-content .title, .note-title')) ||
+    document.title.replace(/\s*[-_]\s*(抖音|小红书).*$/,'')).slice(0,140)
   const selector = dy ? 'button.comment-reply-expand-btn, .replyContainer button, .replyContainer [role="button"]' :
-    '.show-more, .more-replies, .reply-container .expand, .list-container .more'
+    '.show-more, .more-replies, .reply-container .expand, .reply-container .more, .sub-comments .more, .list-container .more, .reply-container button, .reply-container [role="button"]'
   const label = e => txt(e).replace(/\s/g,'')
-  const expand = e => shown(e) && !e.closest('.content,.comment-item-info-wrap') &&
-    /^(?:展开|查看|加载|还有|更多).{0,16}(?:回复|条|更多)$/.test(label(e))
+  const expand = e => shown(e) && !e.closest('.content,.comment-item-info-wrap') && (dy || !e.closest('.comment-content')) &&
+    (dy ? /^(?:展开|查看|加载|还有|更多).{0,16}(?:回复|条|更多)$/
+        : /^(?:展开|查看|加载|还有|更多)(?:更多|剩余)?(?:[\d,，]+条?)?(?:回复|评论|更多|条)$/).test(label(e))
   // A thread can change from "展开…条回复" to "展开更多" several times.
   // Keep the stable parent key across button replacements and late arrivals.
   const groups = [], buttons = [], known = new Set()
   for(const button of all(root,selector).filter(expand)){
-    const parent = button.closest(sel) || (!dy && button.closest('.parent-comment')?.querySelector(sel))
+    const parent = button.closest(sel) || (!dy && thread(button))
     const key = keys.get(parent)
     if(!key){invalid++;continue}
     if(known.has(key))continue
@@ -124,9 +401,9 @@ function amuScan(job, state) {
   }
   const clash=state.route && m && /^\d+$/.test(alt||'') && Number(alt)!==total
   const result = {status:'reading',rows,total:clash?null:total,invalid,title,more:groups.length,groups,ended,
-                  empty:nodes.length===0 && /暂时没有评论|暂无评论|还没有评论/.test(tail),...verified}
-  if (find(document,'#douyin_login_comp_flat_panel, [id^="login-full-panel-"]') ||
-      /登录后可?查看更多评论|登录查看更多评论|登录后查看评论/.test(txt(around).slice(-120))) {
+                  empty,...verified}
+  if (dy && (find(document,'#douyin_login_comp_flat_panel, [id^="login-full-panel-"]') ||
+      /登录后可?查看更多评论|登录查看更多评论|登录后查看评论/.test(txt(around).slice(-120)))) {
     result.status='login'; return result
   }
   // The desktop WebView also understands the numeric part of this protocol.
@@ -153,6 +430,7 @@ function amuScan(job, state) {
     const hit = document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)
     if(!hit || !button.contains(hit) || !button.isConnected || !expand(button))return result
     const target = state.variant===1 ? (inner[0]||text) : state.variant===2 ? hit : text
+    if (!dy && target.closest('a[href], [type="submit"], [contenteditable="true"], form'))return result
     if (target.closest('button,[role=button]') && dy && target.closest('button,[role=button]')!==button) return result
     target.click()
     result.clicked = groups[i]
@@ -162,7 +440,7 @@ function amuScan(job, state) {
     let scroller = root
     while(scroller && !(scroller.scrollHeight>scroller.clientHeight+3 &&
            /auto|scroll|overlay/.test(getComputedStyle(scroller).overflowY))) scroller=scroller.parentElement
-    scroller ||= document.scrollingElement
+    scroller ||= document.scrollingElement || document.documentElement
     const before = scroller.scrollTop
     if (nodes.length) nodes.at(-1).scrollIntoView({block:'center',behavior:'instant'})
     else root.scrollIntoView({block:'start',behavior:'instant'})

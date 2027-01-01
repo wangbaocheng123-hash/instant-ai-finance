@@ -428,7 +428,7 @@ class Desk:
         run=run or secrets.token_hex(16)
         evidence=[]
         with db:
-            if official or source in ('抖音浏览器','小红书浏览器'):
+            if official or source in browser.WEB_SOURCES:
                 self.intake(run,source,defaults.get('account'),defaults.get('item'))
             else:self.intake(run,source)
             touched=set();sites=set()
@@ -439,7 +439,7 @@ class Desk:
                 name=x.get('name') or '未提供昵称'
                 account=defaults.get('account') or x.get('account') or '阿木爷爷'
                 title=x.get('title') or defaults.get('title') or ''
-                if official or source in ('抖音浏览器','小红书浏览器','示例'):
+                if official or source in browser.WEB_SOURCES or source=='示例':
                     url=safeurl(x.get('url') or defaults.get('url',''))
                     vid=defaults.get('item') or x.get('vid') or url or title
                 else:
@@ -686,7 +686,7 @@ class Desk:
             if platform!='all' and r['platform']!=platform:continue
             if r['work'] not in options:
                 options[r['work']]=dict(key=r['work'],platform=r['platform'],account=r['account'],
-                    vid=canonical_vid(r['platform'],r['vid']),title=r['title'] or r['vid'] or '未关联作品',scope=work_key(r))
+                    vid=canonical_vid(r['platform'],r['vid']),url=safeurl(r.get('url')),title=r['title'] or r['vid'] or '未关联作品',scope=work_key(r))
         current=next(iter(options),'')
         identified=False
         if platform=='dy':
@@ -702,6 +702,7 @@ class Desk:
         selected=current if work=='current' else work
         if selected!='all' and selected not in options:selected=''
         self.selection=dict(platform=platform,selected=selected,options=list(options.values()),
+            sites=[dict(id=k,**v) for k,v in browser.WEB_SITES.items()],
             current=current,identified=identified,other=any(r['platform']=='other' for r in self.cache))
         scoped=[r for r in self.cache if r['work'] in options and
                 (selected=='all' or selected==r['work']) and
