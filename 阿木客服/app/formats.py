@@ -36,7 +36,7 @@ def normal(row):
 # These capabilities drive the workbench, tab picker and browser permission list.
 WEB_SITES={
     'dy':dict(label='抖音',host='www.douyin.com',builtin=True,kind='作品',hint='使用视频或图文作品的完整网址。'),
-    'xhs':dict(label='小红书',host='www.xiaohongshu.com',builtin=True,kind='笔记',hint='先在浏览器中打开笔记，选择已打开的笔记或粘贴地址栏完整链接。'),
+    'xhs':dict(label='小红书',host='www.xiaohongshu.com',builtin=True,kind='笔记',hint='从创作后台获取最新发布的笔记，也可以选择其他笔记。'),
     'wxv':dict(label='视频号',host='channels.weixin.qq.com',builtin=False,kind='作品',hint='使用带 objectId 或 feedId 的网页作品详情。只有分享卡片、播放器或未显示评论区时，请改用导入。'),
     'bili':dict(label='哔哩哔哩',host='www.bilibili.com',builtin=False,kind='视频',hint='打开视频后使用地址栏的 BV 或 av 完整链接。若发生跳转，请用最终地址。'),
 }

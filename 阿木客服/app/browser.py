@@ -97,11 +97,12 @@ def prepare(desk):
         description='仅响应本机阿木客服发起的作品任务，读取网页评论和回复。', version=version(),
         permissions=['scripting'],
         host_permissions=origins(True)+['http://127.0.0.1/*'],
-        optional_host_permissions=origins(False),
+        optional_host_permissions=origins(False)+['https://'+CREATOR_HOST+'/*'],
         background={'service_worker':'worker.js'},
         content_scripts=[dict(matches=['http://127.0.0.1/amu-v1/*'], js=['launch.js'])])
     options=''.join('<button hidden id="'+key+'" data-host="'+site['host']+'">允许读取'+site['label']+' · '+site['host']+'</button>'
                     for key,site in WEB_SITES.items() if not site['builtin'])
+    options+='<button hidden id="creator" data-host="'+CREATOR_HOST+'">允许读取小红书创作后台的笔记列表</button>'
     (addon/'access.html').write_text('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>阿木客服 · 平台授权</title>'
         '<style>body{margin:14vh auto;max-width:580px;font:16px/1.8 "Microsoft YaHei";color:#18473d}'
         'button{margin:5px;padding:12px;border:0;border-radius:8px;background:#126653;color:white;cursor:pointer}</style>'
@@ -758,6 +759,140 @@ class LatestJob(Job):
         return name,verified
 
 
+CREATOR_HOST='creator.xiaohongshu.com'
+CREATOR_URL='https://'+CREATOR_HOST+'/new/note-manager'
+
+
+class CreatorJob(Job):
+    """One explicit click, one creator session and at most one verified note."""
+    def __init__(self,engine,mode):
+        super().__init__(dict(platform='xhs',item='creator',url=CREATOR_URL,canonical='',creator=True),engine)
+        self.mode=mode
+        self.notes=[]
+        self.pending=None
+        self.index=-1
+        self.bound=False
+        self.by_date=False
+
+    def state(self):
+        out=super().state()
+        out['noteIndex']=self.index
+        if self.index>=0:out['note']={k:self.notes[self.index][k] for k in ('title','item','published')}
+        if self.notes and self.index<0:out['delay']=1300
+        return out
+
+    def view(self):
+        picked=self.notes[self.index] if self.index>=0 else {}
+        return dict(super().view(),creator=True,mode=self.mode,bound=self.bound,byDate=self.by_date,
+                    published=picked.get('published',''),notes=self.notes if not self.finished and self.index<0 else [])
+
+    def choose(self,n):
+        self.index=n
+        self.title=self.notes[n]['title']
+        self.status='正在打开笔记'
+        self.reason=''
+        self.idle=0
+
+    def pick(self,slot):
+        if not self.finished and self.index<0 and self.status=='请选择笔记':
+            for i,n in enumerate(self.notes):
+                if n['slot']==slot:
+                    self.choose(i)
+                    return
+        raise ValueError('笔记列表已变化，请在当前列表重新选择。')
+
+    def catalog(self,p):
+        raw=p.get('notes')
+        if not isinstance(raw,list) or not 1<=len(raw)<=300:
+            return self.finish(PARTIAL,'未能核实笔记列表，请在后台打开「已发布」后重试。')
+        items=[]
+        for r in raw:
+            if not isinstance(r,dict):return self.finish(PARTIAL,'笔记列表格式异常。')
+            item,title,when=(r.get(k,'') for k in ('item','title','published'))
+            if (not all(isinstance(v,str) for v in (item,title,when)) or
+                (item and not re.fullmatch('[a-f0-9]{16,32}',item)) or not (item or title.strip()) or len(title)>300):
+                return self.finish(PARTIAL,'无法核实笔记编号或标题。')
+            try:
+                if not re.fullmatch(r'20\d\d-\d\d-\d\d \d\d:\d\d(?::\d\d)?',when):raise ValueError
+                datetime.fromisoformat(when)
+            except ValueError:when=''
+            items.append(dict(item=item,title=title,published=when))
+        snapshot=(items,p.get('canLatest') is True)
+        # A manual pick happens between polls. The next catalog packet must
+        # match the displayed list before the worker can act on the selection.
+        if self.index>=0:
+            if snapshot!=self.pending:
+                self.finish(PARTIAL,'已发布列表发生变化，请重新选择笔记。')
+            return
+        if snapshot!=self.pending:
+            self.pending=snapshot
+            self.notes=[]
+            self.status='正在核对已发布笔记'
+            self.reason=''
+            return
+        if not self.notes:
+            self.notes=[dict(r,slot=secrets.token_hex(10)) for r in items]
+        times=[r['published'] for r in items]
+        if self.mode=='latest' and snapshot[1] and all(times):
+            dates=[datetime.fromisoformat(t) for t in times]
+            n=dates.index(max(dates))
+            # A minute-only stamp may tie a more precise time in that minute.
+            if all(i==n or times[i][:16]!=times[n][:16] or
+                   (len(times[i])==len(times[n])==19 and dates[i]!=dates[n]) for i in range(len(times))):
+                self.by_date=True
+                self.choose(n)
+                return
+        self.status='请选择笔记'
+        self.reason=('不能唯一确认最新笔记，请从已发布列表中选择。' if self.mode=='latest'
+                     else '请选择要获取评论的笔记。可在后台翻页或滚动后再选。')
+
+    def accept(self,desk,p):
+        if self.finished:return
+        self.last=time.monotonic()
+        phase=p.get('status')
+        if phase in ('login','access','minimized','closed','error','unavailable','other','legacy','retry'):
+            if self.index<0:
+                self.notes=[]
+                self.pending=None
+            if phase=='legacy':
+                return self.finish(PARTIAL,'当前助手版本过旧。点「连接或更新助手」，在扩展管理页重新加载后再试。')
+            return super().accept(desk,p)
+        if self.paused_at is not None:
+            elapsed=self.last-self.paused_at
+            self.begun+=elapsed
+            self.turn.pending={k:(n,t+elapsed) for k,(n,t) in self.turn.pending.items()}
+            self.paused_at=None
+            self.reason=''
+        if self.bound:
+            if phase=='reading':
+                if p.get('item')!=self.spec['item']:return self.finish(PARTIAL,'笔记已切换，停止读取。')
+                p=dict(p,title=self.title or p.get('title',''))
+            return super().accept(desk,p)
+        if phase=='empty':return self.finish(PARTIAL,'当前登录账号没有可见的已发布笔记，请核对账号。')
+        if phase=='catalog':
+            self.idle=0
+            return self.catalog(p)
+        if phase in ('loading','opening'):
+            if self.index<0:self.notes,self.pending=[],None
+            self.idle+=1
+            self.status='正在打开笔记' if self.index>=0 else '正在打开小红书创作后台'
+            if self.idle>=45:self.finish(PARTIAL,'未识别到后台笔记，请核对登录和「已发布」列表，或选择已打开的笔记。')
+            return
+        if phase=='bound' and self.index>=0:
+            item=p.get('item')
+            expected=self.notes[self.index]
+            if (isinstance(item,str) and re.fullmatch('[a-f0-9]{16,32}',item) and
+                (expected['item']==item or (not expected['item'] and expected['title'] and p.get('title')==expected['title']))):
+                self.spec=work_url('https://www.xiaohongshu.com/explore/'+item)
+                self.item='xhs:'+item
+                self.index_existing(desk)
+                self.bound=True
+                self.status='已确认笔记，正在获取'
+                self.idle=0
+                return
+        self.finish(PARTIAL,'无法确认是所选笔记，已停止。请重新选择或直接在浏览器打开笔记。')
+
+
 class Bridge:
     """One ephemeral loopback endpoint per external work. No listener in built-in mode."""
     def __init__(self, job, secret):
@@ -811,10 +946,12 @@ class Bridge:
                                 return self.send_error(403)
                             used=True
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
-                                or (job.platform!='dy' and data.get('sites')!=1)):
+                                or (job.platform!='dy' and data.get('sites')!=1)
+                                or (isinstance(job,CreatorJob) and data.get('creator')!=1)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)
                         sites={k:WEB_SITES[k]['host'] for k in job.spec.get('selected',[job.platform])}
+                        if isinstance(job,CreatorJob):sites['creator']=CREATOR_HOST
                         info = json.dumps(dict(spec=job.spec, sites=sites, known=list(job.prior), session=session),ensure_ascii=True)
                         return self.reply(dict(info=info,proof=mac(nonce+':'+info)))
                     if not used or not hmac.compare_digest(session,self.headers.get('X-Amu','')):
@@ -906,7 +1043,18 @@ class Tasks:
             self.jobs.append(task)
             task.start(desk)
             return [j.view() for j in self.jobs]
-        if op=='web.start':
+        if op=='web.notes':
+            engine,mode=p.get('engine'),p.get('mode','latest')
+            if engine not in BROWSERS or mode not in ('latest','choose'):raise ValueError('请使用 Chrome 或 Edge 连接小红书后台。')
+            if any(j.platform=='xhs' and not j.finished for j in self.jobs):raise ValueError('小红书已有任务，请先完成或停止。')
+            if sum(not j.finished for j in self.jobs)>=30:raise ValueError('请等待已有任务完成。')
+            self.jobs=[j for j in self.jobs if not j.finished or j.platform not in ('tabs','xhs')]
+            self.jobs.append(CreatorJob(engine,mode))
+        elif op=='web.pick':
+            job=next((j for j in self.jobs if isinstance(j,CreatorJob) and j.key==p.get('key')),None)
+            if not job:raise ValueError('笔记列表已失效，请重新选择。')
+            job.pick(p.get('slot'))
+        elif op=='web.start':
             engine=p.get('engine')
             if engine not in ('builtin',*BROWSERS):
                 raise ValueError('请选择浏览器。')
@@ -915,6 +1063,8 @@ class Tasks:
                 raise ValueError('所选平台需要使用 Chrome 或 Edge 和浏览器助手。')
             if any(w['platform']=='dy' for w in works) and any(isinstance(j,LatestJob) and not j.finished for j in self.jobs):
                 raise ValueError('最新作品正在核对，请完成后再添加其他抖音作品。')
+            if any(w['platform']=='xhs' for w in works) and any(isinstance(j,CreatorJob) and not j.finished for j in self.jobs):
+                raise ValueError('小红书后台任务尚未结束，请先完成或停止。')
             existing={j.item for j in self.jobs if not j.finished}
             jobs=[Job(w,engine) for w in works]
             jobs=[j for j in jobs if j.item not in existing]

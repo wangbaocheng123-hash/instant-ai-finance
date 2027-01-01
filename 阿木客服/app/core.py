@@ -699,11 +699,20 @@ class Desk:
                         title=j.get('title') or j['item'],scope='')
             elif configured:
                 current=''
+        note_label=''
+        if platform=='xhs' and not self.demo:
+            job=next((j for j in reversed(self.web.jobs) if isinstance(j,browser.CreatorJob) and j.bound),None)
+            if job:
+                current=group_key('xhs','小红书网页',job.item)
+                note_label='最新笔记' if job.by_date else '所选笔记'
+                if current not in options:
+                    options[current]=dict(key=current,platform='xhs',account='小红书网页',vid=job.item,
+                        url=job.spec['canonical'],title=job.title or job.item,scope='')
         selected=current if work=='current' else work
         if selected!='all' and selected not in options:selected=''
         self.selection=dict(platform=platform,selected=selected,options=list(options.values()),
             sites=[dict(id=k,**v) for k,v in browser.WEB_SITES.items()],
-            current=current,identified=identified,other=any(r['platform']=='other' for r in self.cache))
+            current=current,identified=identified,noteLabel=note_label,other=any(r['platform']=='other' for r in self.cache))
         scoped=[r for r in self.cache if r['work'] in options and
                 (selected=='all' or selected==r['work']) and
                 (not p.get('video') or p['video']==r['vid'])]

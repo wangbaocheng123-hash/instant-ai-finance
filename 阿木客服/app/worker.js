@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:1,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -74,8 +74,12 @@ async function collect(url,tabId) {
   const sites=task.sites
   if(!sites||!Object.keys(sites).length)return
   if((await chrome.tabs.get(tabId)).url!==url)return post({status:'other'})
+  if(spec.creator && (spec.platform!=='xhs'||sites.creator!=='creator.xiaohongshu.com'||
+     !chrome.runtime.getManifest().optional_host_permissions?.includes('https://creator.xiaohongshu.com/*')))
+    return post({status:'legacy'})
   const launch=await requireSites(sites,tabId,url,post)
   if(!launch)return
+  if(spec.creator)return collectNotes(tabId,launch,post).catch(()=>post({status:'error'}))
   if (spec.platform==='tabs') {
     const patterns=Object.values(sites).map(h=>'https://'+h+'/*')
     const tabs=await chrome.tabs.query({url:patterns})
@@ -112,7 +116,10 @@ async function collect(url,tabId) {
   }
   if ((await chrome.tabs.get(tabId)).url!==launch)return post({status:'other'})
   await chrome.tabs.update(tabId,{url:target,muted:true})
-  let state={skip:-1,known:task.known||[]}
+  return readWork(tabId,launch,src.origin,platform,item,{skip:-1,known:task.known||[]},post)
+}
+
+async function readWork(tabId,launch,origin,platform,item,state,post,creator=false){
   for (;;) {
     await new Promise(ok=>setTimeout(ok,state.delay || 450))
     let data
@@ -122,7 +129,9 @@ async function collect(url,tabId) {
       if(win.state==='minimized') data={status:'minimized'}
       else if(tab.status==='loading' || tab.url===launch) data={status:'loading'}
       else if(!tab.url)data={status:'login'}
-      else if(new URL(tab.url).origin!==src.origin)data={status:'other'}
+      else if(new URL(tab.url).origin!==origin)data={status:'other'}
+      else if(creator&&tabLink('xhs',new URL(tab.url))!==origin+'/explore/'+item)
+        data={status:/^\/(?:login|verify|captcha)(?:\/|$)/.test(new URL(tab.url).pathname)?'login':'other'}
       else {
         const [reply]=await chrome.scripting.executeScript({target:{tabId},func:amuScan,args:[{item,platform},state]})
         data=reply.result || {status:'error'}
@@ -132,10 +141,255 @@ async function collect(url,tabId) {
       catch { data={status:'closed'} }
     }
     data.reader=2
+    if(creator)data.item=item
     state=await post(data)
     if(state.done) break
   }
 }
+
+// A creator page may use a clickable cover without exposing a note URL.
+// Never read comments from such a page until the public title also matches.
+function amuNoteTitle(title){
+  const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'
+  const shown=s=>Array.from(document.querySelectorAll(s)).filter(visible)
+  if(shown('.login-container,.login-mask,.login-modal,#captcha_container,iframe[src*="captcha"]').length)return 'login'
+  const titles=shown('#detail-title,.note-content .title,.note-title')
+  if(!titles.length)return 'loading'
+  return titles.length===1&&titles[0].innerText.replace(/\s+/g,' ').trim()===title?'bound':'uncertain'
+}
+
+async function collectNotes(tabId,launch,post){
+  const manager='https://creator.xiaohongshu.com/new/note-manager'
+  const pause=ms=>new Promise(ok=>setTimeout(ok,ms))
+  const execute=async(id,func,...args)=>(await chrome.scripting.executeScript({target:{tabId:id},func,args}))[0]?.result
+  const here=async id=>{try{return await chrome.tabs.get(id)}catch{return null}}
+  const quit=status=>post({status})
+  let chosen,reader=tabId,delay=400,previous=null
+  if((await here(tabId))?.url!==launch)return quit('other')
+  await chrome.tabs.update(tabId,{url:manager,muted:true})
+  while(!chosen){
+    await pause(delay)
+    const tab=await here(tabId)
+    if(!tab)return quit('closed')
+    let result
+    if((await chrome.windows.get(tab.windowId)).state==='minimized')result={status:'minimized'}
+    else if(tab.status==='loading'||tab.url===launch)result={status:'loading'}
+    else if(!tab.url)result={status:'login'}
+    else if(new URL(tab.url).origin!=='https://creator.xiaohongshu.com')return quit('other')
+    else result=await execute(tabId,amuNotes,{})
+    if(result?.status!=='catalog'){
+      previous=null
+      const ack=await post({status:result?.status||'error'})
+      if(ack.done)return
+      delay=ack.delay||650
+      continue
+    }
+    const notes=result.notes.map(({item,title,published})=>({item,title,published}))
+    const fingerprint=JSON.stringify([notes,result.canLatest])
+    const ack=await post({status:'catalog',notes,canLatest:result.canLatest})
+    if(ack.done)return
+    delay=ack.delay||450
+    if(!(ack.noteIndex>=0)){previous=fingerprint;continue}
+    chosen=result.notes[ack.noteIndex]
+    if(!chosen||previous!==fingerprint||
+       (ack.note&&['item','title','published'].some(k=>ack.note[k]!==chosen[k])))return quit('uncertain')
+    if((await here(tabId))?.url!==tab.url)return quit('other')
+    if(chosen.url||chosen.item){
+      const canonical='https://www.xiaohongshu.com/explore/'+chosen.item
+      const href=new URL(chosen.url||canonical)
+      if(href.origin!=='https://www.xiaohongshu.com'||tabLink('xhs',href)!==canonical)return quit('uncertain')
+      const target=new URL(canonical)
+      for(const field of ['xsec_token','xsec_source'])if(href.searchParams.has(field))target.searchParams.set(field,href.searchParams.get(field))
+      await chrome.tabs.update(tabId,{url:target.href,muted:true})
+    }else{
+      const children=async()=>(await chrome.tabs.query({windowId:tab.windowId,url:['https://www.xiaohongshu.com/*']}))
+        .filter(t=>t.openerTabId===tabId&&t.url)
+      const prior=new Set((await children()).map(t=>t.id))
+      const opened=await execute(tabId,amuNotes,{open:chosen,notes})
+      if(opened?.status!=='opening')return quit('uncertain')
+      for(let i=0;i<20;i++){
+        await pause(400)
+        const current=await here(tabId)
+        if(!current)return quit('closed')
+        const fresh=(await children()).filter(t=>!prior.has(t.id))
+        if(fresh.length>1||fresh.length&&current.url!==tab.url)return quit('other')
+        if(fresh.length){reader=fresh[0].id;break}
+        if(current.url!==tab.url)break
+        if((await post({status:'opening'})).done)return
+        if(i===19)return quit('uncertain')
+      }
+    }
+  }
+  for(;;){
+    await pause(480)
+    const tab=await here(reader)
+    if(!tab)return quit('closed')
+    let status='opening'
+    if((await chrome.windows.get(tab.windowId)).state==='minimized')status='minimized'
+    else if(!tab.url)status='login'
+    else if(tab.status!=='loading'&&!tab.url.startsWith(manager)){
+      const page=new URL(tab.url)
+      if(page.origin!=='https://www.xiaohongshu.com')return quit('other')
+      const link=tabLink('xhs',page)
+      if(!link && /^\/(?:login|verify|captcha)(?:\/|$)/.test(page.pathname))status='login'
+      else{
+        if(!link)return quit('uncertain')
+        const item=link.split('/').pop()
+        if(chosen.item&&item!==chosen.item)return quit('other')
+        status=chosen.item?'bound':await execute(reader,amuNoteTitle,chosen.title)
+        if(status==='bound'){
+          const ack=await post({status:'bound',item,title:chosen.title})
+          if(ack.done)return
+          return readWork(reader,'',page.origin,'xhs',item,ack,post,true)
+        }
+      }
+    }
+    if((await post({status})).done)return
+  }
+}
+
+// The creator dashboard is used only to identify visibly published works.
+// No client stores or API responses. Inspect presentation and navigation targets.
+function amuNotes(state={}) {
+  const page=new URL(location.href)
+  const stop=status=>({status})
+  if(page.origin!=='https://creator.xiaohongshu.com'||page.username||page.password)return stop('other')
+  const visible=e=>{
+    if(!e?.getClientRects().length||e.closest('[hidden],[aria-hidden="true"]'))return false
+    const css=getComputedStyle(e)
+    return css.visibility!=='hidden'&&css.display!=='none'&&css.opacity!=='0'
+  }
+  const all=(p,s)=>Array.from(p.querySelectorAll(s)).filter(visible)
+  const find=(p,s)=>all(p,s)[0]
+  const text=e=>(e?.innerText||'').replace(/\s+/g,' ').trim()
+  const compact=e=>text(e).replace(/\s/g,'')
+  if(/\/(?:login|verify|captcha)(?:\/|$)/.test(page.pathname)||
+     find(document,'.login-container,.login-modal,.login-mask,#captcha_container,.captcha-container,.verify-mask,iframe[src*="captcha"]')||
+     all(document,'[role="dialog"],.login-panel,.verify-box,.login-box').some(e=>/登录|扫码|验证|安全检查/.test(text(e))))return stop('login')
+  if(!/^\/new\/note-manager\/?$/.test(page.pathname))return stop('other')
+  const unsafe='button,[role="button"],input,form,textarea,[contenteditable="true"],.actions,.operation,.operations,.edit,.delete,.manage,[disabled],[aria-disabled="true"]'
+  const dangerous=/编辑|修改|发布|删除|下架|设为|置顶|管理|更多操作|推广|草稿|定时|撤回/
+  const ready=e=>{
+    if(!visible(e)||!e.isConnected)return false
+    e.scrollIntoView({block:'center',behavior:'instant'})
+    const r=e.getBoundingClientRect()
+    const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
+    return hit&&e.contains(hit)&&!hit.closest('input,form,textarea,[disabled],[aria-disabled="true"]')
+  }
+  const tabs=all(document,'[role="tab"],.tab-list .tab-item,.tab-list .tab-item--active,.tabs .tab-item,.tab-list .tab')
+  const active=e=>e.matches('[aria-selected="true"],.active,.is-active,.selected,.tab-item--active,.tab-active,.tab-selected')
+  const released=/^已发布(?:[（(]?(\d+)[）)]?)?$/
+  const publishedTabs=tabs.filter(e=>released.test(compact(e)))
+  if(!publishedTabs.length){
+    const hint=text(document.body).slice(0,300)
+    return stop(/扫码登录|请先登录|请完成验证|安全验证|手机号登录/.test(hint)?'login':state.open?'uncertain':'loading')
+  }
+  if(publishedTabs.length!==1)return stop('uncertain')
+  const tab=publishedTabs[0]
+  if(!active(tab)){
+    if(state.open||tab.closest('a,form,[disabled],[aria-disabled="true"]')||tab.querySelector('a,input,button,[role="button"]'))return stop('uncertain')
+    if(ready(tab))tab.click()
+    return stop('loading')
+  }
+  const area=tab.closest('[role="tablist"],.tab-list,.tabs')
+  if(area&&tabs.some(e=>e!==tab&&area.contains(e)&&active(e)))return stop('loading')
+  if(find(document,'[aria-busy="true"],.loading-mask,.note-loading,.skeleton'))return stop('loading')
+  const panelId=tab.getAttribute('aria-controls')
+  const panel=panelId?document.getElementById(panelId):document
+  if(!panel||panelId&&!visible(panel))return stop('loading')
+  const candidates=all(panel,'.note-item,.note-card,.note-list-item,.note-list .item,.note-list .note,.note-list > li,.note-manager-item,[data-note-id]')
+  const cards=candidates.filter(e=>!candidates.some(p=>p!==e&&p.contains(e)))
+  const count=Number(compact(tab).match(released)[1])
+  if(!cards.length){
+    if(state.open)return stop('uncertain')
+    return stop(count===0||all(panel,'.empty,.empty-state,.empty-container,.no-data,.empty-text').some(e=>/暂无|还没有|没有笔记|无内容/.test(text(e)))?'empty':'loading')
+  }
+  const date=value=>{
+    const times=[...value.matchAll(/\b(20\d\d)[-/.年](\d{1,2})[-/.月](\d{1,2})日?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])/g)]
+    if(times.length!==1)return ''
+    const [,y,m,d,h,i,s]=times[0], stamp=new Date(Date.UTC(+y,m-1,+d,+h,+i,+(s||0)))
+    const out=y+'-'+m.padStart(2,'0')+'-'+d.padStart(2,'0')+' '+h.padStart(2,'0')+':'+i+(s?':'+s:'')
+    return stamp.toISOString().replace('T',' ').startsWith(out)?out:''
+  }
+  const rows=[]
+  for(const card of cards){
+    const titleNode=find(card,'.note-title,.title,.note-item-title,.note-name,[data-role="note-title"]')
+    const title=text(titleNode)
+    const badges=all(card,'.status,.note-status,.state,.tag,.badge,.publish-status,.note-tag,.pin,.top,.top-tag,.visibility,.note-state,[class*="status"]')
+      .filter(e=>!titleNode?.contains(e)&&!e.closest(unsafe)).map(compact)
+    for(const e of all(card,'span,div')){
+      if(!e.children.length&&!titleNode?.contains(e)&&!e.closest(unsafe)&&
+        /^(?:已置顶|置顶|审核中|审核未通过|未通过|未发布|待审核|草稿|定时发布|待发布|发布中|仅自己可见|仅我可见|私密|不可见|已下架)$/.test(compact(e)))badges.push(compact(e))
+    }
+    if(badges.some(t=>/审核中|审核未通过|未通过|审核失败|待审核|未发布|草稿|定时|预约|待发布|发布中|发布失败|仅自己|仅我|私密|不可见|好友可见|已删除|已下架|已隐藏|违规/.test(t)))continue
+    const clock=find(card,'.publish-time,.published-at,.publish-date,.time,.note-time,.date,time,.note-date,.note-item-time')
+    const published=date(text(clock)||text(card).replace(title,''))
+    const pinned=badges.some(b=>/^(?:已)?置顶$/.test(b))
+    const ids=new Set()
+    for(const el of [card,...all(card,'[data-note-id]')]){
+      const id=el.dataset.noteId
+      if(/^[a-f0-9]{16,32}$/i.test(id||''))ids.add(id.toLowerCase())
+    }
+    let url=''
+    for(const anchor of all(card,'a[href]')){
+      let u
+      try{u=new URL(anchor.href,page.href)}catch{continue}
+      if(u.origin!=='https://www.xiaohongshu.com'||u.username||u.password)continue
+      const id=u.pathname.match(/^\/(?:explore|discovery\/item|search_result|user\/profile\/[\w-]{1,100})\/([a-f0-9]{16,32})\/?$/i)?.[1]?.toLowerCase()
+      if(!id)continue
+      ids.add(id)
+      const clean=new URL('/explore/'+id,u.origin)
+      for(const k of ['xsec_token','xsec_source'])if(u.searchParams.get(k))clean.searchParams.set(k,u.searchParams.get(k))
+      if(!url||clean.searchParams.has('xsec_token'))url=clean.href
+    }
+    if(ids.size>1||!title||(!ids.size&&!published))continue
+    rows.push({card,titleNode,pinned,note:{title,published,item:[...ids][0]||'',url}})
+  }
+  if(!rows.length)return stop('uncertain')
+  const notes=rows.map(r=>r.note)
+  if(state.open){
+    const same=(a,b)=>a&&a.title===b.title&&a.published===b.published&&(a.item||'')===b.item
+    if(!Array.isArray(state.notes)||state.notes.length!==notes.length||!notes.every((n,i)=>same(state.notes[i],n)))return stop('uncertain')
+    const match=rows.filter(r=>same(state.open,r.note))
+    if(rows.length!==cards.length||match.length!==1||!state.open.published||state.open.url||match[0].note.url)return stop('uncertain')
+    const {card,titleNode}=match[0]
+    for(const target of [titleNode,find(card,'.cover,.note-cover,.note-image,.cover-img,.note-item-cover')]){
+      if(!target||target.closest('a,'+unsafe)||target.querySelector('a,'+unsafe)||dangerous.test(text(target)))continue
+      let safe=true
+      for(let node=target;node&&node!==card.parentElement;node=node.parentElement){
+        const classes=node===card?Array.from(node.classList).filter(c=>c!=='note-manager-item').join(' '):node.className
+        if(/edit|delete|manage|action|operation|publish(?!ed)/i.test(classes)||dangerous.test((node.getAttribute('aria-label')||'')+(node.getAttribute('title')||'')))safe=false
+      }
+      if(safe&&ready(target)){
+        target.click()
+        return stop('opening')
+      }
+    }
+    return stop('uncertain')
+  }
+  const filters=all(document,'input,select,.filter-item.active,.filter-selected,.filter .selected,.filter .active,.filter-tag,.selected-filter')
+  const filtered=filters.some(e=>!cards.some(c=>c.contains(e))&&
+    (e.matches('input,select')?e.value.trim()&&!['all','全部'].includes(e.value)&&(!/^(checkbox|radio)$/.test(e.type)||e.checked):!/^全部(?:类型|笔记|时间)?$/.test(text(e))))
+  const pagers=all(document,'.pagination,.ant-pagination,.pagination-wrapper,[class*="pagination-container"]')
+  const current=all(document,'.pagination .active,.pagination .is-active,.pagination-item-active,[aria-current="page"],.ant-pagination-item-active,.page-current,.current-page')
+  const first=current.every(e=>compact(e)==='1')&&(!pagers.length||current.length>0)&&
+    [...page.searchParams].every(([k,v])=>/^(page|pageNo|pageNum|pageIndex)$/.test(k)&&v==='1')&&!page.hash
+  const sorts=all(document,'.sort,.sort-item.active,.sort-selected,.sort-label,.sort-type,.order,.order-by,[aria-sort]').map(e=>compact(e)+(e.getAttribute('aria-sort')||''))
+  const newest=sorts.some(s=>/最新发布|发布时间(?:倒序|降序|从新到旧|↓|descending)|按时间倒序/.test(s))
+  const unknownSort=sorts.some(s=>!/^(?:按?发布时间|默认排序|最新发布|时间排序|按时间倒序)(?:倒序|降序|从新到旧|↓|descending)?$/.test(s))
+  const ordinary=rows.filter(r=>!r.pinned)
+  const ordered=ordinary.every((r,i)=>!i||ordinary[i-1].note.published>=r.note.published)
+  const times=notes.map(n=>n.published).sort().reverse()
+  const precision=times[1]?Math.min(times[0].length,times[1].length):0
+  const unique=times.length===1||times[0].slice(0,precision)!==times[1].slice(0,precision)
+  // Published defaults to newest first. A complete list, an explicit descending
+  // control or two ordinary dated rows are needed to check that assumption.
+  const evidence=count===notes.length||ordinary.length>=2||newest&&ordinary.length>0
+  const canLatest=first&&!filtered&&!unknownSort&&ordered&&unique&&rows.length===cards.length&&
+    notes.every(n=>n.published)&&evidence
+  return {status:'catalog',notes,canLatest}
+}
+// END_AMU_NOTES
 
 // Executed only on the dedicated Douyin task tab. No page state, network
 // endpoints or other tabs are used to decide which work belongs to the owner.

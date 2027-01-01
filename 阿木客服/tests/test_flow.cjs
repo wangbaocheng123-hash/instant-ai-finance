@@ -11,7 +11,7 @@ const proc=spawn('python',['-B','-X','utf8','app/core.py'],{cwd:root,stdio:['pip
 const done=new Promise(resolve=>proc.once('exit',resolve))
 const page=new JSDOM(fs.readFileSync(path.join(source,'index.html'),'utf8'),{runScripts:'outside-only'})
 const w=page.window,doc=w.document
-const clip=[],ops=[]
+const clip=[],ops=[],requests=[]
 let deliver
 w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
 w.HTMLDialogElement.prototype.close=function(){this.open=false}
@@ -27,6 +27,14 @@ w.chrome={webview:{
  addEventListener:(type,fn)=>{deliver=fn},
  postMessage:packet=>{
   ops.push(packet.op)
+  if(packet.op==='web.notes'||packet.op==='web.pick'){
+   requests.push(packet)
+   const choose=packet.p.mode==='choose'
+   const sample={creator:true,item:'xhs:creator',key:'session',title:'',main:0,replies:0,finished:!choose,
+    status:choose?'请选择笔记':'需核对',reason:choose?'请选择':'请在扩展管理页重新加载后再试。',
+    notes:choose?[{slot:'slotA',title:'榫卯 <演示>',published:'2026-12-30 12:20'}]:[]}
+   return deliver({data:{id:packet.id,value:[sample]}})
+  }
   if(packet.op==='kb.folder')return deliver({data:{id:packet.id,value:'fixture'}})
   if(packet.op.startsWith('daily.'))return deliver({data:{id:packet.id,value:{available:false,pending:false}}})
   assert(!['send','open','sync','latest.manual','web.start','check','upgrade'].includes(packet.op))
@@ -99,8 +107,14 @@ async function run(){
   await act('site',site)
   await act('web')
   const checked=Array.from(doc.querySelectorAll('#sources input:checked'),c=>c.value)
-  assert.deepEqual(checked,site==='all'?['dy','xhs','wxv','bili']:[site])
-  assert.equal(doc.querySelector('#engine option[value=builtin]').disabled,site!=='xhs')
+  if(site==='xhs'){
+   assert.ok(doc.querySelector('#notePanel [data-act=noteLatest]'))
+   assert.equal(doc.querySelector('#noteLinks').open,false)
+   assert.deepEqual(Array.from(doc.querySelectorAll('#engine option'),e=>e.value),['chrome','edge'])
+  }else{
+   assert.deepEqual(checked,site==='all'?['dy','xhs','wxv','bili']:[site])
+   assert.equal(doc.querySelector('#engine option[value=builtin]').disabled,true)
+  }
   assert.ok(doc.querySelector('[data-act=webTabs]'))
   if(site==='all'){
    for(const el of doc.querySelectorAll('#sources input'))if(['bili','wxv'].includes(el.value))el.click()
@@ -135,7 +149,23 @@ async function run(){
  assert.equal(doc.querySelector('#detail').textContent,'')
  await act('site','xhs')
  await act('web')
- assert.deepEqual(Array.from(doc.querySelectorAll('#sources input'),e=>e.value),['xhs'])
+ assert.equal(requests.length,0)
+ assert.equal(doc.querySelector('#webLinks').value,'')
+ await act('close')
+ await act('noteLatest')
+ assert.equal(requests.at(-1).op,'web.notes')
+ assert.equal(requests.at(-1).p.mode,'latest')
+ assert.ok(!requests.at(-1).p.text&&!doc.querySelector('#noteLinks').open)
+ assert.ok(doc.querySelector('#webJobs').textContent.includes('重新加载'))
+ assert.ok(!doc.querySelector('#webJobs').textContent.includes('1 到 30'))
+ await act('noteList')
+ assert.equal(requests.at(-1).p.mode,'choose')
+ const pick=doc.querySelector('.noteOptions button')
+ assert.ok(pick.textContent.includes('榫卯 <演示>'))
+ assert.equal(pick.dataset.arg,'slotA')
+ await act('notePick',pick.dataset.arg)
+ assert.equal(requests.at(-1).op,'web.pick')
+ assert.equal(requests.at(-1).p.key,'session')
  await act('close')
  await act('site','dy')
  await act('lane','done')

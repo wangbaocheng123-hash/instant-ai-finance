@@ -100,6 +100,12 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 .job{padding:14px 0 9px;border-top:1px solid var(--line)}#webJobs:not(:empty),#webSetup:not(:empty){margin-top:17px}#webBar{font-size:13px;background:#ffedc4;padding:5px 27px;color:#64420e}
 #sources label{display:flex;align-items:center;gap:6px;border:1px solid var(--line);padding:7px 13px;border-radius:8px;cursor:pointer}
 #sources label:has(:checked){background:#eef7f3;border-color:#b7d6c8;color:var(--teal)}#sources input{accent-color:var(--teal);margin:0}
+#notePanel{padding:16px 18px;border-radius:12px;background:#f0f7f4;border:1px solid #d2e6de}
+#notePanel p{margin:6px 0 14px;line-height:1.7}#noteTools{margin:10px 0 6px}
+#noteLinks{margin-top:10px;padding:12px 0;border-top:1px solid var(--line)}
+#noteLinks textarea{margin:10px 0}#noteLinks summary{cursor:pointer;color:var(--teal)}
+.noteOptions{max-height:300px;overflow:auto}.noteOptions button{display:flex;align-items:center;gap:8px}
+.noteOptions .clip{flex:1;min-width:0;font-weight:600}.noteOptions small{white-space:nowrap}
 #webBtn{padding:9px 13px}#webTip{margin:10px 0 16px;line-height:1.65}#webTip .row{margin:7px 0}#webSetup{overflow-wrap:anywhere}
 #book{min-height:0;flex:1}
 #bookHead h1{white-space:nowrap}#bookHead .search{max-width:440px;min-width:0}#bookHead input{min-width:0;width:100%}#bookHead button{white-space:nowrap}#bookTools,#bookSummary{padding:0 27px 15px;gap:9px}
@@ -376,7 +382,7 @@ function drawScope(){
  const current=list.options.find(w=>w.key===list.current)
  const workName=x=>(x.title||x.vid)+' · '+x.account+(x.vid&&!x.vid.includes(':~')?' · '+x.vid:'')
  const entries=platform==='all'?[['all','全部平台的'+name]]:
-  [['current',(list.identified?'最新作品':current?'最近入库':'当前作品')+(current?' · '+workName(current):' · 尚未确认')],['all','全部作品 · '+platforms[platform]],
+  [['current',(list.noteLabel||(list.identified?'最新作品':current?'最近入库':'当前作品'))+(current?' · '+workName(current):' · 尚未确认')],['all','全部作品 · '+platforms[platform]],
     ...list.options.filter(w=>w.key!==list.current||w.key===work).map(w=>[w.key,workName(w)])]
  $('video').innerHTML=opts(entries)
  $('video').value=work
@@ -420,15 +426,19 @@ function workspaceBanner(){
  const hint=all?'勾选多个平台，按作品链接分批获取。选中评论后进入对应平台处理。':
   cfg?.hint||'可导入该平台的评论文件。'
  const jobs=tasks.filter(j=>!j.latest&&j.item.startsWith(platform+':'))
- const report=jobs.find(j=>j.item===active?.vid)||(!active&&jobs.find(j=>!j.finished))||(!active&&jobs.at(-1))
+ const creator=jobs.find(j=>j.creator&&(!j.finished||!j.bound))
+ const report=creator||jobs.find(j=>j.item===active?.vid)||(!active&&jobs.find(j=>!j.finished))||(!active&&jobs.at(-1))
  const button=all?'多平台获取':active?.url?'获取当前'+cfg?.kind+'评论':'获取'+cfg?.kind+'评论'
- const commands=(manualOnly()?'':btn(active?.url?'webCurrent':'web',icon('down')+button,'primary'))+
+ const commands=platform==='xhs'?((jobs.some(j=>!j.finished)?btn('web','查看进度','primary'):
+  btn('noteLatest',icon('down')+'获取最新笔记评论','primary'))+
+  (jobs.some(j=>!j.finished)?'':btn('noteList','选择其他笔记','link'))):
+  (manualOnly()?'':btn(active?.url?'webCurrent':'web',icon('down')+button,'primary'))+
   (platform==='dy'?btn('showCurrent','返回最新作品','link'):active?.url?btn('web','选择其他作品','link'):'')
  if($('latestActions').dataset.layout!==commands){
   $('latestActions').innerHTML=commands;$('latestActions').dataset.layout=commands
  }
  const summary='<div class="row wrap"><strong>'+label+'</strong><span class="clip">'+esc(title)+'</span><small>共 '+list.all+' 条</small></div>'+
-   (report?'<div class="row wrap">'+latestStatus(report)+'<small>'+esc(report.title||report.item)+'　'+esc(report.startedAt||'')+'</small></div>'+
+   (report?'<div class="row wrap">'+latestStatus(report)+'<small>'+esc(report.title||(report.creator?'已发布笔记':report.item))+'　'+esc(report.startedAt||'')+'</small></div>'+
    '<div class="row wrap latestNums">'+latestNums(report)+'</div>':'')+
    '<div class="'+(report?.reason&&report.status!=='数量相符'?'latestReason':'small')+'">'+esc(report?.reason||hint)+'</div>'
  if($('latestSummary').innerHTML!==summary)$('latestSummary').innerHTML=summary
@@ -534,7 +544,7 @@ function empty(){
  const noItems=list.all>0,missing=platform==='dy'&&work==='current'&&!list.selected&&list.options.length>0
  const message=noItems?'没有符合条件的评论':missing?'尚未确定当前作品':'当前范围暂无评论'
  const hint=noItems?'请调整关键词或筛选条件。':manualOnly()?'可导入文件、粘贴文本或使用截图识别。':missing?'请先获取最新作品，或从上方选择已有作品。':'选择已打开的作品，或用完整链接获取评论。'
- $('blank').innerHTML='<div>'+art+'<h2>'+message+'</h2><p>'+hint+'</p><div class="row">'+(noItems?btn('reset','清除筛选','primary'):(manualOnly()?'':btn('web','浏览器获取'))+btn('import','导入评论','primary'))+'</div></div>'
+ $('blank').innerHTML='<div>'+art+'<h2>'+message+'</h2><p>'+hint+'</p><div class="row">'+(noItems?btn('reset','清除筛选','primary'):(platform==='xhs'?btn('noteLatest','获取最新笔记评论','primary'):manualOnly()?'':btn('web','浏览器获取'))+btn('import','导入评论',platform==='xhs'?'':'primary'))+'</div></div>'
 }
 async function flush(){
  if(!current||!$('draft'))return
@@ -723,16 +733,60 @@ function latestOptions(){
  $('latestEngine').value=x.engine
 }
 
+function noteDialog(currentOnly=false){
+ const currentNote=activeWork()
+ if(currentOnly&&currentNote?.url)webDraft=currentNote.url
+ chosen=['xhs']
+ if(!['chrome','edge'].includes(engine))engine=latestInfo?.engine==='edge'?'edge':'chrome'
+ tabId='web'
+ modal('小红书 · 获取评论',
+  '<div id="notePanel"><div class="row spread"><strong>我的已发布笔记</strong>'+
+  '<select id="engine" aria-label="选择浏览器"><option value="chrome">Chrome</option><option value="edge">Edge</option></select></div>'+
+  '<p class="small">打开所选浏览器的小红书创作后台，按发布时间查找最新笔记。首次使用请按提示授权。</p>'+
+  '<div class="row wrap">'+btn('noteLatest',icon('down')+'获取最新笔记评论','primary')+btn('noteList','选择其他笔记')+'</div></div>'+
+  '<div id="webJobs" aria-live="polite"></div>'+
+  '<div class="row wrap" id="noteTools">'+btn('webSetup','连接或更新助手','link')+btn('webTabs','选择已打开的笔记','link')+
+  (currentNote?.url?btn('noteCurrent','获取当前所选笔记','link',currentNote.url):'')+'</div>'+
+  '<div id="webSetup" class="small"></div>'+
+  '<details id="noteLinks"'+(webDraft?' open':'')+'><summary>其他方式 · 按链接获取</summary>'+
+  '<textarea id="webLinks" rows="2" spellcheck="false" autocomplete="off" placeholder="每行一条完整笔记网址" aria-label="可选的笔记链接">'+esc(webDraft)+'</textarea>'+
+  '<div class="row spread"><small>也可在这里使用内置浏览器</small>'+btn('noteBuiltin','内置浏览器获取','link')+btn('webStart','按链接获取')+'</div></details>')
+ $('engine').value=engine
+ $('engine').onchange=()=>{engine=$('engine').value;$('webSetup').textContent='';showJobs()}
+ $('webLinks').oninput=()=>{webDraft=$('webLinks').value}
+ showJobs()
+}
+async function requestNotes(mode){
+ if(platform!=='xhs'||list.demo||!inComments())return
+ if(!$('notePanel'))noteDialog()
+ if(tasks.some(j=>!j.finished&&j.item.startsWith('xhs:')))return
+ await flush()
+ $('notice').textContent=''
+ tasks=await call('web.notes',{engine,mode})
+ showJobs();webSchedule()
+}
+function notePicker(j){
+ const notes=j.notes||[]
+ return '<article class="job"><div class="row spread"><b>'+esc(j.title||j.status)+'</b>'+
+   (j.finished?latestStatus(j):btn('webStop','停止','link',j.key))+'</div>'+
+   (j.reason?'<p class="'+(j.finished?'jobAlert':'small')+'">'+esc(j.reason)+'</p>':'')+
+   (notes.length?'<div class="noteOptions">'+notes.map(n=>btn('notePick','<span class="clip">'+esc(n.title||n.item)+'</span><small>'+esc(n.published||'时间未显示')+'</small>'+icon('chevron'),'block',n.slot)).join('')+'</div>':'')+'</article>'
+}
 function showJobs(){
  drawLatest()
  const visible=tasks.filter(j=>platform==='all'||(j.item==='tabs:list'?j.selected?.includes(platform):j.item.startsWith(platform+':')))
  const other=visible.filter(j=>!j.latest&&(j.item==='tabs:list'?!j.finished:work==='all'||!activeWork()||activeWork().vid===j.item||!j.finished||j.status==='需核对')),live=other.filter(j=>!j.finished), count=other.reduce((n,j)=>n+j.main+j.replies,0)
  const bar=$('webBar')
  show('webBar',other.length>0 && !list.demo)
- const text=live.length?live.every(j=>j.item==='tabs:list')?'正在连接浏览器':live.some(j=>j.retry)?'仍有回复等待展开':live.some(j=>j.status==='浏览器已最小化')?'请恢复浏览器窗口':live.some(j=>j.status.includes('登录'))?'等待网页登录':live.some(j=>j.status==='等待平台授权')?'等待平台授权':'正在获取 '+live.length+' 个作品':'本次任务已结束'
+ const text=live.some(j=>j.status==='请选择笔记')?'等待选择笔记':live.length?live.every(j=>j.item==='tabs:list')?'正在连接浏览器':live.some(j=>j.retry)?'仍有回复等待展开':live.some(j=>j.status==='浏览器已最小化')?'请恢复浏览器窗口':live.some(j=>j.status.includes('登录'))?'等待网页登录':live.some(j=>j.status==='等待平台授权')?'等待平台授权':'正在获取 '+live.length+' 个作品':'本次任务已结束'
  bar.innerHTML='<span class="row"><i class="dot"></i>'+text+'　已读 '+count+' 条'+(other.some(j=>j.status==='需核对')?'　有作品需核对':'')+'</span>'+btn('web','查看进度','link')
  if(!$('webJobs'))return
- $('webJobs').innerHTML=visible.slice().reverse().map(j=>{
+ if($('notePanel')){
+  const busy=visible.some(j=>j.item.startsWith('xhs:')&&!j.finished)
+  for(const b of document.querySelectorAll('#notePanel button,#notePanel select,#noteTools [data-act=noteCurrent]'))b.disabled=busy
+ }
+ const html=visible.slice().reverse().map(j=>{
+   if(j.creator&&!j.bound)return notePicker(j)
    if(j.item==='tabs:list'){
     const filtered=j.works.filter(w=>chosen.includes(w.platform))
     if(!j.selected.some(s=>chosen.includes(s)))return ''
@@ -752,10 +806,12 @@ function showJobs(){
     (j.retry?btn('webRetry','重试展开','primary',j.key):'')+(n?btn('webResult','查看评论','link',j.item):'')+(j.finished?btn('useLink','再获取','link',j.url):btn('webStop','停止','link',j.key))+'</span></div>'+
     (note?'<div class="'+(good?'small':'jobAlert')+'" role="status">'+esc(note)+'</div>':'')+'</article>'
  }).join('')
+ const container=$('webJobs'); if(container._markup!==html){container._markup=html;container.innerHTML=html}
 }
 function webDialog(currentOnly=false){
  if(list.demo)return toast('请先退出示例。')
  if(manualOnly())return imp()
+ if(platform==='xhs')return noteDialog(currentOnly)
  const sites=list.sites.filter(s=>platform==='all'||s.id===platform)
  chosen=sites.map(s=>s.id)
  const selected=currentOnly?activeWork():null
@@ -795,7 +851,12 @@ async function webPoll(){
  try {
   const before=tasks.filter(j=>j.finished).length
   const activeLatest=latestLive()
+  const pendingNote=tasks.find(j=>j.creator&&!j.bound&&!j.finished)
   tasks=await call('web.poll')
+  if(platform==='xhs'&&inComments()&&pendingNote&&tasks.some(j=>j.key===pendingNote.key&&j.bound)){
+   if(work!=='current')await changeScope('xhs','current',0,false)
+   else await refresh()
+  }
   const finished=tasks.filter(j=>j.finished).length>before
   const manualDy=tasks.some(j=>j.item.startsWith('dy:')&&!j.latest)
   if((activeLatest&&!latestLive())||(finished&&manualDy))await latestRequest('status')
@@ -943,9 +1004,24 @@ async function action(a,v){
  }
  case 'latestNow':if($('dlg').open)close();await latestRequest('manual');break
  case 'web':if(inComments())webDialog();break
+ case 'noteLatest':await requestNotes('latest');break
+ case 'noteList':await requestNotes('choose');break
+ case 'notePick':{
+  const job=tasks.find(j=>j.creator&&!j.finished&&j.notes.some(n=>n.slot===v))
+  if(!job)throw Error('笔记列表已变化，请重新选择。')
+  tasks=await call('web.pick',{key:job.key,slot:v})
+  showJobs();webSchedule();break
+ }
+ case 'noteCurrent':{
+  if(!activeWork()?.url||activeWork().url!==v)throw Error('当前作品已变化，请重新选择。')
+  await flush()
+  tasks=await call('web.start',{engine,text:v,selected:['xhs']})
+  showJobs();webSchedule();break
+ }
  case 'webCurrent':if(inComments())webDialog(true);break
  case 'webAdd':{
   const links=new Set($('webLinks').value.split('\n').filter(Boolean))
+  if($('noteLinks'))$('noteLinks').open=true
   links.add(v);$('webLinks').value=webDraft=[...links].join('\n')
   $('webLinks').focus();$('dlg').scrollTop=0;break
  }
@@ -956,10 +1032,12 @@ async function action(a,v){
   break
  }
  case 'copyPath':await call('clipboard',{text:v});toast('已复制助手文件夹路径');break
+ case 'noteBuiltin':
  case 'webStart':{
+  if(platform==='xhs'&&!$('webLinks').value.trim()){await requestNotes('latest');break}
   if(!chosen.length)throw Error('请至少勾选一个平台。')
   await flush()
-  tasks=await call('web.start',{engine,text:$('webLinks').value,selected:chosen})
+  tasks=await call('web.start',{engine:a==='noteBuiltin'?'builtin':engine,text:$('webLinks').value,selected:chosen})
   if(chosen.includes('dy'))await latestRequest('status')
   webDraft=''
   if($('webLinks')){$('webLinks').value='';$('notice').textContent=''}
@@ -971,7 +1049,7 @@ async function action(a,v){
  case 'showCurrent':await changeScope('dy','current');break
  case 'enterSite':await changeScope(r.platform,r.work,r.id,false);break
  case 'webResult':close();await showWork(v.split(':')[0],v);break
- case 'useLink':$('webLinks').value=webDraft=v;$('webLinks').focus();$('dlg').scrollTop=0;break
+ case 'useLink':if($('noteLinks'))$('noteLinks').open=true;$('webLinks').value=webDraft=v;$('webLinks').focus();$('dlg').scrollTop=0;break
  case 'import':case 'paste':imp();break
  case 'file':imp('file');break
  case 'tab':imp(v);break
