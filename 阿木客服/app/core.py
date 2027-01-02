@@ -385,6 +385,25 @@ class Desk:
         signals={(r['work'],r['parent']) for r in self.cache if r['tags']=='8' and r['parent']}
         return {r['id'] for r in self.cache if (r['work'],self.thread_key(r)) in signals}
 
+    def author_threads(self):
+        # Resolve against the full cache. Filtering must not make an ambiguous
+        # comment ID unique. The saved parent can identify just the thread.
+        authors=[r for r in self.cache if r['tags']=='8' and r['parent'] and work_key(r)]
+        targets={(r['work'],r['parent']):None for r in authors}
+        ambiguous=set()
+        for r in self.cache:
+            key=(r['work'],r['cid'])
+            if key in targets:
+                if targets[key] is not None:ambiguous.add(key)
+                targets[key]=r
+        links={}
+        for r in authors:
+            key=(r['work'],r['parent'])
+            root=targets[key]
+            if root and key not in ambiguous and root['tags']!='8' and work_key(root):
+                links[r['id']]=root['id']
+        return links
+
     @staticmethod
     def thread_key(r):
         # A Bilibili subreply identifies the thread, not an individual recipient.
@@ -841,6 +860,7 @@ class Desk:
             self.read_version=self.conn.execute('PRAGMA data_version').fetchone()[0]
             self.cache=rows(self.conn,"SELECT id,name,body,display_tags AS tags,state,title,vid,cid,parent,published,received,CASE WHEN display_tags='8' THEN 0 ELSE score END AS score,likes,uid,account,edited,reason,url,draft,modified,receipt,source FROM visible_comments ORDER BY id")
             self.work_runs()
+            self.author_roots=self.author_threads()
             marks={m['ref']:m for m in rows(self.conn,'SELECT * FROM draft_review')}
             actions,decisions,_=self.decisions()
             legacy=self.legacy_authors()
@@ -893,15 +913,47 @@ class Desk:
             rank={key:i for i,key in enumerate(TOPIC_LABELS)}
             out.sort(key=lambda r:rank.get(r['topic'],len(rank)))
         return out,bucket,pending,filtered
+
+    def comment_page(self,out,offset):
+        # Only group rows that both passed the filter. Keep the original
+        # ranking of questions, exports, counts and reply eligibility intact.
+        visible={r['id'] for r in out}
+        replies={}
+        roots=[]
+        for r in out:
+            parent=self.author_roots.get(r['id'])
+            if parent in visible:replies.setdefault(parent,[]).append(r)
+            else:roots.append(r)
+        # Page breaks fall between conversations, including when one
+        # unusually long thread needs a page of its own.
+        starts=[0]
+        ordered=[]
+        for root in roots:
+            children=replies.get(root['id'],())
+            size=len(ordered)-starts[-1]
+            if size and size+1+len(children)>60:starts.append(len(ordered))
+            ordered.append(root)
+            ordered.extend(children)
+        page=max(i for i,s in enumerate(starts) if s<=max(0,offset))
+        start=starts[page]
+        previous=starts[page-1] if page else None
+        following=starts[page+1] if page+1<len(starts) else None
+        items=[]
+        for r in ordered[start:following]:
+            item={k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply','work','platform','proof','topic','hasAuthorReply')}
+            parent=self.author_roots.get(r['id'])
+            if parent in visible:item['threadRoot']=parent
+            items.append(item)
+        return dict(items=items,start=start,prevStart=previous,nextStart=following)
+
     def listpage(self,p):
         out,bucket,pending,filtered=self.filtered(p)
-        start=max(0,min(int(p.get('start',0)),max(0,(len(out)-1)//60*60)))
-        items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply','work','platform','proof','topic','hasAuthorReply')} for r in out[start:start+60]]
+        page=self.comment_page(out,int(p.get('start',0)))
         vids={w['vid']:w['title'] for w in self.selection['options'] if w['vid']}
         keys=self.scope_keys()
         n=sum(e['scope']=='*' or e['scope'] in keys for e in self.knowledge())
         proofs=Counter(r['proof'] for r in out if r['proof'])
-        return dict(**self.selection,topics=dict(self.topics),topicLabels=TOPIC_LABELS,topicOrder=list(TOPIC_LABELS),proofs=dict(proofs),totals=dict(self.totals),intake=self.recent,knowledgeCount=n,items=items,total=len(out),filtered=filtered,all=len(self.scoped),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
+        return dict(**self.selection,**page,topics=dict(self.topics),topicLabels=TOPIC_LABELS,topicOrder=list(TOPIC_LABELS),proofs=dict(proofs),totals=dict(self.totals),intake=self.recent,knowledgeCount=n,total=len(out),filtered=filtered,all=len(self.scoped),bucket=bucket,pending=pending,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())
     def export(self,p,template=False):
         dest=self.root/'导出';dest.mkdir(exist_ok=True)
         fp=dest/(('评论导入模板' if template else '筛选结果')+'-'+stamp()+'.csv')

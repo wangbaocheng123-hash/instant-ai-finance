@@ -263,6 +263,13 @@ header{padding-block:15px}
 #detail .commentText{font-size:13px;line-height:1.75;margin:12px 0 6px}
 /* Keep author color independent of selection and the customer's reply status. */
 .is-author .avatar{color:var(--author-ink);background:#ffe3e7;border:2px solid #d33248}
+.entry:has(+.author-reply){border-bottom-color:transparent;padding-bottom:6px}
+.entry.author-reply{padding:5px 23px 12px 79px;gap:10px}
+.entry.author-reply:before{content:"";position:absolute;left:44px;top:-13px;width:23px;height:35px;border:solid #c4bfd9;border-width:0 0 2px 2px;border-radius:0 0 0 9px}
+.entry.author-reply:has(+.author-reply):after{content:"";position:absolute;left:44px;top:13px;bottom:0;border-left:2px solid #c4bfd9}
+.entry.author-reply .avatar{height:34px;width:34px;font-size:15px}
+.entry.author-reply .nickname{font-size:15px}
+.entry.author-reply .msg{margin-top:1px}
 .entry.is-author .nickname,.entry.is-author .msg,.entry.is-author .sent,
 #detail .is-author .nickname,#detail .is-author .commentText,#detail .block.is-author,
 #detail .block.is-author b.sent,#detail .replyNote.author-quote,
@@ -643,7 +650,8 @@ function commentEntry(r,i){
  const first=grouped&&list.items[i-1]?.topic!==r.topic
  const title=first?'<h3 class="topicGroup">'+esc(list.topicLabels[r.topic])+'<small>'+list.topics[r.topic]+'</small></h3>':''
  const source=platform==='all'?'<small class="sourceInfo">'+platforms[r.platform]+'</small>':''
- const workLine=list.selected==='all'?'<small class="clip workLine">'+esc(r.title||'未关联作品')+'</small>':''
+ const nested=isAuthor(r)&&r.threadRoot
+ const workLine=list.selected==='all'&&!nested?'<small class="clip workLine">'+esc(r.title||'未关联作品')+'</small>':''
  let state=r.proof&&r.phase==='已回复'?r.proof:r.phase
  if(biliOwner(r))state='UP 主本人'
  else if(withBiliReply(r)&&r.phase==='待核对')state='同楼有 UP 主回复 · 待核对'
@@ -651,7 +659,8 @@ function commentEntry(r,i){
  if(r.stale&&r.canReply)state='需复核'
  else if(r.hasDraft&&r.canReply)state=r.approved?'已审核':'待审核'
  const status=state?'<small class="'+(r.canReply||r.phase==='待核对'||r.phase==='回复中'?'wait':'sent')+'">'+esc(state)+'</small>':''
- return title+'<button class="entry'+authorClass(r)+'" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'">'+avatar(r)+
+ const thread=nested?' aria-describedby="r'+r.threadRoot+'"':''
+ return title+'<button class="entry'+authorClass(r)+(nested?' author-reply':'')+'"'+thread+' data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'">'+avatar(r)+
   '<span class="person"><span class="row"><b class="clip nickname">'+esc(r.name)+'</b>'+
   (r.fresh?'<span class="freshDot" role="img" aria-label="本次新增" title="本次新增"></span>':'')+source+
   '<span class="fill"></span><small class="when">'+esc((r.published||r.received).slice(0,16))+'</small>'+status+'</span>'+
@@ -676,8 +685,8 @@ async function refresh(prefer=0){
   lane==='verify'?'仅检测到作者回复 '+(proof['检测到作者回复']||0)+' 条，核对前不会重发':list.pending+' 条可处理'
  $('summary').innerHTML=topicLane()?'':'<span>共 '+list.total+' 条　'+summary+'</span>'+actions
  $('items').innerHTML=list.items.map(commentEntry).join('')
- $('pager').innerHTML='<span>第 '+(start+1)+'–'+(start+list.items.length)+' 条</span><span>'+(start?btn('prev','上一页','link'):'')+(start+60<list.total?btn('next','下一页','link'):'')+'</span>'
- show('pager',list.total>60)
+ $('pager').innerHTML='<span>第 '+(start+1)+'–'+(start+list.items.length)+' 条</span><span>'+(list.prevStart!=null?btn('prev','上一页','link'):'')+(list.nextStart!=null?btn('next','下一页','link'):'')+'</span>'
+ show('pager',list.prevStart!=null||list.nextStart!=null)
  if(!prefer)$('items').scrollTop=0
  current=null
  await select(list.items.some(r=>r.id===prefer)?prefer:list.items[0].id)
@@ -1210,7 +1219,7 @@ async function action(a,v){
  case 'close':close();break
  case 'settings':settings();break
  case 'clear':$('q').value='';start=0;await refresh();break
- case 'next':case 'prev':start+=a==='next'?60:-60;await refresh();break
+ case 'next':case 'prev':start=(a==='next'?list.nextStart:list.prevStart)??start;await refresh();break
  case 'lane':showComments();reset();lane=v;await refresh();break
  case 'filterTopic':topic=v;start=0;await refresh();break
  case 'category':showComments();reset();tag=v;await refresh();break
