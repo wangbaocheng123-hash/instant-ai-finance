@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
 <title>阿木客服</title>
 <style>
-:root{--teal:#126653;--active:#def0e9;--weak:#eef5f2;--ink:#1d332e;--muted:#6b7b76;--line:#e3e9e5}
+:root{--author-ink:#b21930;--teal:#126653;--active:#def0e9;--weak:#eef5f2;--ink:#1d332e;--muted:#6b7b76;--line:#e3e9e5}
 *{box-sizing:border-box}body{margin:0;color:var(--ink);font:14px/1.55 "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;background:white}
 button,input,select,textarea{font:inherit;color:inherit}button,select{cursor:pointer}button{display:inline-flex;gap:7px;align-items:center;justify-content:center;background:#fff;border:1px solid #d8e1db;padding:7px 13px;border-radius:8px;transition:background .14s,color .14s;white-space:nowrap;font-size:13px;font-weight:500}
 button:hover{background:var(--weak)}button:disabled{opacity:.45;cursor:default}button.primary{color:white;background:var(--teal);border-color:var(--teal)}button.primary:hover{background:#084f41}
@@ -261,6 +261,15 @@ header{padding-block:15px}
 .entry .workLine{display:block;margin-top:4px}
 .entry .freshDot{width:7px;height:7px;background:#168467;flex:none;border-radius:50%}
 #detail .commentText{font-size:13px;line-height:1.75;margin:12px 0 6px}
+/* Keep author color independent of selection and the customer's reply status. */
+.is-author .avatar{color:var(--author-ink);background:#ffe3e7;border:2px solid #d33248}
+.entry.is-author .nickname,.entry.is-author .msg,.entry.is-author .sent,
+#detail .is-author .nickname,#detail .is-author .commentText,#detail .block.is-author,
+#detail .block.is-author b.sent,#detail .replyNote.author-quote,
+.is-author .nickname,.is-author .commentText{color:var(--author-ink)}
+#detail .block.is-author .avatar{width:28px;height:28px;font-size:13px;border-width:1px}
+#detail .block.is-author .nickname{font-size:13px}
+#detail .block.is-author .sent{margin-right:6px}
 #detail .byline{margin-top:2px;font-variant-numeric:tabular-nums}
 #topicChoice{width:100%;margin:6px 0 12px}
 @media(max-width:1090px){#topicBar{padding-inline:12px;gap:5px}#topics button{padding:6px 8px}.topicGroup{padding-inline:15px}.entry .row{gap:6px}}
@@ -500,7 +509,9 @@ function workspaceBanner(){
 const params=()=>Object.assign({tag,start,lane,topic,...selection()},Object.fromEntries(['q','state','knowledge','days','order'].map(k=>[k,$(k).value])))
 const topicLane=()=>lane==='todo'||lane==='ask'
 const orderedTopics=()=>list.topicOrder.map(key=>[key,list.topicLabels[key]])
-const avatar=r=>'<span class="avatar a'+r.id%4+'">'+esc(Array.from(r.name)[0])+'</span>'
+const isAuthor=r=>r.tags==='8'
+const authorClass=r=>isAuthor(r)?' is-author':''
+const avatar=r=>'<span aria-hidden="true" class="avatar'+(isAuthor(r)?'':' a'+r.id%4)+'">'+esc(Array.from(r.name||'')[0]||(isAuthor(r)?'作':'客'))+'</span>'
 const btn=(a,txt,cls='',arg='')=>'<button class="'+cls+'" data-act="'+a+'" data-arg="'+esc(arg)+'">'+txt+'</button>'
 const close=()=>{if(tabId==='web')webDraft='';review=null;$('dlg').close();$('dc').innerHTML='';tabId='';picked=null}
 function modal(title,html){$('dlgtitle').textContent=title;$('dc').innerHTML=html;$('notice').textContent='';if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}
@@ -516,11 +527,11 @@ function renderIntake(){
  '<span class="small batchTime" title="按最后一次读取评论的批次统计。购买和定制可以同时属于一条咨询。">'+
  (recent.ts?esc(recent.source)+' · '+esc(recent.ts.slice(5,16)):'尚无新批次')+'</span>'
 }
-const biliOwner=r=>r.platform==='bili'&&r.tags==='8'
+const biliOwner=r=>r.platform==='bili'&&isAuthor(r)
 const withBiliReply=r=>r.platform==='bili'&&r.hasAuthorReply
 function replyStatus(r){
  if(biliOwner(r))return '<p class="line soft">UP 主本人的'+(r.parent?'楼中楼回复':'评论')+'，仅供查看。</p>'
- if(r.tags==='8')return '<p class="line soft">作者回复，仅供核对上下文。</p>'
+ if(isAuthor(r))return '<p class="line soft">作者回复，仅供核对上下文。</p>'
  const locked=r.phase==='回复中'||r.phase==='待核对',done=r.phase==='已回复'
  const act=(text,key,style='')=>btn('logForm',text,style,key)
  const recent=r.log.find(x=>x.content&&x.phase==='已回复')
@@ -534,7 +545,7 @@ function replyStatus(r){
   (note?'<p class="replyNote">'+esc(note)+'</p>':'')+
   (r.log.length?'<details><summary>处理记录 · '+esc(r.log[0].operator)+' · '+esc(r.log[0].ts.slice(5,16))+'</summary>'+
     r.log.map(x=>'<div class="line small"><b>'+esc(x.operator)+' · '+esc(x.evidence?'作者回复线索':x.kind==='note'?'备注':x.phase)+'</b>　'+esc(x.ts)+
-      (x.note?'<p class="replyNote">'+esc(x.note)+'</p>':'')+(x.content?'<p class="replyNote">'+esc(x.content)+'</p>':'')+'</div>').join('')+'</details>':'')+
+      (x.note?'<p class="replyNote">'+esc(x.note)+'</p>':'')+(x.content?'<p class="replyNote'+(x.kind==='author'||x.evidence?' author-quote':'')+'">'+esc(x.content)+'</p>':'')+'</div>').join('')+'</details>':'')+
   '<div class="row wrap">'+(!done&&r.phase!=='无需回复'?act('确认已回复','done',locked?'primary':'link'):'')+
   (r.phase==='回复中'?act('结果不确定','uncertain'):'')+
   (locked||r.phase==='无需回复'?act('核实未回复','release','link'):!done?act('无需回复','skip','link'):'')+
@@ -640,7 +651,7 @@ function commentEntry(r,i){
  if(r.stale&&r.canReply)state='需复核'
  else if(r.hasDraft&&r.canReply)state=r.approved?'已审核':'待审核'
  const status=state?'<small class="'+(r.canReply||r.phase==='待核对'||r.phase==='回复中'?'wait':'sent')+'">'+esc(state)+'</small>':''
- return title+'<button class="entry" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'">'+avatar(r)+
+ return title+'<button class="entry'+authorClass(r)+'" data-act="pick" data-arg="'+r.id+'" id="r'+r.id+'">'+avatar(r)+
   '<span class="person"><span class="row"><b class="clip nickname">'+esc(r.name)+'</b>'+
   (r.fresh?'<span class="freshDot" role="img" aria-label="本次新增" title="本次新增"></span>':'')+source+
   '<span class="fill"></span><small class="when">'+esc((r.published||r.received).slice(0,16))+'</small>'+status+'</span>'+
@@ -676,14 +687,16 @@ async function select(id){
  if((platform!=='all'&&r.platform!==platform)||(list.selected!=='all'&&r.work!==list.selected))return
  current=r;document.querySelector('.chosen')?.classList.remove('chosen');$('r'+id).classList.add('chosen')
  const related=a=>a.map(o=>{
-  const mark=r.platform==='bili'&&o.tags==='8'?'<b class="sent">UP 主</b>':''
-  return btn('jump',mark+esc(o.name||'A'+String(o.id).padStart(5,'0'))+'　'+esc(o.body.slice(0,64)),'block',o.id)
+  const name=esc(o.name||'A'+String(o.id).padStart(5,'0')),body=esc(o.body.slice(0,64))
+  if(!isAuthor(o))return btn('jump',name+'　'+body,'block',o.id)
+  const mark=r.platform==='bili'?'UP 主':'作者'
+  return btn('jump',avatar(o)+'<span><b class="sent">'+mark+'</b><b class="nickname">'+name+'</b>　<span class="commentText">'+body+'</span></span>','block is-author',o.id)
  }).join('')
  const mixed=platform==='all'
  const adjust=!mixed&&r.tags!=='8'?btn(r.inquiry&&r.canReply?'topicForm':'label','调整分类','link'):''
  const origin=list.selected==='all'?'<p class="small">'+esc(r.title||'未关联作品')+'</p>':''
  $('detail').innerHTML='<div class="row spread"><h3>'+platforms[r.platform]+' · 评论详情</h3>'+(mixed?btn('enterSite','进入'+platforms[r.platform]+'处理','primary'):btn('locate',icon('open')+'定位原评论','link'))+'</div>'+
- '<div class="line"><div class="row">'+avatar(r)+'<div class="fill"><b class="clip nickname" style="display:block">'+esc(r.name)+'</b>'+
+ '<div class="line'+authorClass(r)+'"><div class="row">'+avatar(r)+'<div class="fill"><b class="clip nickname" style="display:block">'+esc(r.name)+'</b>'+
  '<p class="small byline">'+esc(r.published||r.received+' 导入')+'　赞 '+r.likes+'</p></div><small>'+r.code+'</small></div>'+
  '<div class="bubble commentText">'+esc(r.body)+'</div><div class="row spread">'+origin+'<span class="fill"></span>'+adjust+'</div></div>'+
  (mixed?'<div class="kbox">'+esc(r.phase)+(r.proof?' · '+esc(r.proof):'')+'<p>请进入原平台后处理此条评论。</p></div>':replyStatus(r))+
@@ -1304,7 +1317,7 @@ async function action(a,v){
  case 'save':await call('save',data());current=null;await refresh(r.id);toast('草稿已保存');break
  case 'logForm':await logForm(r,v);break
  case 'logCommit':await logCommit();break
- case 'locate':modal('定位原评论','<p>请在原作品中按昵称和原文核对。同名时以原评论编号为准。</p><h3>'+esc(r.name)+'　'+r.code+'</h3><div class="bubble">'+esc(r.body)+'</div><p>'+esc(r.title)+'<br>原评论编号　'+esc(r.cid?.startsWith('web-')?'未提供，按昵称和正文核对':r.cid||'缺失，仅能人工核对')+'</p><div class="row wrap">'+btn('origin','复制原评论')+(r.url?btn('visit',icon('open')+'打开原作品','primary'):'<span class="small">无作品链接</span>')+'</div>');break
+ case 'locate':modal('定位原评论','<p>请在原作品中按昵称和原文核对。同名时以原评论编号为准。</p><div class="original'+authorClass(r)+'"><h3 class="nickname">'+esc(r.name)+'　'+r.code+'</h3><div class="bubble commentText">'+esc(r.body)+'</div></div><p>'+esc(r.title)+'<br>原评论编号　'+esc(r.cid?.startsWith('web-')?'未提供，按昵称和正文核对':r.cid||'缺失，仅能人工核对')+'</p><div class="row wrap">'+btn('origin','复制原评论')+(r.url?btn('visit',icon('open')+'打开原作品','primary'):'<span class="small">无作品链接</span>')+'</div>');break
  case 'origin':await call('clipboard',{text:r.body});toast('原文已复制，可在评论区查找');break
  case 'visit':await call('open',{...rowScope(r),id:r.id});break
  case 'send':

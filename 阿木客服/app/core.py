@@ -713,7 +713,7 @@ class Desk:
         row['ready']=bool(self.session and row['source']=='抖音授权' and row['account']==self.session[0] and row['cid'] and not row['receipt'] and row['canReply'])
         row['related']=[]
         if row['uid']:
-            row['related']=rows(self.conn,'SELECT id,body,state FROM comments WHERE uid=? AND account=? AND id<>? AND row_group(account,vid,source,url)=? ORDER BY id DESC LIMIT 8',row['uid'],row['account'],row['id'],row['work'])
+            row['related']=rows(self.conn,'SELECT id,name,body,state,display_tags AS tags FROM visible_comments WHERE uid=? AND account=? AND id<>? AND row_group(account,vid,source,url)=? ORDER BY id DESC LIMIT 8',row['uid'],row['account'],row['id'],row['work'])
         row['thread']=[]
         if row['cid'] or row['parent']:
             pid=row['parent'] or row['cid']

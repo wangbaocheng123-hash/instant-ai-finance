@@ -51,6 +51,16 @@ class BiliAuthorTests(unittest.TestCase):
         for r in (question,row):
             with self.assertRaises(ValueError):self.d.call('save',dict(r,draft='禁止重复处理'))
 
+    def test_same_user_preview_uses_each_comments_verified_author_flag(self):
+        unverified=dict(RESPONSE,cid='web-103',body='另一条同名留言',parent='')
+        self.assertEqual(self.add(QUESTION,RESPONSE,unverified)['added'],3)
+        self.assertNotEqual(self.d.detail(3)['related'][0]['tags'],'8')
+        self.assertEqual(self.add(OWNER)['duplicate'],1)
+        other=self.d.detail(3)['related'][0]
+        self.assertEqual((other['id'],other['name'],other['tags']),(2,OWNER['name'],'8'))
+        self.assertNotEqual(self.d.detail(2)['related'][0]['tags'],'8')
+        self.assertNotEqual(self.d.detail(1)['tags'],'8')
+
     def test_new_author_in_approximate_thread(self):
         self.assertEqual(self.add(QUESTION,OWNER)['added'],2)
         self.check_thread()
