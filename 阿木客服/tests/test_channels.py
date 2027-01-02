@@ -281,8 +281,21 @@ class ChannelsTests(unittest.TestCase):
         x.accept(self.d,dict(status='loading',step='management',diag=dict(dates=8)))
         self.assertNotIn('diag',x.view())
 
+    def test_profile_wait_is_read_only_and_resumes(self):
+        j=self.begin()
+        for _ in range(4):
+            j.accept(self.d,dict(status='loading',step='profileWait',diag={'cards':4,'raw':'private'}))
+            self.assertFalse(j.finished)
+            self.assertFalse(j.bound)
+            self.assertEqual(j.view()['diagStep'],'profileWait')
+            self.assertEqual(j.view()['diag'],{'cards':4})
+            self.assertIn('视频号 ID',j.reason)
+        self.assertEqual(self.d.listpage({})['all'],0)
+        self.catalog(j)
+        self.assertGreaterEqual(j.index,0)
+
     def test_versions_and_permissions(self):
-        for version in (0,1,2,3,4,5,6):
+        for version in (0,1,2,3,4,5,6,7):
             j=self.begin()
             secret='offline-test'
             b=Bridge(j,secret)
@@ -299,8 +312,8 @@ class ChannelsTests(unittest.TestCase):
                 body=json.dumps(dict(nonce=nonce,proof=proof,sites=1,creator=2,wxvCreator=version))
                 conn.request('POST',host.path,body,{'Origin':'chrome-extension://'+'a'*32})
                 response=conn.getresponse()
-                self.assertEqual(response.status,200 if version==6 else 409)
-                if version==6:
+                self.assertEqual(response.status,200 if version==7 else 409)
+                if version==7:
                     task=json.loads(json.loads(response.read())['info'])
                     self.assertEqual(task['sites'],{'wxv':'channels.weixin.qq.com'})
                     self.assertTrue(task['spec']['creator'])

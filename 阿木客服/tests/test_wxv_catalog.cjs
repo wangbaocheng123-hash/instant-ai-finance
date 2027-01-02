@@ -178,6 +178,20 @@ const assertRecent=(expected=titles)=>{
   return c
 }
 const bar=tabbed(cards)
+// Split label, nonsemantic containers and a decorative icon in the ID line.
+// A hidden, masked or ambiguous ID may not establish account ownership.
+const identity=prefix=>{
+  load(prefix+bar,home)
+  return scan({identity:true})
+}
+assert.equal(identity('<div>示例资料<em>视频号 I\u200bD ：</em><span>Mock_52-abc</span><i>\ue030</i>视频 16 关注者 81</div>').channel,'Mock_52-abc')
+assert.equal(identity('<dl><dt>视频号ID</dt><dd>Test132</dd></dl>').channel,'Test132')
+for(const bad of ['<span>视频号ID：Mock123…</span>','<section class="account-info">视频号 ID：<b hidden>Mock123</b></section>',
+  '<aside class="nickname">视频号ID：Mock123</aside>','<div class="comment-item"><span>视频号ID：Mock123</span></div>',
+  '<div>视频号 ID：Mock****</div>','<div>用户名 Mock123 视频 12 关注者 13</div>']){
+  assert.equal(identity(bad).channel,'',bad)
+}
+assert.equal(identity('<div>视频号 ID：Mock123</div><div>视频号 ID：Other456</div>').status,'accountChanged')
 load(bar,home)
 const five=assertRecent()
 assert.deepEqual(five.notes.map(n=>n.commentCount),[0,22,3,1,1])

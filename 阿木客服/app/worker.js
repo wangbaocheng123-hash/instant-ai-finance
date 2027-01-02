@@ -65,7 +65,7 @@ async function collect(url,tabId) {
     return res.json()
   }
   const nonce = hex(crypto.getRandomValues(new Uint8Array(32)))
-  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:6,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
+  const packet = await post({nonce,latest:1,sites:1,creator:2,wxvCreator:7,biliAuthor:1,proof:await sign('hello:'+url+':'+nonce)})
   if (packet.proof!==await sign(nonce+':'+packet.info)) return
   const task=JSON.parse(packet.info)
   const spec=task.spec
@@ -542,17 +542,37 @@ function amuWxvCatalog(state={}){
   if(home&&state.identity===true){
     // A visible channel ID identifies the creator. Never infer it from a
     // nickname, a comment author or private page state.
+    // This helper must remain self-contained inside each injected function.
+    const readProfile=(root,blocked,insideWork)=>{
+      // The ID row may be several siblings inside a profile summary. Read only
+      // rendered text in compact blocks. Never accept a work title or comment.
+      const owners=new Set()
+      const clean=s=>s.replace(/[\u200b-\u200f\u2060\ufeff]/g,'').replace(/\s+/g,' ').trim()
+      const field=/视\s*频\s*号\s*(?:I\s*D|[帐账]\s*号)/i
+      const omit=blocked+',script,style,template,textarea,input,[contenteditable=true],.comment-item,.reply-item,.comment-content,.reply-content,.comment-list,.comment-panel,.comment-drawer,[data-comment-id],[data-role=comment-item],[role=dialog],.notification-list,.video-title,.work-title,.feed-title,.nickname,.nick-name,.bio,.signature'
+      const valueOf=n=>{
+        if(n.nodeType===3)return n.nodeValue
+        if(n.nodeType!==1||!visible(n)||n.matches(omit+',svg,canvas'))return ' '
+        return Array.from(n.childNodes,valueOf).join(' ')
+      }
+      for(const e of root.querySelectorAll('div,p,span,section,li,strong,small,header,label,aside,dt,dd,dl,h1,h2,h3,h4,b,em,a,td,article')){
+        const raw=e.textContent||''
+        if(raw.length>380||!field.test(clean(raw))||!visible(e)||e.closest(omit)||insideWork(e))continue
+        const line=clean(valueOf(e).replace(/[\ue000-\uf8ff]/g,' '))
+        const profile=!!e.closest('[class*="account"],[class*="profile"],[class*="user-info"],[class*="userInfo"],[data-role=profile]')||
+          /视频\s*[:：]?\s*[\d,.]+[万亿]?\s*(?:关注者|粉丝)/.test(line)
+        if(!profile&&(!/^视\s*频\s*号/.test(line)||e.closest('article')))continue
+        const token=/视\s*频\s*号\s*(?:I\s*D|[帐账]\s*号)\s*[:：]?\s*([a-zA-Z0-9_-]{4,80})(?=\s*(?:$|[?？|｜·]|视频\s*[:：]?\s*\d|关注者|粉丝|复制|查看详情))/ig
+        for(const m of line.matchAll(token))owners.add(m[1])
+      }
+      return owners
+    }
     const owners=new Set()
     for(const {root} of surfaces){
-      for(const e of root.querySelectorAll('div,p,span,section,li,strong,small,header,label')){
-        const raw=(e.textContent||'').trim()
-        if(raw.length>110||!/^视频号\s*(?:ID|帐号|账号)/i.test(raw)||!visible(e)||
-           e.closest(rowSel+',form,article,[role=dialog],.comment-list,.comment-content')||
-           records.some(r=>r.card.contains(e)||e.contains(r.card)))continue
-        const m=text(e).match(/^视频号\s*(?:ID|帐号|账号)\s*[:：]?\s*([a-zA-Z0-9_-]{4,80})\s*[?？]?$/i)
-        if(m)owners.add(m[1])
-      }
+      const onCard=e=>list.some(card=>card.contains(e)||e.contains(card))
+      for(const id of readProfile(root,rowSel+',form,[role=tabpanel]',onCard))owners.add(id)
     }
+    if(owners.size>1)return result('accountChanged','profileConflict')
     if(owners.size===1)channel=[...owners][0]
     const coverPath=block=>{
       const paths=new Set()
@@ -637,7 +657,7 @@ async function collectWxv(tabId,launch,post){
   if(!start||start.url!==launch)return send('other')
   await chrome.tabs.update(tabId,{url:origin+'/platform',muted:true})
   let last='',delay=450,selected,reader=tabId,before,owner,manual=false,probes=0
-  let managerStamp='',fallback=false,context=null,ownerKey=''
+  let managerStamp='',fallback=false,context=null,ownerKey='',profilePolls=0
   let pendingChoice='',attempted=false,clicked=false,clickedItem='',openWait=0
   const navigation=new Set()
   while(!selected){
@@ -652,6 +672,16 @@ async function collectWxv(tabId,launch,post){
       const ack=await send(result?.status||'error',result?.step,result?.diag)
       if(ack.done)return
       delay=ack.delay||650
+      continue
+    }
+    // The profile and the work list can finish loading in either order.
+    // Wait before leaving home, while the account label is still available.
+    if(!result.channel&&!ownerKey&&profilePolls<4&&result.notes.some(n=>n.source==='recent'&&!n.item)){
+      profilePolls++
+      last=''
+      const ack=await send('loading','profileWait',result.diag)
+      if(ack.done)return
+      delay=400+profilePolls*240
       continue
     }
     // No share tokens, tracking fields, signed URLs or page HTML on the bridge.
@@ -685,7 +715,7 @@ async function collectWxv(tabId,launch,post){
         // selected work manually after authentication in this same tab.
         if(opened?.status==='login'){
           if((await send('login')).done)return
-        }else return send(['changed','restricted','wrongPage','uncertain'].includes(opened?.status)?opened.status:'noDetail')
+        }else return send(['changed','accountChanged','restricted','wrongPage','uncertain'].includes(opened?.status)?opened.status:'noDetail')
       }
     }else{
       if(!/^[1-9]\d{0,23}$/.test(selected.item))return send('noDetail')
@@ -790,7 +820,8 @@ async function collectWxv(tabId,launch,post){
             if((await send(check.status)).done)return
             continue
           }
-          if(check?.status!=='catalog'||context&&check.channel!==context.channel||check.notes.filter(n=>n.title===selected.title&&n.published===selected.published&&
+          if(check?.status==='accountChanged'||context&&check?.status==='catalog'&&check.channel!==context.channel)return send('accountChanged')
+          if(check?.status!=='catalog'||(!context&&check.channel&&!selected.item)||check.notes.filter(n=>n.title===selected.title&&n.published===selected.published&&
              n.item===selected.item&&n.source===selected.source).length!==1)return send('changed')
           if((await send('awaitWork','managerLoading',check.diag)).done)return
           const current=await tab(reader)

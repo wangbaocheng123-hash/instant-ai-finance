@@ -57,21 +57,48 @@ const blankManager=(mode,opened)=>'<main><h1>评论管理</h1><section>'+
 const owner='sphFakeOwner123',otherOwner='sphFakeOwner456'
 const localItem='local-'+'a'.repeat(64)
 const account=name=>'<div class="account-info"><span>视频号ID：</span><span>'+name+'</span></div>'
+// The profile card may have no single element whose full text is the ID row.
+const profile=name=>'<div class="profile-card"><div>模拟团队</div>创作博主 视频号ID: '+name+
+  ' <i>?</i><div>视频 31 关注者 1000</div></div>'
+const splitProfile=name=>'<section class="account-info"><strong>模拟团队</strong>'+
+  '<div><span>视频号</span><span>ID：</span></div><div>'+name+'</div><small>视频 31</small></section>'
+const spoofed=name=>'<div class="comment-list"><div class="comment-content">'+account(name)+'</div></div>'+
+  '<div hidden>'+account(name)+'</div>'
+const withSpoofs=(page,name)=>spoofed(name)+page.replace('<div>旧作品</div>','<div>旧作品</div>'+account(name))
+const sevenComments='<section class="comment-list"><p class="comment-title">共 7 条评论</p>'+
+  [1,2,3,4].map(i=>'<article class="comment-item" data-comment-id="q'+i+'">'+
+    '<span class="nickname">访客'+i+'</span><p class="comment-content">问题'+i+'</p>'+
+    (i===1?'':'<div class="reply-list"><article class="reply-item" data-comment-id="a'+i+'">'+
+      '<span class="nickname">模拟团队</span><span class="author-tag">作者</span>'+
+      '<p class="reply-content">统一的模拟回答</p></article></div>')+'</article>').join('')+
+  '<div class="no-more">已到底</div></section>'
+const relatedMode=mode=>['recentManagerLocalRelated','recentManagerLocalSingle','recentManagerLocalSeven'].includes(mode)
 const thumb='<img alt="封面" src="https://media.invalid/cover/mock-resource-874219.jpg?signature=transientValue">'
 const ownerOf=mode=>mode==='recentManagerLocalAlternate'?otherOwner:owner
 function localPage(mode,page,homePage,bound){
-  const cover=['recentManagerLocalCover','recentManagerLocalConflict'].includes(mode)
+  const cover=['recentManagerLocalCover','recentManagerLocalConflict','recentManagerLocalMixedConflict'].includes(mode)
   const changed=mode==='recentManagerLocalConflict'||(bound&&mode==='recentManagerLocalSwitchAccount')
-  if(mode==='recentManagerLocalRelated'||mode==='recentManagerLocalSingle'){
-    if(homePage)return account(owner)+page
+  if(relatedMode(mode)){
+    // No creator label, thumbnail URL or native ID in the manager. The
+    // other two videos must still match across the independent surfaces.
+    const seven=mode==='recentManagerLocalSeven'
+    if(seven)page=homePage?page.replace('查看评论">2','查看评论">7'):
+      page.replace('<i></i>3','<i></i>7').replace(comments,sevenComments)
+    if(homePage)return (seven?profile(owner).replace('profile-card','v-demo'):account(owner))+page
       .replace(/<\/div><\/section>$/,recentCard('更早作品','2026年12月14日 11:41',12,true)+'</div></section>')
     const related='<article><img><p>旧作品</p><time>2026/12/15 16:40</time><span><i></i>7</span></article>'+
       '<article><img><p>更早作品</p><time>2026/12/14 11:41</time><span><i></i>1</span></article>'
     return page.replace('data-feed-id="'+id+'"','').replace('</article></section>','</article>'+related+'</section>')
       .replace('2026/12/14 11:41',mode==='recentManagerLocalSingle'?'2026/12/10 11:41':'2026/12/14 11:41')
   }
-  if(homePage)return account(ownerOf(mode))+(cover?page.replace('<img alt="封面">',thumb):page)
-  const label=['recentManagerLocalCover','recentManagerLocalWeak'].includes(mode)?'':account(changed?otherOwner:ownerOf(mode))
+  if(homePage){
+    if(mode==='recentManagerLocalMixed')return profile(owner)+withSpoofs(page,otherOwner)
+    if(mode==='recentManagerLocalSplit')return splitProfile(owner)+page
+    return account(ownerOf(mode))+(cover?page.replace('<img alt="封面">',thumb):page)
+  }
+  const label=mode==='recentManagerLocalMixedConflict'?profile(otherOwner):
+    mode==='recentManagerLocalMixed'?profile(owner):
+    ['recentManagerLocalCover','recentManagerLocalWeak'].includes(mode)?'':account(changed?otherOwner:ownerOf(mode))
   let content=page.replace('data-feed-id="'+id+'"','data-test-target="yes"')
   if(mode==='recentManagerLocalSpoof'){
     // A hidden account label and text submitted by a commenter cannot
@@ -92,8 +119,9 @@ async function run(mode){
   const manager=mode.startsWith('recentManager')
   const blank=mode.startsWith('recentManagerBlank')
   const local=manager&&mode.includes('Local')
+  const firstCount=mode==='recentManagerLocalSeven'?7:2
   const delayed=mode==='recentManagerBlankLocalDelayed'
-  let ownerKey='',managerPolls=0
+  let ownerKey='',managerPolls=0,homePolls=0
   const fallback=mode.endsWith('Fallback')
   const popup=mode.endsWith('Child')
   const stalled=mode==='recentManagerBlankStalled'
@@ -122,6 +150,8 @@ async function run(mode){
       assert.ok(granted)
       const url=where.tabId===2?child:location
       let page=where.tabId===2?(child===managerURL?managerHTML:comments):html
+      if(url===home&&mode==='recentManagerNoIdSpoof')page=withSpoofs(page,owner)
+      if(url===home&&mode==='recentManagerProfileConflict')page=account(owner)+profile(otherOwner)+page
       if(blank&&url===managerURL){
         assert.equal(where.tabId,popup?2:1)
         // Each injection gets a new document. An acknowledged click must
@@ -133,7 +163,8 @@ async function run(mode){
       }
       if(local){
         const bound=posted.some(p=>p.status==='bound')
-        page=localPage(mode,page,url===home,bound)
+        if(url===home)homePolls++
+        if(mode!=='recentManagerLocalLate'||url!==home||homePolls>2)page=localPage(mode,page,url===home,bound)
         if(delayed&&page.includes('全部评论')&&++managerPolls>1)page=page.replaceAll('<i></i>3','<i></i>4')
         if(mode==='recentManagerLocalCatalogSwitch'&&url===home&&round>0)page=page.replace(owner,otherOwner)
       }
@@ -177,11 +208,11 @@ async function run(mode){
           return
         }
         actions.push(label)
-        if(manager&&label==='2'){
+        if(manager&&label===String(firstCount)){
           if(popup)child=managerURL
           else if(!fallback){
             location=managerURL
-            html=mode==='recentManagerNoId'?managerHTML.replace('data-feed-id','data-other'):managerHTML
+            html=mode.startsWith('recentManagerNoId')?managerHTML.replace('data-feed-id','data-other'):managerHTML
           }
         }else if(recent&&label==='2'&&ev.target.getAttribute('aria-label')==='查看评论')html+=panel(id)
         if(label==='作品管理'){location=list;html=listing(mode)}
@@ -200,19 +231,27 @@ async function run(mode){
       const p=JSON.parse(options.body)
       const ack=v=>({ok:true,json:()=>v})
       if(p.nonce){
-        assert.equal(p.wxvCreator,6)
+        assert.equal(p.wxvCreator,7)
         const info=JSON.stringify({spec,sites:{wxv:host},known:[],session:'testing'})
         return ack({info,proof:await ctx.sign(p.nonce+':'+info)})
       }
       assert.equal(options.headers['X-Amu'],'testing')
-      assert.ok(posted.length<(blank?40:12),'bounded task')
+      // Keep the original navigation budget, with the new pre-catalogue
+      // profile grace period bounded and checked independently.
+      const waiting=posted.filter(packet=>packet.step==='profileWait').length
+      if(p.step==='profileWait'){
+        assert.equal(p.status,'loading')
+        assert.equal(round,0)
+        assert.ok(waiting<4,mode+' bounded account wait')
+      }else assert.ok(posted.length-waiting<(blank?40:12),mode+' bounded task')
       posted.push(p)
       if(p.status==='access'){granted=mode==='allow';return ack({done:!granted})}
+      if(p.step==='profileWait'&&mode==='recentManagerProfileStop')return ack({done:true})
       if(p.status==='loading')return ack({done:false})
       if(p.status==='catalog'){
         assert.equal(p.canLatest,true)
         if(recent){
-          const related=mode==='recentManagerLocalRelated'||mode==='recentManagerLocalSingle'
+          const related=relatedMode(mode)
           assert.deepEqual(p.notes.map(n=>n.title),related?['新作品','旧作品','更早作品']:['新作品','旧作品'])
           assert.equal(p.notes[0].item,'')
           assert.equal(p.notes[0].published,'2026-12-20 15:21')
@@ -228,7 +267,7 @@ async function run(mode){
             homeDiag.accountFound=1
           }
           assert.deepEqual(p.diag,homeDiag)
-          assert.equal(p.notes[0].commentCount,automatic?2:undefined)
+          assert.equal(p.notes[0].commentCount,automatic?firstCount:undefined)
           assert.equal(p.notes[1].commentCount,12)
           return ack(++round===1?{noteIndex:-1}:{noteIndex:0,note:p.notes[0]})
         }
@@ -268,7 +307,7 @@ async function run(mode){
           assert.equal(p.title,'新作品')
           assert.equal(p.published,'2026-12-20 15:21')
           assert.equal(p.ownerKey,ownerKey)
-          assert.equal(p.managerCount,delayed?4:3)
+          assert.equal(p.managerCount,mode==='recentManagerLocalSeven'?7:delayed?4:3)
           assert.equal(posted.at(-2).step,'managerLocal')
           if(mode==='recentManagerLocalCover')assert.equal(p.diag.coverMatch,1)
           if(mode==='recentManagerLocalRelated')assert.equal(p.diag.relatedMatches,2)
@@ -297,12 +336,21 @@ async function run(mode){
   if(recent){
     assert.deepEqual(moves,fallback?[home,managerURL]:[home])
     if(manager)assert.ok(!JSON.stringify(posted).includes('interaction/comment'))
+    if(mode==='recentManagerProfileConflict'||mode==='recentManagerProfileStop'){
+      assert.deepEqual(actions,[])
+      assert.equal(round,0)
+      assert.equal(posted.length,1)
+      assert.ok(!posted[0].ownerKey&&!posted[0].rows)
+      if(mode==='recentManagerProfileConflict')assert.equal(posted[0].status,'accountChanged')
+      else assert.equal(posted[0].step,'profileWait')
+      return
+    }
     if(blank&&!noPick){
       assert.deepEqual(actions,['2',[local?'no-id':id,'新作品']],mode)
       assert.ok(posted.some(p=>p.step==='managerMatch'&&p.diag?.emptyPanel===1&&p.diag?.matchedCards===1),mode)
       assert.ok(posted.some(p=>p.step==='managerOpening'&&p.diag?.selectionClicks===1),mode)
       assert.ok(afterPick>=2,mode)
-    }else assert.deepEqual(actions,automatic&&mode!=='recentManagerLocalCatalogSwitch'?['2']:[],mode)
+    }else assert.deepEqual(actions,automatic&&mode!=='recentManagerLocalCatalogSwitch'?[String(firstCount)]:[],mode)
     assert.equal(round,2)
     assert.equal(posted.some(p=>p.status==='awaitWork'&&p.step==='manual'),!automatic)
   }else assert.ok(actions.every(x=>x==='作品管理'||x==='查看评论'))
@@ -335,16 +383,24 @@ async function main(){
     assert.ok(!posted.some(p=>p.status==='bound'||p.rows),mode)
   }
   const failures={deny:'access',login:'login',blocked:'restricted',stale:'changed',wrong:'mismatch',mixed:'awaitWork',switch:'other',recentWrong:'mismatch',
-    recentSwitch:'other',recentURL:'other',recentManagerSwitch:'other',recentManagerNoId:'awaitWork',recentManagerBlankReplaced:'mismatch'}
+    recentSwitch:'other',recentURL:'other',recentManagerSwitch:'other',recentManagerNoId:'awaitWork',
+    recentManagerNoIdSpoof:'awaitWork',recentManagerBlankReplaced:'mismatch'}
   for(const [mode,status] of Object.entries(failures)){
     const {last,posted}=await run(mode)
     assert.equal(last.status,status,mode)
     assert.ok(!posted.some(p=>p.rows))
     if(mode==='recentWrong'||mode==='recentManagerBlankReplaced')assert.ok(!posted.some(p=>p.status==='bound'))
-    if(mode==='recentManagerNoId')assert.equal(last.step,'managerAccount')
+    if(mode.startsWith('recentManagerNoId')){
+      assert.equal(last.step,'managerAccount')
+      assert.equal(posted.filter(p=>p.status==='loading'&&p.step==='profileWait').length,4)
+      assert.ok(!posted.some(p=>p.ownerKey||p.status==='bound'))
+    }
   }
+  await run('recentManagerProfileConflict')
+  await run('recentManagerProfileStop')
   const ownerKeys=[]
-  for(const mode of ['recentManagerLocalOwner','recentManagerLocalCover','recentManagerBlankLocalDelayed','recentManagerLocalRelated','recentManagerLocalAlternate']){
+  for(const mode of ['recentManagerLocalOwner','recentManagerLocalCover','recentManagerBlankLocalDelayed','recentManagerLocalRelated',
+                    'recentManagerLocalMixed','recentManagerLocalSplit','recentManagerLocalLate','recentManagerLocalAlternate']){
     const {last,posted,ownerKey}=await run(mode)
     assert.equal(last.status,'reading',mode+' '+JSON.stringify(last))
     assert.equal(last.item,localItem)
@@ -353,12 +409,30 @@ async function main(){
     assert.equal(last.rows[1].parent,'id:k1')
     assert.equal(posted.filter(p=>p.status==='bound').length,1)
     assert.equal(posted.filter(p=>p.status==='catalog').length,2)
+    if(mode==='recentManagerLocalLate'){
+      assert.equal(posted.filter(p=>p.status==='loading'&&p.step==='profileWait').length,2)
+      assert.equal(posted.findIndex(p=>p.status==='catalog'),2)
+    }
+    if(mode==='recentManagerLocalMixed')assert.equal(posted.find(p=>p.status==='bound').diag.accountMatch,1)
     ownerKeys.push(ownerKey)
   }
   assert.equal(new Set(ownerKeys.slice(0,-1)).size,1)
   assert.notEqual(ownerKeys.at(-1),ownerKeys[0])
+  {
+    const {last,posted,ownerKey}=await run('recentManagerLocalSeven')
+    assert.equal(ownerKey,ownerKeys[0])
+    const bound=posted.find(p=>p.status==='bound')
+    assert.equal(bound.diag.relatedMatches,2)
+    assert.equal(bound.diag.coverMatch,0)
+    assert.equal(bound.diag.accountMatch,0)
+    assert.equal(last.status,'reading')
+    assert.equal(last.total,7)
+    assert.equal(last.rows.length,7)
+    assert.equal(last.rows.filter(r=>!r.parent&&!r.mine).length,4)
+    assert.deepEqual(last.rows.filter(r=>r.mine).map(r=>r.parent),['id:q2','id:q3','id:q4'])
+  }
   const weak=['recentManagerLocalWeak','recentManagerLocalSingle','recentManagerLocalSpoof']
-  for(const mode of [...weak,'recentManagerLocalConflict','recentManagerLocalSwitchTitle','recentManagerLocalSwitchAccount',
+  for(const mode of [...weak,'recentManagerLocalConflict','recentManagerLocalMixedConflict','recentManagerLocalSwitchTitle','recentManagerLocalSwitchAccount',
                     'recentManagerLocalCatalogSwitch','recentManagerLocalSwitchNative','recentManagerLocalBadAck']){
     const {last,posted}=await run(mode)
     const wasBound=mode.includes('LocalSwitch')||mode==='recentManagerLocalBadAck'

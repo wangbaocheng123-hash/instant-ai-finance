@@ -803,7 +803,7 @@ WXV_CREATOR_URL='https://channels.weixin.qq.com/platform'
 WXV_ISSUES={
     'noCards':'未能核实已发表作品。请检查视频号助手首页的「最近视频」或「作品管理」列表。',
     'noDetail':'已选中作品，但未找到可核实的评论入口。可打开该作品详情后选择已打开的作品。',
-    'accountChanged':'视频号账号已变化，已停止读取。请确认当前登录账号后重新获取。',
+    'accountChanged':'视频号账号已变化或出现多个账号标识，已停止读取。请确认当前登录账号后重新获取。',
     'managerUnsupported':'当前评论管理页的地址参数不受支持。请从视频号助手打开「评论管理」中的「视频」，再获取一次。',
     'changed':'作品列表发生变化，已停止。请重新选择作品。',
     'mismatch':'作品编号或标题与所选作品不符，已停止，未混入其他作品。',
@@ -1000,6 +1000,7 @@ class ChannelsJob(CreatorJob):
     item_pattern=r'[1-9][0-9]{0,23}'
     issues=WXV_ISSUES
     list_steps={
+        'profileWait':'正在等首页账号资料加载',
         'management':'正在查找最近视频或作品管理入口',
         'works':'正在进入内容管理','videos':'正在进入作品管理',
         'recent':'正在切换到最近视频','recentCards':'正在识别最近视频',
@@ -1014,7 +1015,7 @@ class ChannelsJob(CreatorJob):
         'managerAmbiguous':('请核对目标视频','无法唯一确定视频。请核对发布时间，在「评论管理」左侧手动选择{target}。'),
         'managerSelect':('等待选中作品','请在「评论管理」左侧选择上方作品。右侧标题和发布时间与所选作品一致后继续核对。'),
         'managerLocal':('正在核对本地作品','已找到对应视频，正在复核账号、完整标题和发布时间。'),
-        'managerAccount':('需要核对账号','未找到账号标识，请在视频号助手首页确认能看到视频号 ID，再重新获取。'),
+        'managerAccount':('需要核对账号','已找到作品，首页未识别到完整的视频号 ID。请确认首页账号资料已显示，再重新获取。'),
         'managerEvidence':('需要核对跨页作品','请让管理页显示视频封面和其他已发布作品，保持页面打开。'),
         'managerId':('需要核对作品','当前账号或作品信息不足，请在同一标签页打开带作品编号的独立详情。'),
         'commentRows':('等待评论内容','已打开评论区，暂未识别到可读评论。请确认「全部评论」下已显示评论或明确的空列表提示。'),
@@ -1190,6 +1191,7 @@ class ChannelsJob(CreatorJob):
             if step in self.list_steps:self.diag_step=step
             self.status=self.list_steps.get(step,'正在进入视频号助手')
             self.reason={
+                'profileWait':'已看到最近视频，正在核对首页的视频号 ID，请保持页面打开。',
                 'management':'请在刚打开的视频号助手中点「最近视频」，或进入作品管理的已发表列表，识别后自动继续。',
                 'recent':'请在当前视频号助手首页点「最近视频」，切换后自动继续。',
                 'recentLabels':'请点「最近视频」，让视频标题和发布时间同时显示。',
@@ -1307,7 +1309,7 @@ class Bridge:
                         if ((isinstance(job,LatestJob) and data.get('latest')!=1)
                                 or (job.platform!='dy' and data.get('sites')!=1)
                                 or (job.platform=='bili' and data.get('biliAuthor')!=1)
-                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=6)
+                                or (isinstance(job,ChannelsJob) and data.get('wxvCreator')!=7)
                                 or (isinstance(job,CreatorJob) and job.platform=='xhs' and data.get('creator')!=2)):
                             job.inbox.put(({'status':'legacy'},None),timeout=2)
                             return self.send_error(409)

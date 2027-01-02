@@ -568,15 +568,35 @@ function amuScan(job, state) {
       // to the selected creator. Counters are never evidence of identity.
       const context=job.catalogue
       if(context){
-        const owners=new Set()
-        for(const {node} of trees){
-          for(const el of node.querySelectorAll('div,p,span,section,li,strong,small,header,label')){
-            if(right.contains(el)||left.contains(el)||el.contains(left)||el.contains(right)||
-               el.closest(excluded+',article')||!/^视频号\s*(?:ID|帐号|账号)/i.test((el.textContent||'').trim())||
-               !visible(el))continue
-            const match=text(el).match(/^视频号\s*(?:ID|帐号|账号)\s*[:：]?\s*([a-zA-Z0-9_-]{4,80})\s*[?？]?$/i)
-            if(match)owners.add(match[1])
+        // This helper must remain self-contained inside each injected function.
+        const readProfile=(root,blocked,insideWork)=>{
+          // The ID row may be several siblings inside a profile summary. Read only
+          // rendered text in compact blocks. Never accept a work title or comment.
+          const owners=new Set()
+          const clean=s=>s.replace(/[\u200b-\u200f\u2060\ufeff]/g,'').replace(/\s+/g,' ').trim()
+          const field=/视\s*频\s*号\s*(?:I\s*D|[帐账]\s*号)/i
+          const omit=blocked+',script,style,template,textarea,input,[contenteditable=true],.comment-item,.reply-item,.comment-content,.reply-content,.comment-list,.comment-panel,.comment-drawer,[data-comment-id],[data-role=comment-item],[role=dialog],.notification-list,.video-title,.work-title,.feed-title,.nickname,.nick-name,.bio,.signature'
+          const valueOf=n=>{
+            if(n.nodeType===3)return n.nodeValue
+            if(n.nodeType!==1||!visible(n)||n.matches(omit+',svg,canvas'))return ' '
+            return Array.from(n.childNodes,valueOf).join(' ')
           }
+          for(const e of root.querySelectorAll('div,p,span,section,li,strong,small,header,label,aside,dt,dd,dl,h1,h2,h3,h4,b,em,a,td,article')){
+            const raw=e.textContent||''
+            if(raw.length>380||!field.test(clean(raw))||!visible(e)||e.closest(omit)||insideWork(e))continue
+            const line=clean(valueOf(e).replace(/[\ue000-\uf8ff]/g,' '))
+            const profile=!!e.closest('[class*="account"],[class*="profile"],[class*="user-info"],[class*="userInfo"],[data-role=profile]')||
+              /视频\s*[:：]?\s*[\d,.]+[万亿]?\s*(?:关注者|粉丝)/.test(line)
+            if(!profile&&(!/^视\s*频\s*号/.test(line)||e.closest('article')))continue
+            const token=/视\s*频\s*号\s*(?:I\s*D|[帐账]\s*号)\s*[:：]?\s*([a-zA-Z0-9_-]{4,80})(?=\s*(?:$|[?？|｜·]|视频\s*[:：]?\s*\d|关注者|粉丝|复制|查看详情))/ig
+            for(const m of line.matchAll(token))owners.add(m[1])
+          }
+          return owners
+        }
+        const owners=new Set()
+        const onWork=el=>right.contains(el)||left.contains(el)||el.contains(left)||el.contains(right)
+        for(const {node} of trees){
+          for(const id of readProfile(node,excluded+','+list,onWork))owners.add(id)
         }
         diag.accountFound=1
         diag.accountMatch=+(owners.size===1&&owners.has(context.channel))
