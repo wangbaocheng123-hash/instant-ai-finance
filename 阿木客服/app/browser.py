@@ -541,6 +541,7 @@ class LatestLog:
     def __init__(self,desk):
         self.db=desk.conn
         self.launched=False
+        self.interrupted=set()
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS latest_config(
               id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT,engine TEXT,enabled INTEGER,verified REAL);
@@ -553,6 +554,7 @@ class LatestLog:
         with self.db:
             for key,data in self.db.execute("SELECT run,report FROM latest_runs WHERE active=1").fetchall():
                 prior=json.loads(data)
+                self.interrupted.add(key)
                 prior.update(finished=True,status='已中断',reason='上次客户端提前退出，已入库的评论保留。可重新获取。')
                 self.db.execute("UPDATE latest_runs SET active=0,report=? WHERE run=?",(json.dumps(prior),key))
 
@@ -1345,7 +1347,11 @@ class Tasks:
         log=self.log
         active=next((j for j in self.jobs if j.platform=='dy' and not j.finished),None)
         def reply():
-            return dict(log.snapshot(),jobs=[j.view() for j in self.jobs])
+            result=dict(log.snapshot(),jobs=[j.view() for j in self.jobs])
+            if op=='latest.startup' and log.interrupted:
+                result['interrupted']=[j for j in result['recent'] if j.get('key') in log.interrupted]
+                log.interrupted.clear()
+            return result
         if op=='latest.status':return reply()
         if op=='latest.config':
             if active:raise ValueError('请先结束当前抖音任务。')

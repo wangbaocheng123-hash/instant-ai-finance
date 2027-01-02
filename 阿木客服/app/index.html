@@ -106,7 +106,54 @@ dialog label{font-size:13px;color:#52655d}dialog label input:not([type=checkbox]
 @media(max-width:875px){aside{width:64px}aside .caption,aside .count,aside .grouplabel,#foot,header h1{display:none}.brand{padding-inline:4px}nav button,aside>button{justify-content:center}.search{max-width:none}#detail{min-width:277px}}
 .jobAlert{border-radius:8px;background:#fff0d4;color:#703505;padding:10px 12px;margin:6px 0;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
 .jobMeta{padding:5px 0;color:#38564c;font-size:13px}.jobMeta b{color:#98440c}
-.job{padding:14px 0 9px;border-top:1px solid var(--line)}#webJobs:not(:empty),#webSetup:not(:empty){margin-top:17px}#webBar{font-size:13px;background:#ffedc4;padding:5px 27px;color:#64420e}
+.job{padding:14px 0 9px;border-top:1px solid var(--line)}#webJobs:not(:empty),#webSetup:not(:empty){margin-top:17px}
+.capture[data-tone=live]{--accent:#195eb4;--tint:#eaf4ff;--bar:#2673cd}
+.capture[data-tone=ok]{--accent:#09624e;--tint:#e2f6ed;--bar:#12805f}
+.capture[data-tone=warn]{--accent:#8d4609;--tint:#fff3d9;--bar:#d67a0b}
+.capture[data-tone=bad]{--accent:#a42139;--tint:#fff0ef;--bar:#c53146}
+.capture[data-tone=stop]{--accent:#4d5973;--tint:#eef1f7;--bar:#62708b}
+.capture{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#webBar,.captureStrip{flex:none;padding:10px 24px;background:var(--tint);color:var(--accent);border-left:5px solid var(--bar);gap:16px;font-size:14px}
+.captureStrip{position:sticky;top:-24px;z-index:2;padding:13px 15px;margin:0 0 15px;border-radius:9px;box-shadow:0 3px 10px #1f414011}
+.capture .capLine{display:flex;align-items:center;gap:10px;min-width:0}
+.capLine>strong{font-size:16px;white-space:nowrap}
+.capLine .capNum{margin-left:auto;white-space:nowrap;font-weight:650}
+.capLine .capLabel{flex:1;min-width:0}
+.capture .capAction{background:white;color:var(--accent);border:1px solid currentColor;font-weight:600}
+.capture .capAction:hover{background:var(--tint)}
+.capture progress{display:block;width:100%;height:10px;margin-top:7px;appearance:none;overflow:hidden;border-radius:6px;background:#102f5019}
+.capture progress::-webkit-progress-bar{background:transparent}
+.capture progress::-webkit-progress-value{background:var(--bar);border-radius:6px;transition:width .25s ease}
+.capture progress:indeterminate::-webkit-progress-bar{background:linear-gradient(90deg,transparent 0 30%,var(--bar) 45% 55%,transparent 70%) 100% 0/200% 100%;animation:reading 1.7s ease-in-out infinite alternate}
+@keyframes reading{to{background-position:0 0}}
+@media(prefers-reduced-motion:reduce){.capture progress:indeterminate::-webkit-progress-bar{animation:none;background-position:center}}
+#captureResult{width:552px;padding:0;overflow:hidden}
+#captureResult[open]{display:flex;flex-direction:column}
+#captureResult::backdrop{background:#0b201f66}
+#captureHead{padding:22px 25px;flex:none;border-top:5px solid var(--bar);background:var(--tint);color:var(--accent);gap:15px}
+#captureHead h2{font-size:22px;line-height:1.38}
+#captureHead .capIcon{width:44px;height:44px;border-radius:50%;background:var(--bar);display:grid;place-items:center;flex:none}
+#captureHead svg{stroke:white;fill:none;stroke-width:2.25;stroke-linecap:round;stroke-linejoin:round;width:26px;height:26px}
+#captureSubtitle{margin-top:3px;font-size:14px}
+#captureBody{padding:0 24px;overflow:auto;min-height:0}
+.captureCard{padding:19px 0}
+.captureCard+.captureCard{border-top:1px solid var(--line)}
+.captureCard h3{margin:0;font-size:15px}
+.captureCard strong{color:var(--accent)}
+.captureCard .capRead{margin:12px 0 3px;font-size:14px}
+.capRead b{font-size:21px;line-height:1.15}
+.capCounts{display:flex;margin-top:16px;gap:5px;padding:10px 0;background:#f6f8fa;border-radius:9px;color:#4b5d69;text-align:center;font-size:13px}
+.capCounts span{flex:1;border-left:1px solid #dbe3e7}
+.capCounts span:first-child{border-left:0}
+.capCounts b{display:block;font-size:19px;color:var(--ink);font-weight:650}
+.capCounts span:first-child b{color:#106950}
+.captureCard .capReason{padding:10px 13px;background:var(--tint);color:var(--accent);border-radius:8px;line-height:1.65;margin-top:12px}
+.capFoot{flex:none;justify-content:flex-end;padding:14px 24px 18px;border-top:1px solid var(--line)}
+.capFoot button{padding:9px 22px;font-size:14px}
+.capFoot .primary{background:var(--accent);border-color:var(--accent)}
+.capFoot .primary:hover{filter:brightness(.88)}
+#webJobs .job progress{height:8px;width:100%;accent-color:var(--teal)}
+#webJobs .job progress.incomplete{accent-color:#c36c0a}
 #sources label{display:flex;align-items:center;gap:6px;border:1px solid var(--line);padding:7px 13px;border-radius:8px;cursor:pointer}
 #sources label:has(:checked){background:#eef7f3;border-color:#b7d6c8;color:var(--teal)}#sources input{accent-color:var(--teal);margin:0}
 #notePanel{padding:16px 18px;border-radius:12px;background:#f0f7f4;border:1px solid #d2e6de}
@@ -309,7 +356,7 @@ header{padding-block:15px}
  <label id="workSelect"><span class="small">当前范围</span><select id="video" aria-label="按作品筛选"></select></label>
 </section>
 <section class="row spread hide" aria-label="抖音最新作品" id="latestBar"><div class="fill" id="latestSummary" role="status"></div><div class="column" id="latestActions"></div></section>
-<div class="row spread hide" id="webBar"></div>
+<div class="row spread hide capture" id="webBar" role="status"></div>
 <section id="intake" class="row" aria-label="最近一批新增评论"></section>
 <div class="row" id="bar">
 <select id="state" aria-label="按处理状态筛选"><option value="">全部状态</option><option>待回复</option><option>已生成草稿</option><option>回复中</option><option>待核对</option><option>已回复</option><option>无需回复</option><option>作者回复</option></select>
@@ -335,6 +382,13 @@ header{padding-block:15px}
 <section id="detail"></section>
 </div></main></div>
 <dialog id="dlg"><div class="row spread"><h2 id="dlgtitle"></h2><button class="link" data-act="close" data-ico="x" aria-label="关闭"></button></div><div class="dialogcontent" id="dc"></div><div id="notice" role="alert"></div></dialog>
+<dialog id="captureResult" class="capture" role="alertdialog" aria-labelledby="captureTitle" aria-describedby="captureSubtitle">
+ <div class="row" id="captureHead"><span class="capIcon" id="captureIcon" aria-hidden="true"></span>
+  <div><h2 id="captureTitle"></h2><div id="captureSubtitle"></div></div>
+ </div>
+ <div id="captureBody"></div>
+ <div class="row capFoot"><button id="captureView" class="hide" data-act="captureView">查看评论</button><button class="primary" data-act="captureDismiss" autofocus>知道了</button></div>
+</dialog>
 <div id="toasts" role="status"></div><div id="busy" class="hide"></div>
 <script>
 'use strict';
@@ -780,11 +834,11 @@ function recentCard(j){
  return labels.join(' · ')
 }
 function latestNums(j){
- const n=j.main+j.replies, diff=j.total==null?null:Math.abs(n-j.total), card=recentCard(j)
+ const n=j.main+j.replies, diff=!j.finished||j.total==null?null:Math.abs(n-j.total), card=recentCard(j)
  return (card?'<span'+(j.localIdentity===true?' class="localWorkInfo"':'')+'>'+card+'</span>':'')+
   '<span>本次已读 <b>'+n+'</b> / 页面 <b>'+(j.total??'未知')+'</b></span>'+
   '<span>主评论 '+j.main+' · 回复 '+j.replies+'</span><span>新增 <b>'+j.added+'</b></span>'+
-  '<span>重复 '+j.duplicate+'</span><span>失败 '+j.skipped+'</span>'+
+  '<span>重复 '+j.duplicate+'</span><span>跳过 '+j.skipped+'</span>'+
   (j.invalid?'<span class="wait">异常记录 '+j.invalid+'</span>':'')+
   (j.approximate?'<span>近似去重 '+j.approximate+'</span>':'')+
   (diff?'<strong class="wait">相差 '+diff+' 条</strong>':'')
@@ -829,7 +883,9 @@ async function latestRequest(op,p={}){
  latestPending=true
  try{
   const result=await call('latest.'+op,p)
-  latestInfo=result;tasks=result.jobs;showJobs();webSchedule()
+  latestInfo=result
+  if(result.interrupted?.length)rememberCapture(result.interrupted)
+  updateJobs(result.jobs);webSchedule()
  }finally{latestPending=false}
 }
 function latestOptions(){
@@ -847,6 +903,7 @@ function latestOptions(){
  $('latestEngine').value=x.engine
 }
 
+const capturePanel='<div id="capturePanel" class="row capture captureStrip" role="status" hidden></div>'
 function noteDialog(currentOnly=false){
  const {kind,hint}=creatorSite(),currentNote=activeWork()
  if(currentOnly&&currentNote?.url)webDraft=currentNote.url
@@ -854,7 +911,7 @@ function noteDialog(currentOnly=false){
  if(!['chrome','edge'].includes(engine))engine=latestInfo?.engine==='edge'?'edge':'chrome'
  tabId='web'
  modal(platforms[platform]+' · 获取评论',
-  '<div id="notePanel"><div class="row spread"><strong>我的已发布'+kind+'</strong>'+
+  capturePanel+'<div id="notePanel"><div class="row spread"><strong>我的已发布'+kind+'</strong>'+
   '<select id="engine" aria-label="选择浏览器"><option value="chrome">Chrome</option><option value="edge">Edge</option></select></div>'+
   '<p class="small">'+hint+'</p>'+
   '<div class="row wrap">'+btn('noteLatest',icon('down')+'获取最新'+kind+'评论','primary')+btn('noteList','选择其他'+kind)+'</div></div>'+
@@ -876,8 +933,8 @@ async function requestNotes(mode){
  if(tasks.some(j=>!j.finished&&j.item.startsWith(platform+':')))return
  await flush()
  $('notice').textContent=''
- tasks=await call('web.notes',{platform,engine,mode})
- showJobs();webSchedule()
+ updateJobs(await call('web.notes',{platform,engine,mode}))
+ webSchedule()
 }
 function wxvDiagnostic(j){
  if(!j?.creator||!j.item?.startsWith('wxv:')||!j.diag||(j.bound||j.finished)&&j.status!=='需核对')return ''
@@ -917,14 +974,179 @@ function notePicker(j){
    wxvDiagnosticPanel(j)+
    (notes.length?'<div class="noteOptions">'+notes.map(n=>btn('notePick','<span class="clip">'+esc(n.title||visibleVid(n.item))+'</span><small>'+esc(n.published||'时间未显示')+(recentCard(n)?'<br>'+recentCard(n):'')+'</small>'+icon('chevron'),'block',n.slot)).join('')+'</div>':'')+'</article>'
 }
+// Group only new job keys from the same start request. A creator job keeps
+// its key while the work ID changes. Historical reports never start a batch.
+let captureRuns=[], shownCapture=[], progressFault=''
+const captureHistory=new Map()
+const siteOf=j=>j.item.split(':')[0]
+const readCount=j=>j.processed??((j.main||0)+(j.replies||0))
+const knownTotal=j=>Number.isInteger(j.total)&&j.total>=0
+const captureLabel=j=>{
+ const title=j.title||(j.latest||j.creator&&!j.bound?'尚未确认作品':visibleVid(j.item))
+ return [j.name||platforms[siteOf(j)],title].filter(Boolean).join(' · ')
+}
+function outcome(j){
+ const n=readCount(j),diff=knownTotal(j)?j.total-n:null
+ const gap=diff==null?'页面数量未知':diff>0?'比页面少读 '+diff+' 条':diff<0?'比页面多读 '+(-diff)+' 条':''
+ const problem=j.invalid||j.groups||j.skipped||j.added+j.duplicate!==n||
+  [j.managerCount,j.commentCount].some(k=>Number.isInteger(k)&&k>=0&&k!==j.total)
+ if(j.status==='已停止'||j.status==='已中断')return {tone:'stop',label:'获取'+j.status,gap}
+ if(j.operation==='import')return j.skipped?{tone:'warn',label:'导入有跳过项，需核对'}:{tone:'ok',label:'评论导入完成'}
+ if(j.operation==='sync')return {tone:'warn',label:j.warning||j.skipped?'同步未完成，需核对':'同步结束，需核对',gap}
+ if(j.status==='数量相符'&&diff===0&&!problem)return {tone:'ok',label:'获取完成，数量相符'}
+ if(!n&&(j.status==='获取失败'||j.status==='等待更新助手'||j.reason&&(!knownTotal(j)||/失败|中断|未连接|已关闭|无响应|超时|无法读取/.test(j.reason))))return {tone:'bad',label:'评论获取失败',gap}
+ return {tone:'warn',label:diff>0?'少读 '+diff+' 条，需核对':'获取异常，需核对',gap}
+}
+function resultSummary(jobs){
+ if(jobs.length===1)return outcome(jobs[0])
+ const tones=jobs.map(j=>outcome(j).tone)
+ const counts={ok:'数量相符',warn:'需核对',bad:'获取失败',stop:'停止或中断'}
+ const parts=Object.keys(counts).map(t=>[counts[t],tones.filter(x=>x===t).length]).filter(x=>x[1])
+ const tone=parts.length===1?tones[0]:tones.includes('bad')?'bad':'warn'
+ return {tone,label:jobs.length+' 个作品获取结束',detail:parts.map(([k,n])=>n+' 个'+k).join(' · ')}
+}
+function captureMeter(n,total,caption){
+ const known=total>0
+ return '<progress aria-label="'+esc(caption)+'"'+(known?' value="'+Math.min(n,total)+'" max="'+total+'"':'')+'></progress>'
+}
+function captureCard(j,multi){
+ const {tone,label,gap}=outcome(j),n=readCount(j)
+ const details=[
+  j.groups?'还有 '+j.groups+' 组回复待展开或确认。':'',
+  j.invalid?'异常记录 '+j.invalid+' 条。':'',
+  j.skipped?'跳过 '+j.skipped+' 条。':'',
+  j.added+j.duplicate+j.skipped!==n?'已读数和入库统计不一致。':'',
+  j.reason,
+  j.operation==='sync'&&!j.warning?'授权接口未返回页面总数。':''
+ ].filter(Boolean)
+ const nums=[['新增',j.added],['重复',j.duplicate],...(j.operation?[['跳过',j.skipped]]:[['主评论',j.main],['回复',j.replies]])]
+ const saved=j.added+j.duplicate
+ const countLine=(!j.operation&&knownTotal(j)?' / 页面 '+j.total+' 条':'')
+ return '<article class="capture captureCard" data-tone="'+tone+'"><div class="row spread wrap"><h3>'+esc(captureLabel(j))+'</h3>'+
+  (multi?'<strong>'+label+'</strong>':'')+'</div>'+
+  '<div class="row spread wrap capRead"><span>'+(j.operation?'本次处理':'本次已读')+' <b>'+n+'</b> 条'+countLine+'</span><strong>'+esc(gap)+'</strong></div>'+
+  (knownTotal(j)&&j.total>0?captureMeter(n,j.total,'已读占页面数量'):'')+
+  '<div class="capCounts">'+nums.map(([k,v])=>'<span><b>'+(v||0)+'</b>'+k+'</span>').join('')+'</div>'+
+  (tone!=='ok'&&details.length?'<div class="capReason">'+details.map(esc).join('<br>')+'</div>':'')+
+  (j.approximate?'<div class="small">近似去重 '+j.approximate+' 条，请按原评论核对。</div>':'')+
+  (multi&&saved&&canViewCapture(j)?btn('captureView','查看评论','link',j.key):'')+'</article>'
+}
+function canViewCapture(j){
+ return !j.operation&&inComments()&&(!$('dlg').open||!!$('webJobs'))&&j.added+j.duplicate>0
+}
+function openCapture(tone,title,subtitle,body){
+ const dialog=$('captureResult')
+ dialog.dataset.tone=tone
+ $('captureTitle').textContent=title
+ $('captureSubtitle').textContent=subtitle
+ const mark={ok:'M4 12l5 5L20 6',bad:'M6 6l12 12M18 6L6 18',warn:'M12 5v9m0 5v.2',stop:'M8 6v12M16 6v12'}
+ $('captureIcon').innerHTML='<svg viewBox="0 0 24 24"><path d="'+mark[tone]+'"/></svg>'
+ $('captureBody').innerHTML=body
+ $('captureBody').scrollTop=0
+ show('captureView',shownCapture.length===1&&canViewCapture(shownCapture[0]))
+ if(!dialog.open)dialog.showModal()
+}
+function showCaptureResults(jobs){
+ // A result never replaces a draft, a work picker or a reply confirmation.
+ const merge=$('captureResult').open&&shownCapture.length&&!jobs.some(j=>j.operation)
+ shownCapture=merge?[...new Map([...shownCapture,...jobs].map(j=>[j.key,j])).values()]:jobs
+ const {tone,label,detail}=resultSummary(shownCapture)
+ const hints={ok:'已保存到本机，重复评论不会再次入库。',warn:'请核对以下结果，已保存的评论会保留。',bad:'请检查下方原因，再重新获取。',stop:'本次获取已结束，已保存的评论会保留。'}
+ openCapture(tone,label,detail||hints[tone],shownCapture.map(j=>captureCard(j,shownCapture.length>1)).join(''))
+}
+function captureError(title,message){
+ shownCapture=[]
+ openCapture('bad',title,'请按以下提示处理。','<article class="captureCard">'+esc(message)+'</article>')
+}
+function rememberCapture(jobs){
+ captureHistory.set('all',jobs)
+ for(const site of new Set(jobs.map(siteOf)))captureHistory.set(site,jobs.filter(j=>siteOf(j)===site))
+ showCaptureResults(jobs)
+}
+function currentResults(){
+ // A platform can finish while a second one in the same batch is still reading.
+ const local=captureRuns.flat().filter(j=>siteOf(j)===platform)
+ if(local.length&&local.every(j=>j.finished))return local
+ return captureHistory.get(platform)||[]
+}
+function updateJobs(jobs){
+ const before=new Map(tasks.map(j=>[j.key,j]))
+ const current=new Map(jobs.filter(j=>j.item!=='tabs:list').map(j=>[j.key,j]))
+ const added=[...current.values()].filter(j=>!before.has(j.key))
+ if(added.length)captureRuns.push(added)
+ tasks=jobs
+ progressFault=''
+ const done=[]
+ captureRuns=captureRuns.map(run=>run.map(j=>current.get(j.key)||(j.finished?j:null)).filter(Boolean))
+  .filter(run=>{
+   if(run.some(j=>!j.finished))return true
+   done.push(...run)
+   return false
+  })
+ if(done.length)rememberCapture(done)
+ showJobs()
+ return jobs.some(j=>j.finished&&!before.get(j.key)?.finished)
+}
+function liveStage(j){
+ if(j.status==='请选择作品')return '等待选择作品'
+ if(j.status==='请选择笔记')return '等待选择笔记'
+ if(j.retry)return '仍有回复等待展开'
+ if(j.status==='浏览器已最小化')return '请恢复浏览器窗口'
+ return j.status||'正在获取'
+}
+function captureProgress(jobs,panel=false){
+ const live=jobs.filter(j=>!j.finished)
+ const waiting=live.find(j=>j.retry||/请|登录|验证|最小化|等待平台授权|等待连接|等待切换|等待打开|等待手动|等待选择/.test(j.status))
+ const focus=waiting||live.find(j=>j.status!=='排队中')||live[0]
+ const tone=progressFault?'bad':waiting?'warn':'live'
+ const n=jobs.reduce((s,j)=>s+readCount(j),0)
+ const total=jobs.every(knownTotal)?jobs.reduce((s,j)=>s+j.total,0):null
+ const stage=liveStage(focus)
+ const title=progressFault?'进度更新异常':waiting?stage:'正在获取评论'
+ const issues=jobs.filter(j=>j.finished&&outcome(j).tone!=='ok').length
+ const who=jobs.length>1?'已结束 '+(jobs.length-live.length)+' / '+jobs.length+' 个作品'+(issues?'，'+issues+' 个需核对':''):captureLabel(focus)
+ const status=progressFault||[jobs.length===1&&!waiting&&stage!==title?stage:'',who].filter(Boolean).join(' · ')
+ const pct=total>0&&n<total?'　'+Math.floor(n*100/total)+'%':''
+ const amount='已读 '+n+(total==null?' 条 · 总数未知':' / '+total+' 条')+pct
+ const html='<div class="fill"><div class="capLine"><strong>'+esc(title)+'</strong><span class="capLabel clip" title="'+esc(status)+'">'+esc(status)+'</span><span class="capNum">'+amount+'</span></div>'+
+  captureMeter(n,total,amount)+(panel&&waiting?.reason?'<div>'+esc(waiting.reason)+'</div>':'')+'</div>'
+ return {tone,html:html+(panel?'':btn('web','查看进度','capAction'))}
+}
+function drawCaptureBar(visible){
+ const here=j=>platform==='all'||siteOf(j)===platform
+ const active=captureRuns.flat().filter(here)
+ const running=active.some(j=>!j.finished)
+ const results=currentResults()
+ const tabs=visible.some(j=>j.item==='tabs:list'&&!j.finished)
+ const bar=$('webBar')
+ show('webBar',!list.demo&&(running||tabs||results.length>0))
+ const panel=$('capturePanel')
+ if(panel){
+  panel.hidden=!running
+  if(running){
+   const {tone,html}=captureProgress(active,true)
+   panel.dataset.tone=tone
+   if(panel._text!==html){panel.innerHTML=html;panel._text=html}
+  }
+ }
+ let state
+ if(running)state=captureProgress(active)
+ else if(tabs)state={tone:'live',html:'<strong>正在连接浏览器</strong>'+btn('web','查看进度','capAction')}
+ else if(results.length){
+  const {tone,label,detail}=resultSummary(results)
+  const j=results[0],text=detail||[j.name,'已读 '+readCount(j)+' 条','新增 '+j.added+' 条','重复 '+j.duplicate+' 条',j.title].filter(Boolean).join(' · ')
+  state={tone,html:'<div class="capLine fill"><strong>'+label+'</strong><span class="capLabel clip">'+esc(text)+'</span></div>'+btn('captureReview','查看结果','capAction')}
+ }
+ if(state){
+  bar.dataset.tone=state.tone
+  if(bar._text!==state.html){bar.innerHTML=state.html;bar._text=state.html}
+ }
+}
+
 function showJobs(){
  drawLatest()
  const visible=tasks.filter(j=>platform==='all'||(j.item==='tabs:list'?j.selected?.includes(platform):j.item.startsWith(platform+':')))
- const other=visible.filter(j=>!j.latest&&(j.item==='tabs:list'?!j.finished:work==='all'||!activeWork()||activeWork().vid===j.item||!j.finished||j.status==='需核对')),live=other.filter(j=>!j.finished), count=other.reduce((n,j)=>n+j.main+j.replies,0)
- const bar=$('webBar')
- show('webBar',other.length>0 && !list.demo)
- const text=live.some(j=>j.status==='请选择作品')?'等待选择作品':live.some(j=>j.status==='请选择笔记')?'等待选择笔记':live.length?live.every(j=>j.item==='tabs:list')?'正在连接浏览器':live.some(j=>j.retry)?'仍有回复等待展开':live.some(j=>j.status==='浏览器已最小化')?'请恢复浏览器窗口':live.some(j=>j.status.includes('登录'))?'等待网页登录':live.some(j=>j.status==='等待平台授权')?'等待平台授权':'正在获取 '+live.length+' 个作品':'本次任务已结束'
- bar.innerHTML='<span class="row"><i class="dot"></i>'+text+'　已读 '+count+' 条'+(other.some(j=>j.status==='需核对')?'　有作品需核对':'')+'</span>'+btn('web','查看进度','link')
+ drawCaptureBar(visible)
  if(!$('webJobs'))return
  if($('notePanel')){
   const busy=visible.some(j=>j.item.startsWith(platform+':')&&!j.finished)
@@ -942,12 +1164,12 @@ function showJobs(){
    if(j.latest)return '<article class="job"><div class="row spread"><b class="clip">抖音 · '+esc(latestName(j))+'</b>'+latestStatus(j)+'</div>'+
     '<div class="row wrap latestNums">'+latestNums(j)+'</div><p>'+esc(j.reason||j.status)+'</p><div class="row">'+
     (j.retry?btn('webRetry','重试展开','primary',j.key):'')+(j.finished?btn('latestNow','获取最新评论','link'):btn('webStop','停止获取','link',j.key))+'</div></article>'
-   const n=j.main+j.replies,good=j.status==='数量相符', note=(j.status.includes('登录')?'请在对应浏览器完成登录或验证，随后自动继续。':j.reason)
+   const n=j.main+j.replies,good=j.finished&&outcome(j).tone==='ok', note=(j.status.includes('登录')?'请在对应浏览器完成登录或验证，随后自动继续。':j.reason)
    return '<article class="job"><div class="row spread"><b class="clip">'+esc(j.name)+'　'+esc(j.title||(localWxv(j.item)?'视频作品':j.item.split(':')[1]))+'</b><span class="badge '+(good?'sent':j.finished||note?'b1':'')+'">'+esc(j.status)+'</span></div>'+
     (recentCard(j)?'<p class="small">'+recentCard(j)+'</p>':'')+
     '<div class="row spread" style="margin-top:8px"><span>已读 <b>'+n+'</b> 条'+(j.total!=null?' / 页面 '+j.total+' 条':' / 页面数量未知')+'</span><small>主评论 '+j.main+'　回复 '+j.replies+'</small></div>'+
-    '<progress style="width:100%;height:7px;accent-color:var(--teal)" '+(j.total?'value="'+n+'" max="'+j.total+'"':j.finished?'value="0"':'')+'></progress>'+
-    '<div class="row spread jobMeta"><span>'+(j.groups?'待展开或确认 '+j.groups+' 组':'')+'</span>'+(j.total!=null&&n!==j.total?'<b>与页面相差 '+Math.abs(j.total-n)+' 条</b>':'')+'</div>'+
+    (j.total>0?'<progress aria-label="本次已读" class="'+(j.finished&&!good?'incomplete':'')+'" value="'+Math.min(n,j.total)+'" max="'+j.total+'"></progress>':'')+
+    '<div class="row spread jobMeta"><span>'+(j.groups?'待展开或确认 '+j.groups+' 组':'')+'</span>'+(j.finished&&j.total!=null&&n!==j.total?'<b>与页面相差 '+Math.abs(j.total-n)+' 条</b>':'')+'</div>'+
     '<div class="row spread"><small>新增 '+j.added+'　已有 '+j.duplicate+'　跳过 '+j.skipped+(j.invalid?'　异常 '+j.invalid:'')+(j.approximate?'　近似去重 '+j.approximate:'')+'</small><span>'+
     (j.retry?btn('webRetry','重试展开','primary',j.key):'')+(n?btn('webResult','查看评论','link',j.item):'')+(j.finished?(j.url?btn('useLink','再获取','link',j.url):''):btn('webStop','停止','link',j.key))+'</span></div>'+
     (note?'<div class="'+(good?'small':'jobAlert')+'" role="status">'+esc(note)+'</div>':'')+wxvDiagnosticPanel(j)+'</article>'
@@ -968,7 +1190,7 @@ function webDialog(currentOnly=false){
  const selected=currentOnly?activeWork():null
  if(selected?.url)webDraft=selected.url
  tabId='web'
- modal((platform==='all'?'多平台':platforms[platform])+' · 获取评论','<div class="row wrap spread"><div class="row wrap" id="sources">'+
+ modal((platform==='all'?'多平台':platforms[platform])+' · 获取评论',capturePanel+'<div class="row wrap spread"><div class="row wrap" id="sources">'+
    sites.map(s=>'<label><input type="checkbox" value="'+s.id+'" checked> '+esc(s.label)+'</label>').join('')+
    '</div><select id="engine" aria-label="选择浏览器"><option value="chrome">Chrome</option><option value="edge">Edge</option><option value="builtin">内置浏览器</option></select></div>'+
    '<div id="webTip" class="small"></div><div class="row spread"><label for="webLinks">作品链接</label><small>每行一条，最多 30 条</small></div>'+
@@ -1000,19 +1222,22 @@ async function webPoll(){
  if(polling||!tasks.some(j=>!j.finished))return
  polling=true
  try {
-  const before=tasks.filter(j=>j.finished).length
   const activeLatest=latestLive()
   const requestedSite=platform
   const pendingNote=creatorSite()&&tasks.find(j=>j.creator&&!j.bound&&!j.finished&&j.item.startsWith(requestedSite+':'))
-  tasks=await call('web.poll')
+  let snapshot
+  try{snapshot=await call('web.poll')}catch(e){
+   if(!progressFault)captureError('进度更新异常',e.message+' 将继续检查任务状态，请勿重复开始。')
+   progressFault='正在重新检查任务状态，请勿重复开始。'
+   showJobs();return
+  }
+  const finished=updateJobs(snapshot)
   if(platform===requestedSite&&inComments()&&pendingNote&&tasks.some(j=>j.key===pendingNote.key&&j.bound&&j.item.startsWith(requestedSite+':'))){
    if(work!=='current')await changeScope(requestedSite,'current',0,false)
    else await refresh()
   }
-  const finished=tasks.filter(j=>j.finished).length>before
   const manualDy=tasks.some(j=>j.item.startsWith('dy:')&&!j.latest)
   if((activeLatest&&!latestLive())||(finished&&manualDy))await latestRequest('status')
-  showJobs()
   if(platform==='dy'&&work==='current'&&latestLive()?.published&&activeWork()?.vid!==latestLive().item)await refresh()
   if(finished)await refresh(current?.id)
  } catch(e) {toast(e.message)}
@@ -1020,7 +1245,7 @@ async function webPoll(){
 }
 function webSchedule(){
  clearTimeout(pollTimer)
- if(tasks.some(j=>!j.finished))pollTimer=setTimeout(webPoll,470)
+ if(tasks.some(j=>!j.finished))pollTimer=setTimeout(webPoll,progressFault?2500:470)
 }
 let library=null,editing=null,plan=null
 const opts=entries=>entries.map(([v,t])=>'<option value="'+esc(v)+'">'+esc(t)+'</option>').join('')
@@ -1155,6 +1380,17 @@ async function action(a,v){
   break
  }
  case 'latestNow':if($('dlg').open)close();await latestRequest('manual');break
+ case 'captureDismiss':$('captureResult').close();shownCapture=[];break
+ case 'captureReview':showCaptureResults(currentResults());break
+ case 'captureView':{
+  const j=shownCapture.find(job=>!v||job.key===v)
+  $('captureResult').close();shownCapture=[]
+  if(j&&canViewCapture(j)){
+   if($('webJobs'))close()
+   await showWork(siteOf(j),j.item)
+  }
+  break
+ }
  case 'web':if(inComments())webDialog();break
  case 'noteLatest':await requestNotes('latest');break
  case 'noteList':await requestNotes('choose');break
@@ -1168,14 +1404,14 @@ async function action(a,v){
  case 'notePick':{
   const job=tasks.find(j=>j.creator&&!j.finished&&(platform==='all'||j.item.startsWith(platform+':'))&&j.notes?.some(n=>n.slot===v))
   if(!job)throw Error((creatorSite()?.kind||'作品')+'列表已变化，请重新选择。')
-  tasks=await call('web.pick',{key:job.key,slot:v})
-  showJobs();webSchedule();break
+  updateJobs(await call('web.pick',{key:job.key,slot:v}))
+  webSchedule();break
  }
  case 'noteCurrent':{
   if(!activeWork()?.url||activeWork().url!==v)throw Error('当前作品已变化，请重新选择。')
   await flush()
-  tasks=await call('web.start',{engine,text:v,selected:[platform]})
-  showJobs();webSchedule();break
+  updateJobs(await call('web.start',{engine,text:v,selected:[platform]}))
+  webSchedule();break
  }
  case 'webCurrent':if(inComments())webDialog(true);break
  case 'webAdd':{
@@ -1184,7 +1420,7 @@ async function action(a,v){
   links.add(v);$('webLinks').value=webDraft=[...links].join('\n')
   $('webLinks').focus();$('dlg').scrollTop=0;break
  }
- case 'webTabs':if(!chosen.length)throw Error('请至少勾选一个平台。');tasks=await call('web.tabs',{engine,selected:chosen});showJobs();webSchedule();break
+ case 'webTabs':if(!chosen.length)throw Error('请至少勾选一个平台。');updateJobs(await call('web.tabs',{engine,selected:chosen}));webSchedule();break
  case 'webSetup':{
   const folder=await call('web.setup',{engine})
   if($('webSetup')){$('webSetup').innerHTML='已安装时，请点击阿木客服助手的「重新加载」。首次连接则打开「开发者模式」，点「加载已解压的扩展程序」并选择下方文件夹。<br><b>'+esc(folder)+'</b> '+btn('copyPath','复制路径','link',folder);$('webSetup').scrollIntoView({block:'nearest'})}
@@ -1198,14 +1434,15 @@ async function action(a,v){
   if(platform==='xhs'&&!$('webLinks').value.trim()){await requestNotes('latest');break}
   if(!chosen.length)throw Error('请至少勾选一个平台。')
   await flush()
-  tasks=await call('web.start',{engine:a==='noteBuiltin'?'builtin':engine,text:$('webLinks').value,selected:chosen})
+  updateJobs(await call('web.start',{engine:a==='noteBuiltin'?'builtin':engine,text:$('webLinks').value,selected:chosen}))
+  webSchedule()
   if(chosen.includes('dy'))await latestRequest('status')
   webDraft=''
   if($('webLinks')){$('webLinks').value='';$('notice').textContent=''}
-  showJobs();webSchedule();break
+  break
  }
- case 'webRetry':tasks=await call('web.retry',{key:v});showJobs();webSchedule();break
- case 'webStop':tasks=await call('web.stop',{key:v});await latestRequest('status');showJobs();webSchedule();await refresh(current?.id);break
+ case 'webRetry':updateJobs(await call('web.retry',{key:v}));webSchedule();break
+ case 'webStop':updateJobs(await call('web.stop',{key:v}));webSchedule();await latestRequest('status');await refresh(current?.id);break
  case 'region':await chooseRegion(v);break
  case 'site':await changeScope(v,'current');break
  case 'showCurrent':await changeScope('dy','current');break
@@ -1240,10 +1477,24 @@ async function action(a,v){
  }
  case 'sync':case 'commit':{
    const obj=a==='sync'?Object.assign(Object.fromEntries(['openid','item','token','title','url'].map(k=>[k,$(k).value])),{replies:$('replies').checked}):{}
-   if(a==='sync')toast('正在分页同步，请勿关闭工作台…')
-   const res=await call(a==='sync'?'sync':'import',obj)
-   close();await changeScope(res.site||'dy',res.work||'all',0,false)
-   toast((res.warning||'处理完成')+'　新增 '+res.added+' 条，重复 '+res.duplicate+' 条，跳过 '+res.skipped+' 条');break
+   const title=$('title')?.value.trim()
+   const request=$('dc')
+   const pending=document.createElement('div')
+   pending.className='capture captureStrip'
+   pending.dataset.tone='live'
+   pending.setAttribute('role','status')
+   pending.innerHTML='<strong>'+(a==='sync'?'正在分页同步评论':'正在导入评论')+'</strong>'+captureMeter(0,null,'处理评论中')
+   request.prepend(pending)
+   $('dlg').scrollTop=0
+   let res
+   try{
+    res=await call(a==='sync'?'sync':'import',obj)
+    if(pending.isConnected&&$('dlg').open)close()
+   }
+   finally{pending.remove()}
+   showCaptureResults([{...res,operation:a==='sync'?'sync':'import',item:(res.site||'all')+':',title:title||'本次评论',
+    name:platforms[res.site||'all'],processed:res.added+res.duplicate+res.skipped,reason:res.warning}])
+   await changeScope(res.site||'dy',res.work||'all',0,false);break
  }
  case 'history':{
   let hist=await call('records')
@@ -1373,14 +1624,21 @@ async function action(a,v){
 document.addEventListener('click',async e=>{
  let b=e.target.closest('button[data-act]');if(!b||b.disabled)return
  if(b.dataset.act==='browse'){action('browse');return}
- b.disabled=true;try{await action(b.dataset.act,b.dataset.arg)}finally{b.disabled=false}
+ b.disabled=true
+ try{await action(b.dataset.act,b.dataset.arg)}
+ catch(error){
+  const a=b.dataset.act
+  if(['noteLatest','noteList','notePick','noteCurrent','noteBuiltin','webStart','latestNow','latestSaveNow','sync','commit'].includes(a))
+   captureError(a==='commit'?'评论导入异常':'评论获取失败',error.message)
+  else toast(error.message||'操作未完成')
+ }finally{b.disabled=false}
 })
 $('dlg').addEventListener('cancel',e=>{e.preventDefault();close()})
 $('q').oninput=()=>{clearTimeout(debounce);debounce=setTimeout(()=>{start=0;refresh()},200)}
 $('video').onchange=()=>changeScope(platform,$('video').value)
 for(let k of ['days','state','order','knowledge'])$(k).onchange=()=>{start=0;refresh()}
 document.addEventListener('keydown',e=>{
- if($('dlg').open||section==='publish')return
+ if($('captureResult').open||$('dlg').open||section==='publish')return
  if(e.ctrlKey&&e.key.toLowerCase()==='b'&&inComments()){e.preventDefault();webDialog()}
  if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();const el=$(inBook()?'bookQuery':'q');el.focus();el.select()}
  if(inBook())return
@@ -1388,5 +1646,5 @@ document.addEventListener('keydown',e=>{
  if(e.ctrlKey&&e.key.toLowerCase()==='s'&&current?.canReply&&platform!=='all'){e.preventDefault();action('save')}
  if(e.key==='Enter'&&e.target===$('q')){clearTimeout(debounce);start=0;refresh()}
 })
-refresh().then(()=>{dailyCheck();return latestRequest('startup')}).catch(e=>toast(e.message||'启动获取失败，请检查本机资料。'))
+refresh().then(()=>{dailyCheck();return latestRequest('startup')}).catch(e=>captureError('启动检查异常',e.message||'请检查本机资料。'))
 </script></body></html>

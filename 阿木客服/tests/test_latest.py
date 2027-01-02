@@ -267,6 +267,9 @@ class LatestTests(unittest.TestCase):
         record=self.restart(True)
         self.assertFalse(record['jobs'])
         self.assertEqual(record['recent'][0]['status'],'已中断')
+        self.assertEqual(record['interrupted'],[record['recent'][0]])
+        self.assertNotIn('interrupted',self.call('latest.startup'))
+        self.assertNotIn('interrupted',self.call('latest.status'))
         self.assertEqual(record['recent'][0]['added'],1)
         self.clock.return_value+=60
         self.begin();self.select()
