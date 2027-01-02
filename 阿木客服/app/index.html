@@ -440,8 +440,7 @@ function drawScope(){
  $('video').value=work
  $('video').disabled=platform==='all'
  $('video').title=active?workName(active):$('video').selectedOptions[0]?.textContent||''
- if(section==='publish')$('publishScope').textContent=(region?regionLabels[region]+' · ':'')+platforms[platform]+
-  (work==='all'&&platform!=='all'?' · 全部作品':active?.title?' · '+active.title:'')
+ if(section==='publish')$('publishScope').textContent=(region?regionLabels[region]+' · ':'')+platforms[platform]+(work==='all'&&platform!=='all'?' · 全部作品':active?.title?' · '+active.title:'')
  $('webBtn').classList.toggle('hide',manualOnly())
  $('importBtn').classList.toggle('primary',manualOnly())
  $('latestBar').setAttribute('aria-label',platforms[platform]+'作品')

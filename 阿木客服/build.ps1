@@ -26,6 +26,8 @@ Copy-Item -LiteralPath "$wv\build\native\x64\WebView2Loader.dll","$wv\LICENSE.tx
 foreach ($file in ('index.html','core.py','connect.py','intent.py','formats.py','update.py','ocr.ps1','VERSION','BROWSER_VERSION','browser.py','scan.js','worker.js','launch.js')){
     Copy-Item -LiteralPath "$PSScriptRoot\app\$file" -Destination "$Target\程序"
 }
+& "$Target\运行库\python.exe" -I -B -X utf8 "$Target\程序\update.py" --package "$PSScriptRoot\publish"
+if($LASTEXITCODE){throw '发布工作台组装失败'}
 Copy-Item -LiteralPath "$PSScriptRoot\使用说明.txt" -Destination $Target
 [IO.File]::WriteAllText("$Target\创建桌面快捷方式.cmd","@echo off`r`nchcp 65001 >nul`r`n`"%~dp0阿木客服.exe`" --shortcut`r`n",[Text.UTF8Encoding]::new($false))
 Add-Type -AssemblyName System.Drawing

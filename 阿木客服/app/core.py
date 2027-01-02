@@ -589,6 +589,13 @@ class Desk:
         fields['updated']=now()
         return fields
 
+    def scope_keys(self):
+        selected=self.selection['selected']
+        keys={work_key(r) for r in self.scoped}
+        keys.update(w['scope'] for w in self.selection['options'] if w.get('scope')
+                    and (selected=='all' or selected==w['key']))
+        return keys
+
     def kb_call(self,op,p):
         if op=='kb.folder':
             must(not self.demo,'请先退出示例。')
@@ -601,7 +608,7 @@ class Desk:
         if op=='kb.list':
             self.filtered(p)
             counts=Counter(i for r in self.scoped for i in r['refs'])
-            keys={work_key(r) for r in self.scoped}
+            keys=self.scope_keys()
             include=lambda k:not p.get('platform') or (self.selection['platform']=='all' and self.selection['selected']=='all') or k=='*' or k in keys
             return dict(categories=KB_CATEGORIES,works=[w for k,w in self.works().items() if include(k)],
                 entries=[dict(e,hits=counts[e['id']]) for e in entries if include(e['scope'])])
@@ -891,7 +898,7 @@ class Desk:
         start=max(0,min(int(p.get('start',0)),max(0,(len(out)-1)//60*60)))
         items=[{k:r[k] for k in ('id','code','name','body','tags','title','state','received','published','score','likes','edited','kb','stale','hasDraft','approved','generated','phase','fresh','inquiry','canReply','work','platform','proof','topic','hasAuthorReply')} for r in out[start:start+60]]
         vids={w['vid']:w['title'] for w in self.selection['options'] if w['vid']}
-        keys={work_key(r) for r in self.scoped}
+        keys=self.scope_keys()
         n=sum(e['scope']=='*' or e['scope'] in keys for e in self.knowledge())
         proofs=Counter(r['proof'] for r in out if r['proof'])
         return dict(**self.selection,topics=dict(self.topics),topicLabels=TOPIC_LABELS,topicOrder=list(TOPIC_LABELS),proofs=dict(proofs),totals=dict(self.totals),intake=self.recent,knowledgeCount=n,items=items,total=len(out),filtered=filtered,all=len(self.scoped),bucket=bucket,pending=pending,start=start,videos=list(vids.items()),demo=self.demo,version=VER,labels=LABELS,hasAssistant=(self.root/'浏览器助手'/'manifest.json').is_file())

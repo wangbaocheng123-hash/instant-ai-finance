@@ -104,7 +104,9 @@ class DeskTests(unittest.TestCase):
         def stub(url):
             if 'commits?' in url:return json.dumps([dict(sha='a'*40)]).encode()
             if url.endswith('/BROWSER_VERSION'):return b'9.0.0'
-            return b'# fixture'
+            name=url.rsplit('/',1)[-1]
+            module='publish' if name in update.PUBLISH_FILES else 'app'
+            return (Path(__file__).resolve().parents[1]/module/name).read_bytes()
         with patch.object(update,'get',side_effect=stub):
             info=self.d.call('check',{})
             self.assertTrue(info['available'])

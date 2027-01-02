@@ -22,6 +22,8 @@ class DailyUpdateTests(unittest.TestCase):
         self.local=self.root/'程序'
         self.local.mkdir()
         (self.local/'BROWSER_VERSION').write_text(core.VER,encoding='utf-8')
+        for name in update.PUBLISH_FILES:
+            (self.local/name).write_text('# existing component',encoding='utf-8')
         self.cache=self.root/'资料'/'版本检查.json'
         self.head='a'*40
         self.remote='9.0.0'
@@ -43,7 +45,11 @@ class DailyUpdateTests(unittest.TestCase):
     def fetch(self,url):
         if 'commits?' in url:return json.dumps([dict(sha=self.head)]).encode()
         if url.endswith('/BROWSER_VERSION'):return self.remote.encode()
-        return b'# fixture'
+        file=url.rsplit('/',1)[-1]
+        folder='publish' if file in update.PUBLISH_FILES else 'app'
+        self.assertIn(self.head+'/',url)
+        self.assertTrue(url.endswith(folder+'/'+file))
+        return (Path(__file__).resolve().parents[1]/folder/file).read_bytes()
 
     def wait(self,desk=None):
         desk=desk or self.desk
@@ -184,6 +190,25 @@ class DailyUpdateTests(unittest.TestCase):
         self.assertIn('重启',self.desk.call('check',{})['message'])
         with self.assertRaisesRegex(ValueError,'重启'):self.desk.call('upgrade',info)
         self.get.assert_not_called()
+
+    def test_repair_incomplete_legacy_update_at_same_version(self):
+        self.remote=core.VER
+        (self.local/'publish_bridge.py').write_text('# legacy',encoding='utf8')
+        info=self.check()
+        self.assertIn('补全',info['message'])
+        self.assertIn('重新打开',self.desk.call('upgrade',info))
+        self.assertTrue(update.bundled(self.local))
+        html=(self.local/'index.html').read_text(encoding='utf8')
+        self.assertIn('publisher.syncRegion()',html)
+        self.assertNotIn('视频发布暂未开放',html)
+        self.assertFalse(self.check(self.launch())['available'])
+
+    def test_missing_publishing_component_keeps_old_program(self):
+        info=self.check()
+        self.get.side_effect=lambda url:b'' if url.endswith('publish.js') else self.fetch(url)
+        with self.assertRaisesRegex(ValueError,'未完成'):self.desk.call('upgrade',info)
+        self.assertEqual((self.local/'publish.js').read_text(encoding='utf8'),'# existing component')
+        self.assertFalse(list(self.root.glob('新版-*')))
 
     def test_download_and_swap_failures_leave_old_program(self):
         info=self.check()
